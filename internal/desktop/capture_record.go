@@ -379,17 +379,17 @@ func maskStopBar(img *image.RGBA, region, bar capture.Rect) {
 
 // finishGif 收尾：关闭停止条、重命名、剪贴板、通知、状态复位。
 func (a *App) finishGif(rec *gifRecording) {
+	// 先恢复主窗：不依赖停止条收尾，停止条消息循环异常时也保证界面可见。
+	if rec.restoreWindow != nil {
+		rec.restoreWindow()
+		rec.restoreWindow = nil
+	}
 	if rec.bar != nil {
 		rec.bar.Close()
 	}
 	a.captureMu.Lock()
 	a.gif = nil
 	a.captureMu.Unlock()
-	// 先恢复主窗再通报结果：用户在通知/剪贴板可用时即可看到界面。
-	if rec.restoreWindow != nil {
-		rec.restoreWindow()
-		rec.restoreWindow = nil
-	}
 	defer a.setCaptureState(CaptureStateIdle)
 
 	if rec.failure() != nil || rec.frames == 0 {

@@ -84,4 +84,18 @@ describe('CaptureButtons', () => {
     render(<CaptureButtons />);
     expect(await screen.findByTestId('hub-capture-shot')).toBeDisabled();
   });
+
+  it('抓取开关关闭时不渲染入口', async () => {
+    api.getCaptureSettings.mockResolvedValue(view({ Enabled: false }));
+    const { container } = render(<CaptureButtons />);
+    await waitFor(() => expect(api.getCaptureSettings).toHaveBeenCalled());
+    expect(container.querySelector('[data-testid="hub-capture-shot"]')).toBeNull();
+    expect(container.querySelector('[data-testid="hub-capture-gif"]')).toBeNull();
+  });
+
+  it('收尾中禁用录制入口', async () => {
+    api.getCaptureSettings.mockResolvedValue(view({ State: 'finalizing' }));
+    render(<CaptureButtons />);
+    expect(await screen.findByTestId('hub-capture-gif')).toBeDisabled();
+  });
 });

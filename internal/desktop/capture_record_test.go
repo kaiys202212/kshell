@@ -3,6 +3,7 @@
 package desktop
 
 import (
+	"context"
 	"errors"
 	"image"
 	"os"
@@ -232,5 +233,42 @@ func TestStopGifRecordingRejectsWhenIdle(t *testing.T) {
 	a := recordTestApp(t, t.TempDir())
 	if err := a.StopGifRecording(); !errors.Is(err, errCaptureNotRecording) {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// TestGifRecordingKeepsWindowHiddenDuringRecording 覆盖 I5：录制期间主窗保持隐藏，
+// 收尾时才恢复（且只恢复一次）。之前主窗在框选结束就被显示，若选区覆盖主窗会被录进 GIF。
+func TestGifRecordingKeepsWindowHiddenDuringRecording(t *testing.T) {
+	dir := t.TempDir()
+	bar := &fakeStopBar{}
+	stubRecordDeps(t, nil, true, bar)
+	a := recordTestApp(t, dir)
+	a.ctx = context.Background()
+	a.opts.Config.Capture.HideWindow = true
+	a.opts.Config.Capture.GIF.MaxSeconds = 1
+	a.setWindowHidden(false)
+
+	var hides, shows int
+	origHide, origShow := windowHide, windowShow
+	windowHide = func(context.Context) { hides++ }
+	windowShow = func(context.Context) { shows++ }
+	t.Cleanup(func() { windowHide, windowShow = origHide, origShow })
+
+	if err := a.CaptureGifRegion(); err != nil {
+		t.Fatal(err)
+	}
+	waitState(t, a, CaptureStateRecording, 2*time.Second)
+	if hides != 1 {
+		t.Fatalf("录制开始应隐藏一次主窗, got %d", hides)
+	}
+	if shows != 0 {
+		t.Fatalf("录制中不得恢复主窗, got %d", shows)
+	}
+	waitState(t, a, CaptureStateIdle, 4*time.Second)
+	if shows != 1 {
+		t.Fatalf("收尾后应恢复主窗一次, got %d", shows)
+	}
+	if a.windowHidden {
+		t.Fatal("收尾后 windowHidden 应为 false")
 	}
 }

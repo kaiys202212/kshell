@@ -71,10 +71,10 @@ func TestWriteClipboardBundleEmpty(t *testing.T) {
 }
 
 // 真机用例：写入后读回校验多格式共存。会写系统剪贴板，故默认跳过——
-// go test ./... 不应改动开发者正在用的剪贴板；显式设置 KSHell_CLIPBOARD_TEST=1 才跑。
+// go test ./... 不应改动开发者正在用的剪贴板；显式设置 KSHELL_CLIPBOARD_TEST=1 才跑。
 func TestWriteClipboardBundleRealMachine(t *testing.T) {
-	if os.Getenv("KSHell_CLIPBOARD_TEST") != "1" {
-		t.Skip("设置 KSHell_CLIPBOARD_TEST=1 才运行（测试会改动系统剪贴板）")
+	if os.Getenv("KSHELL_CLIPBOARD_TEST") != "1" {
+		t.Skip("设置 KSHELL_CLIPBOARD_TEST=1 才运行（测试会改动系统剪贴板）")
 	}
 	img := image.NewRGBA(image.Rect(0, 0, 8, 8))
 	dib := buildDIB(img)

@@ -60,6 +60,7 @@ func (a *App) captureScreenshot(cfg config.CaptureConfig) (CaptureResult, error)
 
 	res.Width = frame.Image.Bounds().Dx()
 	res.Height = frame.Image.Bounds().Dy()
+	res.Bytes = int64(len(pngBytes)) // 体积如实上报，与是否落盘无关
 	dir := a.captureDir(cfg)
 	var saved string
 	if cfg.SaveScreenshots {
@@ -68,7 +69,6 @@ func (a *App) captureScreenshot(cfg config.CaptureConfig) (CaptureResult, error)
 			return res, err
 		}
 		res.Path = saved
-		res.Bytes = int64(len(pngBytes))
 	}
 
 	// 剪贴板：DIB + PNG 同时写入，最大化兼容粘贴目标。
@@ -79,7 +79,6 @@ func (a *App) captureScreenshot(cfg config.CaptureConfig) (CaptureResult, error)
 			if fallback, ferr := a.saveCapturePNG(pngBytes, dir); ferr == nil {
 				saved = fallback
 				res.Path = fallback
-				res.Bytes = int64(len(pngBytes))
 			}
 		}
 	} else {

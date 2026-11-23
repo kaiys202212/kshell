@@ -76,6 +76,16 @@ describe('CaptureSettings', () => {
     expect(input.ScreenshotHotkey).toBe('Alt+A');
   });
 
+  it('清除热键后保存按恢复默认提交', async () => {
+    render(<CaptureSettings />);
+    // 点击截图热键旁的「清除」，再保存。
+    const clears = await screen.findAllByText(tt('ui.settings.capture.hotkey_clear'));
+    fireEvent.click(clears[0]);
+    fireEvent.click(screen.getByText(tt('ui.settings.capture.save')));
+    await waitFor(() => expect(api.setCaptureSettings).toHaveBeenCalledTimes(1));
+    expect(api.setCaptureSettings.mock.calls[0][0].ScreenshotHotkey).toBe('Alt+A');
+  });
+
   it('立即截图测试调用绑定并展示尺寸', async () => {
     api.captureScreenshot.mockResolvedValue({ Width: 800, Height: 600, Bytes: 2048 });
     render(<CaptureSettings />);

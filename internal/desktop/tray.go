@@ -46,6 +46,16 @@ func refreshTrayText() {
 		gif.SetTitle(applang.T("tray.capture_gif"))
 		gif.SetTooltip(applang.T("tray.capture_gif_tip"))
 	}
+	if enabled := trayCaptureEnabled(); shot != nil && gif != nil {
+		// 运行时关掉抓取开关后，托盘菜单也要同步隐藏（设计 13.1）。
+		if enabled {
+			shot.Show()
+			gif.Show()
+		} else {
+			shot.Hide()
+			gif.Hide()
+		}
+	}
 	if quit != nil {
 		quit.SetTitle(applang.T("tray.exit"))
 		quit.SetTooltip(applang.T("tray.exit_tip"))

@@ -447,6 +447,13 @@ func (b *stopBar) loop(ready chan<- error) {
 	procSetTimer2.Call(hwnd, stopBarTimerID, 250, 0)
 	ready <- nil
 	runLoop2()
+	// 二次清理：GetMessage 异常返回（-1）时不会走 WM_DESTROY，避免 hwnd 复用后
+	// 派发到旧实例。
+	stopBarMu.Lock()
+	if stopBars[hwnd] == b {
+		delete(stopBars, hwnd)
+	}
+	stopBarMu.Unlock()
 }
 
 // stopBarWndProcImpl 是包级单例回调：按 hwnd 找到实例再分发，未注册的

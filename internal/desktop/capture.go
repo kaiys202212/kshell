@@ -223,6 +223,9 @@ func (a *App) SetCaptureSettings(in CaptureSettingsInput) error {
 		return err
 	}
 	a.applyCaptureHotkeys()
+	// 开关变化要立刻反映到托盘菜单与前端状态；热键线程未起时也能刷新。
+	refreshTrayTextFn()
+	a.emitCaptureStatus()
 	return nil
 }
 
