@@ -41,6 +41,9 @@ func TestPathsUnderHome(t *testing.T) {
 	if p.Update != filepath.Join(p.Root, "update") {
 		t.Fatalf("update = %s", p.Update)
 	}
+	if p.Captures != filepath.Join(p.Root, "captures") {
+		t.Fatalf("captures = %s", p.Captures)
+	}
 }
 
 func TestLoadDefaultWhenMissing(t *testing.T) {
