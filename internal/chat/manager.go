@@ -553,6 +553,11 @@ func (m *Manager) expireTurn(s *session, epoch int64, stopReason string, rearmOn
 		}
 	}
 	logf("chat: turn 超时收口 id=%s stop=%s 静默=%v", s.id, stopReason, time.Since(s.lastActivity))
+	if stopReason == "cancelled" {
+		// 取消超时（用户已要求取消、agent 不回包）：与正常取消收尾同判——连接
+		// 已进入一次性状态，静默标 stale 交给下一次发送重建。
+		s.info.Stale = true
+	}
 	s.promptEpoch++ // 迟到响应失效
 	s.promptInFlight = false
 	s.stopTurnWatchdogLocked()
@@ -1529,6 +1534,14 @@ func (m *Manager) deliverTurn(id string, s *session, qm queuedMsg, record bool) 
 		s.history = append(s.history, u)
 		if len(s.history) > maxHistory {
 			s.history = append([]Update(nil), s.history[len(s.history)-maxHistory:]...)
+		}
+		// 取消完成：claude ACP 适配器在 session/cancel 后会把遗留的
+		// session_state_changed(idle) 留在流里，下一条 prompt 会秒回零输出
+		// end_turn。连接由此进入一次性状态，静默标记 stale（不写 error，
+		// 取消是用户的主动操作），下一次发送经 ensureChatAlive 重建并恢复上下文。
+		if err == nil && stop == "cancelled" {
+			s.info.Stale = true
+			logf("chat: 取消收尾标记 stale id=%s", id)
 		}
 		// 成功结束却整轮零活动：agent 可能只回了一个空结束（适配器半死）。
 		// 先留宽限窗吸收迟到输出，仍为空再由 finalizeEmptyTurn 补 error 并标 stale。
