@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/yangk/kshell/internal/atomfile"
+	"github.com/yangk/kshell/internal/capture"
 	"github.com/yangk/kshell/internal/version"
 	"gopkg.in/yaml.v3"
 )
@@ -207,6 +208,9 @@ type Config struct {
 	AgentHub AgentHubConfig `yaml:"agenthub"`
 	// ASR 是语音转写的持久化配置（云端 asr_model 之外的本地引擎优先链）。
 	ASR ASRConfig `yaml:"asr"`
+	// Capture 是屏幕抓取配置（截图 / GIF 录制）。仅 Windows 注入默认值；
+	// 其它平台保持全零，配合 omitempty 不落盘（见 capture.go）。
+	Capture CaptureConfig `yaml:"capture,omitempty"`
 }
 
 // asrLanguages 是 SenseVoice 支持的转写语言集合。
@@ -339,7 +343,7 @@ func (c *Config) UnmarshalYAML(node *yaml.Node) error {
 }
 
 func Default() Config {
-	return Config{
+	cfg := Config{
 		Autostart: defaultAutostart(isReleaseFn()),
 		ScanRoots: []string{"~"},
 		MaxDepth:  4,
@@ -365,6 +369,12 @@ func Default() Config {
 		AgentHub:       AgentHubConfig{RouteMode: RouteModeAuto, HeartbeatMinutes: agenthubHeartbeatDefault},
 		ASR:            ASRConfig{Language: "auto"},
 	}
+	// 具备抓取能力的构建上，默认配置即带默认值：Load/Save 往返与「缺失即默认」
+	// 的既有语义保持一致；其它平台保持零值，omitempty 不落盘。
+	if capture.Supported {
+		cfg.Capture = CaptureConfig{}.withDefaults()
+	}
+	return cfg
 }
 
 // Load 读取配置。缺失用默认值且不报错；语法损坏才备份重建（返回 error 供调用方降级为提示，
@@ -713,6 +723,11 @@ func (c Config) normalized() Config {
 	c.Model.APIKey = ""
 	if c.Model.Models == nil {
 		c.Model.Models = []string{}
+	}
+	// 抓取配置只在具备能力的构建上补默认与钳制；其它平台保持原样（不消费、不注入），
+	// 避免在非 Windows 上把 capture 段写进用户配置。
+	if capture.Supported {
+		c.Capture = c.Capture.withDefaults()
 	}
 	return c
 }

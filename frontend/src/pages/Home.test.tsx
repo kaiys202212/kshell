@@ -51,7 +51,19 @@ const mocks = vi.hoisted(() => ({
   markRequirementDispatched: vi.fn(),
   onRequirementsChanged: vi.fn().mockImplementation(() => () => {}),
 }));
-vi.mock('../lib/api', () => mocks);
+vi.mock('../lib/api', () => ({
+  ...mocks,
+  // 抓取入口：这些用例不覆盖截图/录制，统一给「不支持」空实现。
+  getCaptureSettings: async () => ({ Supported: false, State: 'idle' }),
+  onCaptureStatus: () => () => {},
+  onCaptureError: () => () => {},
+  captureScreenshot: async () => ({}),
+  captureGifRegion: async () => {},
+  cancelGifRegion: async () => {},
+  stopGifRecording: async () => {},
+  setCaptureSettings: async () => {},
+  openCapturesDir: async () => {},
+}));
 
 const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000).toISOString();
 

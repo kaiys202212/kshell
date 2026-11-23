@@ -1,0 +1,441 @@
+package desktop
+
+import (
+	"errors"
+	"fmt"
+	"image"
+	"log"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/yangk/kshell/internal/applang"
+	"github.com/yangk/kshell/internal/capture"
+	"github.com/yangk/kshell/internal/config"
+)
+
+// errCaptureNotRecording / errCaptureNotSelecting 是停止/取消入口的状态错误。
+var (
+	errCaptureNotRecording = errors.New("err.capture.not_recording")
+	errCaptureNotSelecting = errors.New("err.capture.not_selecting")
+)
+
+// 注入点：单测替换框选/停止条，避免真弹原生窗口。
+var (
+	captureSelectRegion = capture.SelectRegion
+	newStopBar          = capture.NewStopBar
+)
+
+// gifRecording 是一次录制会话的运行时状态。
+type gifRecording struct {
+	cfg     config.CaptureConfig
+	region  capture.Rect
+	started time.Time
+	limit   time.Duration
+
+	bar      capture.StopBar
+	stopCh   chan struct{}
+	done     chan struct{}
+	stopOnce sync.Once
+
+	outPath  string
+	partPath string
+	file     *os.File
+
+	frames  int
+	dropped int
+	first   *image.RGBA // 已缩放的首帧（剪贴板 PNG 用）
+	width   int
+	height  int
+
+	errMu sync.Mutex
+	err   error
+
+	// restoreWindow 恢复主窗（录制全程保持隐藏，收尾时调用；nil 表示无需恢复）。
+	restoreWindow func()
+}
+
+// fail 记录首个错误（并发安全；后续错误不覆盖首个）。
+func (r *gifRecording) fail(err error) {
+	r.errMu.Lock()
+	if r.err == nil && err != nil {
+		r.err = err
+	}
+	r.errMu.Unlock()
+}
+
+func (r *gifRecording) failure() error {
+	r.errMu.Lock()
+	defer r.errMu.Unlock()
+	return r.err
+}
+
+// CaptureGifRegion 异步启动框选 → 录制；立即返回，进度经 capture:status 推送。
+func (a *App) CaptureGifRegion() error {
+	if !capture.Supported {
+		return capture.ErrUnsupported
+	}
+	cfg := a.snapshot().Config.Capture
+	if !cfg.Enabled {
+		return errCaptureDisabled
+	}
+	if err := a.beginCapture(CaptureStateSelecting); err != nil {
+		return err
+	}
+	go a.gifSelectFlow(cfg)
+	return nil
+}
+
+// CancelGifRegion 取消进行中的框选（等价 Esc）。
+func (a *App) CancelGifRegion() error {
+	if a.currentCaptureState() != CaptureStateSelecting {
+		return errCaptureNotSelecting
+	}
+	capture.CancelSelectRegion()
+	return nil
+}
+
+// StopGifRecording 请求停止录制；收尾异步完成，结果经 capture:done 推送。
+func (a *App) StopGifRecording() error {
+	// 检查与转移必须同一个临界区：超时自动停与手动停并发时，若先解锁再置
+	// Finalizing，finishGif 可能已把状态复位成 idle，随后这里又写成 Finalizing
+	// 且无人再复位 → 此后所有抓取都 err.busy（只能重启恢复）。
+	a.captureMu.Lock()
+	rec := a.gif
+	if rec == nil || a.captureState != CaptureStateRecording {
+		a.captureMu.Unlock()
+		return errCaptureNotRecording
+	}
+	a.captureState = CaptureStateFinalizing
+	a.captureMu.Unlock()
+	a.emitCaptureStatus()
+	rec.stopOnce.Do(func() { close(rec.stopCh) })
+	return nil
+}
+
+// abortCaptureOnShutdown 在退出时收口抓取：框选直接取消、录制放弃并删除 .part
+// （按设计默认：退出不做收尾，避免拖慢 Shutdown）。
+func (a *App) abortCaptureOnShutdown() {
+	a.captureMu.Lock()
+	state, rec := a.captureState, a.gif
+	a.captureMu.Unlock()
+	switch state {
+	case CaptureStateSelecting:
+		capture.CancelSelectRegion()
+	case CaptureStateRecording, CaptureStateFinalizing:
+		if rec == nil {
+			return
+		}
+		rec.fail(errors.New("err.capture.aborted"))
+		rec.stopOnce.Do(func() { close(rec.stopCh) })
+		select {
+		case <-rec.done:
+		case <-time.After(time.Second):
+		}
+	}
+}
+
+// onGifHotkey 是录制热键回调：idle 开始、框选中取消、录制中停止。
+func (a *App) onGifHotkey() {
+	switch a.currentCaptureState() {
+	case CaptureStateIdle:
+		if err := a.CaptureGifRegion(); err != nil {
+			log.Printf("热键开始录制失败: %v", err)
+			a.reportCaptureError("gif", err)
+		}
+	case CaptureStateSelecting:
+		_ = a.CancelGifRegion()
+	case CaptureStateRecording:
+		_ = a.StopGifRecording()
+	default:
+		log.Printf("录制热键被忽略：当前状态 %s", a.currentCaptureState())
+	}
+}
+
+// gifSelectFlow 隐藏主窗 → 框选 → 启动录制。
+// 主窗必须保持隐藏到录制收尾（设计决策 8「入口隐藏」）：恢复动作登记在
+// 录制会话上，由 finishGif / abortGif 统一调用，避免录进 kshell 自身。
+func (a *App) gifSelectFlow(cfg config.CaptureConfig) {
+	restore := a.hideForCapture(cfg)
+	finished := false
+	defer func() {
+		if !finished {
+			restore()
+		}
+	}()
+
+	if a.currentCaptureState() != CaptureStateSelecting {
+		return // 期间已被取消/退出
+	}
+	sys := captureSystem()
+	ms, err := sys.Monitors()
+	if err != nil {
+		a.abortGif(err)
+		return
+	}
+	initial := capture.Rect{}
+	if pos, perr := sys.CursorPosition(); perr == nil {
+		if mon, ok := capture.MonitorAt(ms, pos); ok {
+			initial = mon.Bounds
+		}
+	}
+	if initial.Empty() && len(ms) > 0 {
+		initial = ms[0].Bounds
+	}
+	if initial.Empty() {
+		a.abortGif(fmt.Errorf("%w|没有可录制的显示器", capture.ErrNoMonitor))
+		return
+	}
+
+	region, ok, err := captureSelectRegion(initial, applang.T("overlay.capture_hint"))
+	if err != nil {
+		a.abortGif(err)
+		return
+	}
+	if !ok || region.Empty() {
+		a.setCaptureState(CaptureStateIdle)
+		return
+	}
+	if err := a.startGifRecording(cfg, region, ms, restore); err != nil {
+		a.abortGif(err)
+		return
+	}
+	finished = true // 隐藏状态转交给录制会话，由 finishGif 恢复
+}
+
+// abortGif 失败收口：回到 idle 并通知。
+func (a *App) abortGif(err error) {
+	log.Printf("GIF 录制失败: %v", err)
+	a.setCaptureState(CaptureStateIdle)
+	a.reportCaptureError("gif", err)
+}
+
+// startGifRecording 建立文件/编码器/停止条并启动采集循环。
+// restore 移交录制会话负责（成功时由 finishGif 调用）；失败路径由
+// gifSelectFlow 的 defer 统一恢复，此处不回滚，避免重复恢复。
+func (a *App) startGifRecording(cfg config.CaptureConfig, region capture.Rect, ms []capture.Monitor, restore func()) error {
+	dir := a.captureDir(cfg)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("err.capture.output_dir_unwritable|%s", err.Error())
+	}
+	ts := captureNow()
+	rec := &gifRecording{
+		cfg:           cfg,
+		region:        region,
+		started:       ts,
+		limit:         time.Duration(cfg.GIF.MaxSeconds) * time.Second,
+		stopCh:        make(chan struct{}),
+		done:          make(chan struct{}),
+		outPath:       filepath.Join(dir, "rec-"+ts.Format("20060102-150405.000")+".gif"),
+		restoreWindow: restore,
+	}
+	rec.partPath = rec.outPath + ".part"
+
+	f, err := os.Create(rec.partPath)
+	if err != nil {
+		return fmt.Errorf("err.capture.save_failed|%s", err.Error())
+	}
+	rec.file = f
+
+	dw, dh := capture.FitSize(region.W, region.H, cfg.GIF.MaxWidth)
+	w, err := capture.NewGifWriter(f, dw, dh, capture.GifOptions{Loop: cfg.GIF.Loop, Colors: cfg.GIF.Colors})
+	if err != nil {
+		f.Close()
+		_ = os.Remove(rec.partPath)
+		return err
+	}
+	rec.width, rec.height = dw, dh
+
+	// 停止条：置于选区外沿；尺寸随显示器缩放。
+	scale := 1.0
+	if mon, ok := capture.MonitorAt(ms, image.Pt(region.X+region.W/2, region.Y+region.H/2)); ok && mon.Scale > 0 {
+		scale = mon.Scale
+	}
+	size := capture.Rect{W: int(200 * scale), H: int(40 * scale)}
+	barRect := capture.PlaceStopBar(region, capture.UnionMonitors(ms), size)
+	if bar, berr := newStopBar(capture.StopBarOptions{
+		Rect:      barRect,
+		StartedAt: rec.started,
+		Limit:     rec.limit,
+		OnStop:    func() { _ = a.StopGifRecording() },
+	}); berr == nil {
+		rec.bar = bar
+	} else {
+		log.Printf("停止条创建失败（仍可用热键/托盘停止）: %v", berr)
+	}
+
+	a.captureMu.Lock()
+	a.gif = rec
+	a.captureState = CaptureStateRecording
+	a.captureMu.Unlock()
+	a.emitCaptureStatus()
+
+	go a.runGifLoop(rec, w)
+	return nil
+}
+
+// runGifLoop 是采集 + 编码循环：按 fps 抓帧、缩放、入编码器；超时或停止后收尾。
+func (a *App) runGifLoop(rec *gifRecording, writer *capture.GifWriter) {
+	defer close(rec.done)
+	fps := rec.cfg.GIF.FPS
+	if fps <= 0 {
+		fps = config.DefaultGIFPS
+	}
+	interval := time.Second / time.Duration(fps)
+	// GIF 延迟以 1/100s 计；四舍五入会让 8fps 变成 13cs（实际 7.7fps，长录偏慢）。
+	// 取最近的低延时值（8fps→12cs），宁可略快也不累积拖慢。
+	delayCS := 100 / fps
+	if delayCS < 2 {
+		delayCS = 2
+	}
+
+	sys := captureSystem()
+	barRect := capture.Rect{}
+	if rec.bar != nil {
+		barRect = rec.bar.Rect()
+	}
+	consecutiveFail := 0
+
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	timeout := time.NewTimer(rec.limit)
+	defer timeout.Stop()
+
+loop:
+	for {
+		select {
+		case <-rec.stopCh:
+			break loop
+		case <-timeout.C:
+			break loop
+		case <-ticker.C:
+			frame, err := sys.Capture(rec.region, rec.cfg.IncludeCursor)
+			if err != nil {
+				consecutiveFail++
+				rec.dropped++
+				if consecutiveFail > 3 {
+					rec.fail(err)
+					break loop
+				}
+				continue
+			}
+			consecutiveFail = 0
+			maskStopBar(frame.Image, rec.region, barRect)
+			img := frame.Image
+			if img.Bounds().Dx() != rec.width || img.Bounds().Dy() != rec.height {
+				img = capture.Downscale(img, rec.width, rec.height)
+			}
+			if rec.first == nil {
+				rec.first = img
+			}
+			if werr := writer.AddFrame(img, delayCS); werr != nil {
+				rec.fail(werr)
+				break loop
+			}
+			rec.frames++
+		}
+	}
+
+	encErr := writer.Close()
+	_ = rec.file.Close()
+	rec.fail(encErr)
+	a.finishGif(rec)
+}
+
+// maskStopBar 在停止条与选区相交时把该区域涂黑（WDA 不支持时的兜底，保证不入镜）。
+func maskStopBar(img *image.RGBA, region, bar capture.Rect) {
+	if bar.Empty() {
+		return
+	}
+	// 换算到帧内坐标（帧与选区 1:1）。
+	x0 := bar.X - region.X
+	y0 := bar.Y - region.Y
+	x1 := x0 + bar.W
+	y1 := y0 + bar.H
+	if x0 < 0 {
+		x0 = 0
+	}
+	if y0 < 0 {
+		y0 = 0
+	}
+	if x1 > region.W {
+		x1 = region.W
+	}
+	if y1 > region.H {
+		y1 = region.H
+	}
+	if x1 <= x0 || y1 <= y0 {
+		return
+	}
+	for y := y0; y < y1; y++ {
+		row := img.Pix[y*img.Stride:]
+		for x := x0; x < x1; x++ {
+			i := x * 4
+			row[i], row[i+1], row[i+2], row[i+3] = 0, 0, 0, 255
+		}
+	}
+}
+
+// finishGif 收尾：关闭停止条、重命名、剪贴板、通知、状态复位。
+func (a *App) finishGif(rec *gifRecording) {
+	// 先恢复主窗：不依赖停止条收尾，停止条消息循环异常时也保证界面可见。
+	if rec.restoreWindow != nil {
+		rec.restoreWindow()
+		rec.restoreWindow = nil
+	}
+	if rec.bar != nil {
+		rec.bar.Close()
+	}
+	a.captureMu.Lock()
+	a.gif = nil
+	a.captureMu.Unlock()
+	defer a.setCaptureState(CaptureStateIdle)
+
+	if rec.failure() != nil || rec.frames == 0 {
+		_ = os.Remove(rec.partPath)
+		err := rec.failure()
+		if err == nil {
+			err = errors.New("err.capture.nothing_recorded")
+		}
+		log.Printf("GIF 录制中止: %v", err)
+		a.reportCaptureError("gif", err)
+		return
+	}
+	if err := os.Rename(rec.partPath, rec.outPath); err != nil {
+		_ = os.Remove(rec.partPath)
+		a.reportCaptureError("gif", fmt.Errorf("err.capture.save_failed|%s", err.Error()))
+		return
+	}
+
+	res := CaptureResult{
+		Kind:       "gif",
+		Path:       rec.outPath,
+		Width:      rec.width,
+		Height:     rec.height,
+		Frames:     rec.frames,
+		Dropped:    rec.dropped,
+		DurationMs: captureNow().Sub(rec.started).Milliseconds(),
+	}
+	if fi, err := os.Stat(rec.outPath); err == nil {
+		res.Bytes = fi.Size()
+	}
+
+	bundle := ClipboardBundle{Files: []string{rec.outPath}}
+	if rec.first != nil {
+		if pm, err := encodePNGBestSpeed(rec.first); err == nil {
+			bundle.PNG = pm
+			bundle.DIB = buildDIB(rec.first)
+		}
+	}
+	if err := clipboardWrite(bundle); err != nil {
+		log.Printf("GIF 写剪贴板失败（文件已保留）: %v", err)
+	} else {
+		res.Copied = true
+	}
+
+	log.Printf("GIF 录制完成 %dx%d 帧=%d 丢帧=%d 耗时=%dms 字节=%d 已复制=%v 路径=%q",
+		res.Width, res.Height, res.Frames, res.Dropped, res.DurationMs, res.Bytes, res.Copied, res.Path)
+	_ = captureToast(applang.T("toast.gif_saved"), filepath.Base(res.Path))
+	a.Emit("capture:done", res)
+}

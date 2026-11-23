@@ -1,0 +1,96 @@
+import '@testing-library/jest-dom/vitest';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import '../test/i18n';
+import { tt } from '../test/i18n';
+import type { CaptureSettingsView } from '../lib/api';
+
+const api = vi.hoisted(() => ({
+  getCaptureSettings: vi.fn(),
+  setCaptureSettings: vi.fn(),
+  captureScreenshot: vi.fn(),
+  openCapturesDir: vi.fn(),
+  pickDirectory: vi.fn(),
+  onCaptureStatus: vi.fn(() => () => {}),
+  onCaptureError: vi.fn(() => () => {}),
+}));
+vi.mock('../lib/api', () => api);
+
+import CaptureSettings from './CaptureSettings';
+
+function view(over: Partial<CaptureSettingsView> = {}): CaptureSettingsView {
+  return {
+    Supported: true,
+    Enabled: true,
+    ScreenshotHotkey: 'Alt+A',
+    GIFHotkey: 'Alt+V',
+    ToggleWindowHotkey: 'Alt+Shift+K',
+    IncludeCursor: true,
+    HideWindow: true,
+    SaveScreenshots: true,
+    OutputDir: '',
+    EffectiveOutputDir: 'C:/captures',
+    GIF: { FPS: 8, MaxSeconds: 15, MaxWidth: 1280, Colors: 256, Loop: true },
+    HotkeyStatus: [
+      { Action: 'screenshot', Combo: 'Alt+A', Registered: true },
+      { Action: 'gif', Combo: 'Alt+V', Registered: false, ErrorKey: 'err.capture.hotkey_in_use' },
+      { Action: 'toggle_window', Combo: 'Alt+Shift+K', Registered: true },
+    ],
+    State: 'idle',
+    ...over,
+  };
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  api.onCaptureStatus.mockReturnValue(() => {});
+  api.onCaptureError.mockReturnValue(() => {});
+  api.setCaptureSettings.mockResolvedValue(undefined);
+  api.getCaptureSettings.mockResolvedValue(view());
+});
+
+afterEach(cleanup);
+
+describe('CaptureSettings', () => {
+  it('不支持平台整块不渲染', async () => {
+    api.getCaptureSettings.mockResolvedValue(view({ Supported: false }));
+    const { container } = render(<CaptureSettings />);
+    await waitFor(() => expect(api.getCaptureSettings).toHaveBeenCalled());
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it('渲染热键状态：被占用显示提示', async () => {
+    render(<CaptureSettings />);
+    expect(await screen.findByText(tt('ui.settings.capture.title'))).toBeInTheDocument();
+    expect(screen.getByText(tt('ui.settings.capture.hotkey_in_use'))).toBeInTheDocument();
+  });
+
+  it('保存时提交完整表单（含 GIF 参数）', async () => {
+    render(<CaptureSettings />);
+    const fps = await screen.findByDisplayValue('8');
+    fireEvent.change(fps, { target: { value: '10' } });
+    fireEvent.click(screen.getByText(tt('ui.settings.capture.save')));
+    await waitFor(() => expect(api.setCaptureSettings).toHaveBeenCalledTimes(1));
+    const input = api.setCaptureSettings.mock.calls[0][0];
+    expect(input.GIF.FPS).toBe(10);
+    expect(input.ScreenshotHotkey).toBe('Alt+A');
+  });
+
+  it('清除热键后保存按恢复默认提交', async () => {
+    render(<CaptureSettings />);
+    // 点击截图热键旁的「清除」，再保存。
+    const clears = await screen.findAllByText(tt('ui.settings.capture.hotkey_clear'));
+    fireEvent.click(clears[0]);
+    fireEvent.click(screen.getByText(tt('ui.settings.capture.save')));
+    await waitFor(() => expect(api.setCaptureSettings).toHaveBeenCalledTimes(1));
+    expect(api.setCaptureSettings.mock.calls[0][0].ScreenshotHotkey).toBe('Alt+A');
+  });
+
+  it('立即截图测试调用绑定并展示尺寸', async () => {
+    api.captureScreenshot.mockResolvedValue({ Width: 800, Height: 600, Bytes: 2048 });
+    render(<CaptureSettings />);
+    fireEvent.click(await screen.findByText(tt('ui.settings.capture.test_screenshot')));
+    await waitFor(() => expect(api.captureScreenshot).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText(/800×600/)).toBeInTheDocument();
+  });
+});

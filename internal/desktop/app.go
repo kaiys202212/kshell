@@ -17,6 +17,7 @@ import (
 	"github.com/yangk/kshell/internal/agentsrv"
 	"github.com/yangk/kshell/internal/appearance"
 	"github.com/yangk/kshell/internal/applang"
+	"github.com/yangk/kshell/internal/capture"
 	"github.com/yangk/kshell/internal/chat"
 	"github.com/yangk/kshell/internal/config"
 	"github.com/yangk/kshell/internal/discovery"
@@ -256,6 +257,13 @@ type App struct {
 	// llmSessionIDCache 是应用级 LLM 会话 ID 的进程内缓存：首次调用生成并落盘
 	// state 目录（llm_session.go），之后直接取缓存。mu 保护。
 	llmSessionIDCache string
+
+	// 屏幕抓取状态：captureMu 串行化截图/录制（两者互斥），
+	// captureState 是 idle/selecting/recording/finalizing 的当前值（见 capture.go）。
+	captureMu    sync.Mutex
+	captureState string
+	// gif 是当前录制会话（nil = 空闲）；captureMu 保护。
+	gif *gifRecording
 }
 
 // NewApp 创建绑定对象；真实依赖延迟到 Startup 装配（包级初始化时还拿不到用户目录）。
@@ -320,7 +328,9 @@ func (a *App) Startup(ctx context.Context) {
 	a.emitAppearance()
 	a.restartAppearanceWatcher()
 
-	// 系统热键 Alt+Shift+K：独立 goroutine 跑 Win32 消息循环，随进程存活。
+	// 屏幕抓取：先装配热键意图与状态钩子，再启动热键线程（否则首轮无截图键）。
+	a.startCapture()
+	// 系统热键：独立 goroutine 跑 Win32 消息循环，随进程存活。
 	go startHotkey(a)
 	a.startWeixin() // 微信桥：凭据已配置即启动长轮询，否则等前端扫码绑定
 
@@ -589,6 +599,12 @@ func (a *App) StartTray() {
 	a.trayActive = true
 	a.mu.Unlock()
 
+	if capture.Supported {
+		// 托盘「截图并复制」与热键共用同一入口（含失败通知与日志）。
+		trayScreenshotFn = a.onScreenshotHotkey
+		trayGifFn = a.onGifHotkey
+		trayCaptureEnabled = func() bool { return a.snapshot().Config.Capture.Enabled }
+	}
 	go runTrayFn(icon,
 		func() {
 			a.setWindowHidden(false)
@@ -633,6 +649,7 @@ func (a *App) quitApp(ctx context.Context) {
 func (a *App) Shutdown(ctx context.Context) {
 	_ = ctx // 退出清理无取消语义：尽量收干净，但不能无限阻塞进程退出
 	stopHotkey()
+	a.abortCaptureOnShutdown()
 	quitTrayLoop()
 	cleanup := runShutdownCleanup
 	done := make(chan struct{})

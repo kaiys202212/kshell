@@ -65,6 +65,7 @@ import { usableForACP } from '../lib/toolUsable';
 import { LIST_ROW } from '../lib/ui';
 import { useAppStore } from '../state/store';
 import { Button } from './ui/button';
+import CaptureButtons from './CaptureButtons';
 import { ToolIcon } from './ui/tool-icons';
 import { Dialog } from './ui/dialog';
 import FindSessionDialog from './FindSessionDialog';
@@ -1595,6 +1596,7 @@ export default function AgentHubPanel({ hidden = false, onCollapse }: AgentHubPa
             />
             {t('ui.hub.auto_scroll')}
           </label>
+          <CaptureButtons />
           <Button size="sm" onClick={send}>
             {t('ui.hub.send')}
           </Button>

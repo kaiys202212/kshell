@@ -276,6 +276,32 @@
       "channel_reject": "被 WorkBuddy 网关渠道校验拒绝（{{0}}）",
       "queued": "模型排队中（{{0}}），请稍后重试或换一个模型",
       "gateway_code": "WorkBuddy 网关错误码 {{0}}"
+    },
+    "capture": {
+      "unsupported_platform": "当前平台不支持屏幕抓取",
+      "disabled": "屏幕抓取未启用",
+      "busy": "抓取正忙，请稍候",
+      "capture_failed": "屏幕抓取失败",
+      "no_monitor": "未找到可用显示器",
+      "invalid_region": "抓取区域无效",
+      "save_failed": "保存抓取文件失败",
+      "output_dir_unwritable": "输出目录不可写",
+      "hotkey_invalid": "快捷键组合不合法",
+      "hotkey_in_use": "快捷键已被其他程序占用",
+      "hotkey_modifier_required": "快捷键需包含修饰键",
+      "hotkey_modifier_duplicated": "修饰键重复",
+      "hotkey_key_missing": "缺少主键",
+      "hotkey_duplicated": "快捷键重复",
+      "hotkey_unknown_action": "未知快捷键动作",
+      "not_recording": "当前没有进行中的录制",
+      "not_selecting": "当前没有进行中的框选",
+      "nothing_recorded": "没有录到任何帧",
+      "aborted": "录制已中止",
+      "gif_size_invalid": "GIF 尺寸非法",
+      "gif_size_mismatch": "帧尺寸与录制尺寸不一致",
+      "gif_writer_closed": "GIF 编码器已关闭",
+      "gif_frame_nil": "空帧",
+      "clipboard_unsupported": "当前平台的剪贴板写入不受支持"
     }
   },
   "update": {
@@ -315,19 +341,51 @@
     "welcome": "你好！我是 {{0}}，会话已就绪——在下方输入任务，我马上开始。"
   },
   "preset": {
-    "custom": { "name": "自定义", "note": "不覆盖当前已填 URL" },
-    "openai": { "name": "OpenAI", "note": "仅 OpenAI 协议" },
-    "deepseek": { "name": "DeepSeek" },
-    "minimax": { "name": "MiniMax 官方" },
-    "minimax-token-plan": { "name": "MiniMax Token Plan", "note": "订阅 Key" },
-    "qwen": { "name": "Qwen DashScope 官方", "note": "仅 OpenAI 兼容" },
-    "qwen-coding-cn": { "name": "Qwen Coding Plan（国内）" },
-    "qwen-coding-intl": { "name": "Qwen Coding Plan（国际）" },
-    "kimi-coding": { "name": "Kimi Coding" },
-    "moonshot": { "name": "Moonshot（Kimi 平台）", "note": "仅 OpenAI 协议" },
-    "glm-coding": { "name": "智谱 GLM Coding Plan" },
-    "mimo-token-plan": { "name": "小米 MiMo Token Plan" },
-    "openrouter": { "name": "OpenRouter", "note": "仅 OpenAI 协议" }
+    "custom": {
+      "name": "自定义",
+      "note": "不覆盖当前已填 URL"
+    },
+    "openai": {
+      "name": "OpenAI",
+      "note": "仅 OpenAI 协议"
+    },
+    "deepseek": {
+      "name": "DeepSeek"
+    },
+    "minimax": {
+      "name": "MiniMax 官方"
+    },
+    "minimax-token-plan": {
+      "name": "MiniMax Token Plan",
+      "note": "订阅 Key"
+    },
+    "qwen": {
+      "name": "Qwen DashScope 官方",
+      "note": "仅 OpenAI 兼容"
+    },
+    "qwen-coding-cn": {
+      "name": "Qwen Coding Plan（国内）"
+    },
+    "qwen-coding-intl": {
+      "name": "Qwen Coding Plan（国际）"
+    },
+    "kimi-coding": {
+      "name": "Kimi Coding"
+    },
+    "moonshot": {
+      "name": "Moonshot（Kimi 平台）",
+      "note": "仅 OpenAI 协议"
+    },
+    "glm-coding": {
+      "name": "智谱 GLM Coding Plan"
+    },
+    "mimo-token-plan": {
+      "name": "小米 MiMo Token Plan"
+    },
+    "openrouter": {
+      "name": "OpenRouter",
+      "note": "仅 OpenAI 协议"
+    }
   },
   "ui": {
     "toolsync": {
@@ -583,14 +641,14 @@
         "apply_recommended": "应用推荐模型",
         "desc": "启动时统一注入当前模型与对应协议端点（Claude→Anthropic，Codex→OpenAI）。不改各工具自身配置文件。",
         "saved": "已保存，对新启动的会话生效",
-      "workbuddy_import": "从 WorkBuddy 导入",
-      "workbuddy_rescan": "重新扫描",
-      "workbuddy_scanning": "扫描中…",
-      "workbuddy_pick_title": "选择要导入的 WorkBuddy 原生模型（{{0}}）",
-      "workbuddy_confirm": "导入所选",
-      "workbuddy_cancel": "取消",
-      "workbuddy_imported": "已导入并保存 WorkBuddy 模型",
-      "workbuddy_ctx": "上下文 {{0}}"
+        "workbuddy_import": "从 WorkBuddy 导入",
+        "workbuddy_rescan": "重新扫描",
+        "workbuddy_scanning": "扫描中…",
+        "workbuddy_pick_title": "选择要导入的 WorkBuddy 原生模型（{{0}}）",
+        "workbuddy_confirm": "导入所选",
+        "workbuddy_cancel": "取消",
+        "workbuddy_imported": "已导入并保存 WorkBuddy 模型",
+        "workbuddy_ctx": "上下文 {{0}}"
       },
       "hostsync": {
         "title": "Agent 宿主同步",
@@ -650,6 +708,45 @@
         "cancel": "取消",
         "confirm_uninstall": "确认卸载",
         "action_failed": "操作失败"
+      },
+      "capture": {
+        "title": "屏幕抓取",
+        "enabled": "启用截图与录制",
+        "hotkey_screenshot": "截图快捷键",
+        "hotkey_gif": "录制快捷键",
+        "hotkey_toggle": "显示/隐藏主窗口",
+        "hotkey_hint": "至少包含一个修饰键，例如 Ctrl+Alt+A；改动保存后立即生效",
+        "scope": "截图范围",
+        "scope_monitor": "光标所在显示器",
+        "include_cursor": "包含鼠标指针",
+        "hide_window": "抓取前隐藏 kshell 主窗",
+        "save_screenshots": "截图另存到输出目录",
+        "output_dir": "输出目录",
+        "output_dir_hint": "留空使用 ~/.kshell/captures",
+        "fps": "帧率 (FPS)",
+        "max_seconds": "最长录制（秒）",
+        "max_width": "最大宽度（像素）",
+        "colors": "颜色数",
+        "loop": "循环播放",
+        "hotkey_ok": "已注册",
+        "hotkey_in_use": "已被其他程序占用",
+        "hotkey_invalid": "组合不合法",
+        "hotkey_unknown": "未知动作",
+        "test_screenshot": "立即截图测试",
+        "open_dir": "打开目录",
+        "save": "保存",
+        "saved": "已保存",
+        "unsupported": "当前平台不支持屏幕抓取",
+        "state.idle": "空闲",
+        "state.capturing": "截图中…",
+        "state.selecting": "框选中…",
+        "state.recording": "录制中…",
+        "state.finalizing": "收尾中…",
+        "conflict_alt_a": "Alt+A 常被微信默认截图占用；若显示被占用，请改键或退出微信",
+        "privacy": "截图/录制内容仅保存在本地，不会上传；请避免抓取含敏感信息的界面",
+        "hotkey_clear": "清除",
+        "hotkey_recording": "按下组合键…",
+        "output_dir_pick": "选择目录"
       }
     },
     "home": {
@@ -1269,7 +1366,12 @@
       "thinking_pick": "正在列出会话，等你选择…",
       "thinking_tool": "正在调用 {{tool}}（第 {{round}} 轮）",
       "thinking_cancel": "中断",
-      "thinking_cancelled": "已中断本次分发，原话仍留在输入框里。"
+      "thinking_cancelled": "已中断本次分发，原话仍留在输入框里。",
+      "capture_shot": "截图",
+      "capture_gif": "录制",
+      "capture_stop": "停止",
+      "capture_shot_tip": "截图并复制到剪贴板",
+      "capture_gif_tip": "框选区域录制 GIF"
     },
     "requirements": {
       "title": "需求",

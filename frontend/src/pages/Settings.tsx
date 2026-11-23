@@ -71,6 +71,7 @@ import { Button } from '../components/ui/button';
 import { Dialog } from '../components/ui/dialog';
 import { HelpSection } from '../components/HelpSection';
 import LoginDialog from '../components/LoginDialog';
+import CaptureSettings from '../components/CaptureSettings';
 import { ProvidersEditor } from '../components/ProvidersEditor';
 import { SkillPlaza } from '../components/SkillPlaza';
 import { ToolSyncDialog } from '../components/ToolSyncDialog';
@@ -1050,6 +1051,8 @@ export default function Settings() {
                   {t('ui.settings.show_whitespace')}
                 </label>
               </section>
+
+              <CaptureSettings />
 
               <section className="mb-5 rounded border border-border bg-card p-3.5">
                 <h2 className="mb-3 text-sm font-medium">{t('ui.settings.language.title')}</h2>

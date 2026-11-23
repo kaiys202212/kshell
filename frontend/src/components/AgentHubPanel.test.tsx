@@ -51,7 +51,16 @@ const api = vi.hoisted(() => ({
   listRequirements: vi.fn(),
   markRequirementDispatched: vi.fn(),
 }));
-vi.mock('../lib/api', () => api);
+vi.mock('../lib/api', () => ({
+  ...api,
+  // 抓取入口默认不可用：本套用例不覆盖截图/录制，避免真实绑定缺失报错。
+  getCaptureSettings: async () => ({ Supported: false, State: 'idle' }),
+  onCaptureStatus: () => () => {},
+  captureScreenshot: async () => ({}),
+  captureGifRegion: async () => {},
+  cancelGifRegion: async () => {},
+  stopGifRecording: async () => {},
+}));
 
 // dispatchRequirement 整体 mock：面板 drop 派发断言参数即可，流程细节在 lib 单测覆盖
 const dispatchRequirement = vi.hoisted(() => vi.fn());

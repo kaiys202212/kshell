@@ -42,6 +42,9 @@ type Layout struct {
 	Requirements string
 	// Update 是桌面端升级包预下载缓存目录（~/.kshell/update）。
 	Update string
+	// Captures 是屏幕抓取产物目录（截图 PNG / 录制 GIF，~/.kshell/captures）。
+	// 配置 output_dir 非空时由 desktop 覆盖，此处只给默认位置。
+	Captures string
 }
 
 func Paths() (Layout, error) {
@@ -70,6 +73,7 @@ func Paths() (Layout, error) {
 		Hub:             filepath.Join(root, "hub"),
 		Requirements:    filepath.Join(root, "requirements.json"),
 		Update:          filepath.Join(root, "update"),
+		Captures:        filepath.Join(root, "captures"),
 	}, nil
 }
 

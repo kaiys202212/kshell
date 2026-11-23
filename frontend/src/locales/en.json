@@ -276,6 +276,32 @@
       "channel_reject": "Rejected by WorkBuddy gateway channel validation ({{0}})",
       "queued": "Model queued ({{0}}); retry later or pick another model",
       "gateway_code": "WorkBuddy gateway code {{0}}"
+    },
+    "capture": {
+      "unsupported_platform": "Screen capture is not supported on this platform",
+      "disabled": "Screen capture is disabled",
+      "busy": "Capture is busy, try again",
+      "capture_failed": "Screen capture failed",
+      "no_monitor": "No monitor available",
+      "invalid_region": "Invalid capture region",
+      "save_failed": "Failed to save capture",
+      "output_dir_unwritable": "Output folder is not writable",
+      "hotkey_invalid": "Invalid hotkey combo",
+      "hotkey_in_use": "Hotkey is in use by another app",
+      "hotkey_modifier_required": "Hotkey needs a modifier",
+      "hotkey_modifier_duplicated": "Duplicate modifier",
+      "hotkey_key_missing": "Missing main key",
+      "hotkey_duplicated": "Duplicate hotkeys",
+      "hotkey_unknown_action": "Unknown hotkey action",
+      "not_recording": "No recording in progress",
+      "not_selecting": "No region selection in progress",
+      "nothing_recorded": "Nothing recorded",
+      "aborted": "Recording aborted",
+      "gif_size_invalid": "Invalid GIF size",
+      "gif_size_mismatch": "Frame size mismatch",
+      "gif_writer_closed": "GIF writer closed",
+      "gif_frame_nil": "Empty frame",
+      "clipboard_unsupported": "Clipboard write is not supported on this platform"
     }
   },
   "update": {
@@ -315,19 +341,51 @@
     "welcome": "Hi! This is {{0}}. The session is ready — type any task below and I will start working on it."
   },
   "preset": {
-    "custom": { "name": "Custom", "note": "Does not overwrite the URLs you have entered" },
-    "openai": { "name": "OpenAI", "note": "OpenAI protocol only" },
-    "deepseek": { "name": "DeepSeek" },
-    "minimax": { "name": "MiniMax Official" },
-    "minimax-token-plan": { "name": "MiniMax Token Plan", "note": "Subscription key" },
-    "qwen": { "name": "Qwen DashScope Official", "note": "OpenAI-compatible only" },
-    "qwen-coding-cn": { "name": "Qwen Coding Plan (China)" },
-    "qwen-coding-intl": { "name": "Qwen Coding Plan (International)" },
-    "kimi-coding": { "name": "Kimi Coding" },
-    "moonshot": { "name": "Moonshot (Kimi Platform)", "note": "OpenAI protocol only" },
-    "glm-coding": { "name": "Zhipu GLM Coding Plan" },
-    "mimo-token-plan": { "name": "Xiaomi MiMo Token Plan" },
-    "openrouter": { "name": "OpenRouter", "note": "OpenAI protocol only" }
+    "custom": {
+      "name": "Custom",
+      "note": "Does not overwrite the URLs you have entered"
+    },
+    "openai": {
+      "name": "OpenAI",
+      "note": "OpenAI protocol only"
+    },
+    "deepseek": {
+      "name": "DeepSeek"
+    },
+    "minimax": {
+      "name": "MiniMax Official"
+    },
+    "minimax-token-plan": {
+      "name": "MiniMax Token Plan",
+      "note": "Subscription key"
+    },
+    "qwen": {
+      "name": "Qwen DashScope Official",
+      "note": "OpenAI-compatible only"
+    },
+    "qwen-coding-cn": {
+      "name": "Qwen Coding Plan (China)"
+    },
+    "qwen-coding-intl": {
+      "name": "Qwen Coding Plan (International)"
+    },
+    "kimi-coding": {
+      "name": "Kimi Coding"
+    },
+    "moonshot": {
+      "name": "Moonshot (Kimi Platform)",
+      "note": "OpenAI protocol only"
+    },
+    "glm-coding": {
+      "name": "Zhipu GLM Coding Plan"
+    },
+    "mimo-token-plan": {
+      "name": "Xiaomi MiMo Token Plan"
+    },
+    "openrouter": {
+      "name": "OpenRouter",
+      "note": "OpenAI protocol only"
+    }
   },
   "ui": {
     "toolsync": {
@@ -583,14 +641,14 @@
         "apply_recommended": "Apply recommended models",
         "desc": "On launch, injects the active model and matching protocol endpoints (Claude→Anthropic, Codex→OpenAI). Does not modify each tool's own config files.",
         "saved": "Saved; takes effect for sessions started afterward",
-      "workbuddy_import": "Import from WorkBuddy",
-      "workbuddy_rescan": "Rescan",
-      "workbuddy_scanning": "Scanning…",
-      "workbuddy_pick_title": "Pick WorkBuddy native models to import ({{0}})",
-      "workbuddy_confirm": "Import selected",
-      "workbuddy_cancel": "Cancel",
-      "workbuddy_imported": "WorkBuddy models imported and saved",
-      "workbuddy_ctx": "ctx {{0}}"
+        "workbuddy_import": "Import from WorkBuddy",
+        "workbuddy_rescan": "Rescan",
+        "workbuddy_scanning": "Scanning…",
+        "workbuddy_pick_title": "Pick WorkBuddy native models to import ({{0}})",
+        "workbuddy_confirm": "Import selected",
+        "workbuddy_cancel": "Cancel",
+        "workbuddy_imported": "WorkBuddy models imported and saved",
+        "workbuddy_ctx": "ctx {{0}}"
       },
       "hostsync": {
         "title": "Agent host sync",
@@ -650,6 +708,45 @@
         "cancel": "Cancel",
         "confirm_uninstall": "Confirm uninstall",
         "action_failed": "Operation failed"
+      },
+      "capture": {
+        "title": "Screen capture",
+        "enabled": "Enable capture & recording",
+        "hotkey_screenshot": "Screenshot hotkey",
+        "hotkey_gif": "Recording hotkey",
+        "hotkey_toggle": "Show/hide main window",
+        "hotkey_hint": "At least one modifier, e.g. Ctrl+Alt+A; saved changes take effect immediately",
+        "scope": "Screenshot scope",
+        "scope_monitor": "Monitor under cursor",
+        "include_cursor": "Include mouse cursor",
+        "hide_window": "Hide kshell before capture",
+        "save_screenshots": "Save screenshots to output folder",
+        "output_dir": "Output folder",
+        "output_dir_hint": "Leave empty to use ~/.kshell/captures",
+        "fps": "Frame rate (FPS)",
+        "max_seconds": "Max duration (s)",
+        "max_width": "Max width (px)",
+        "colors": "Colors",
+        "loop": "Loop",
+        "hotkey_ok": "Registered",
+        "hotkey_in_use": "In use by another app",
+        "hotkey_invalid": "Invalid combo",
+        "hotkey_unknown": "Unknown action",
+        "test_screenshot": "Test screenshot",
+        "open_dir": "Open folder",
+        "save": "Save",
+        "saved": "Saved",
+        "unsupported": "Screen capture is not supported on this platform",
+        "state.idle": "Idle",
+        "state.capturing": "Capturing…",
+        "state.selecting": "Selecting…",
+        "state.recording": "Recording…",
+        "state.finalizing": "Finishing…",
+        "conflict_alt_a": "Alt+A is often taken by WeChat's screenshot shortcut; rebind it or quit WeChat if it shows as in use",
+        "privacy": "Captures are stored locally and never uploaded; avoid capturing sensitive content",
+        "hotkey_clear": "Clear",
+        "hotkey_recording": "Press a combo…",
+        "output_dir_pick": "Choose"
       }
     },
     "home": {
@@ -1269,7 +1366,12 @@
       "thinking_pick": "Listing sessions for you to pick…",
       "thinking_tool": "Calling {{tool}} (round {{round}})",
       "thinking_cancel": "Stop",
-      "thinking_cancelled": "Routing stopped. Your message is still in the input box."
+      "thinking_cancelled": "Routing stopped. Your message is still in the input box.",
+      "capture_shot": "Screenshot",
+      "capture_gif": "Record",
+      "capture_stop": "Stop",
+      "capture_shot_tip": "Capture and copy to clipboard",
+      "capture_gif_tip": "Record a region as GIF"
     },
     "requirements": {
       "title": "Requirements",

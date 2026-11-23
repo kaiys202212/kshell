@@ -13,6 +13,7 @@ import (
 
 	"github.com/energye/systray"
 	"github.com/yangk/kshell/internal/applang"
+	"github.com/yangk/kshell/internal/capture"
 )
 
 // trayMenuMu 保护菜单项句柄：托盘 onReady 写入，语言切换时读取就地刷新文案。
@@ -20,6 +21,8 @@ var trayMenuMu sync.Mutex
 
 var (
 	trayShowItem *systray.MenuItem // 「显示主窗口」菜单项
+	trayShotItem *systray.MenuItem // 「截图并复制」菜单项（仅支持抓取的平台）
+	trayGifItem  *systray.MenuItem // 「开始/停止 GIF 录制」菜单项
 	trayQuitItem *systray.MenuItem // 「退出」菜单项
 )
 
@@ -29,17 +32,46 @@ var (
 // 托盘未启动时句柄为空，无操作；循环退出后句柄被清空，避免操作已销毁的菜单。
 func refreshTrayText() {
 	trayMenuMu.Lock()
-	show, quit := trayShowItem, trayQuitItem
+	show, shot, gif, quit := trayShowItem, trayShotItem, trayGifItem, trayQuitItem
 	trayMenuMu.Unlock()
 	if show != nil {
 		show.SetTitle(applang.T("tray.show_main"))
 		show.SetTooltip(applang.T("tray.show_main_tip"))
+	}
+	if shot != nil {
+		shot.SetTitle(applang.T("tray.capture_screenshot"))
+		shot.SetTooltip(applang.T("tray.capture_screenshot_tip"))
+	}
+	if gif != nil {
+		gif.SetTitle(applang.T("tray.capture_gif"))
+		gif.SetTooltip(applang.T("tray.capture_gif_tip"))
+	}
+	if enabled := trayCaptureEnabled(); shot != nil && gif != nil {
+		// 运行时关掉抓取开关后，托盘菜单也要同步隐藏（设计 13.1）。
+		if enabled {
+			shot.Show()
+			gif.Show()
+		} else {
+			shot.Hide()
+			gif.Hide()
+		}
 	}
 	if quit != nil {
 		quit.SetTitle(applang.T("tray.exit"))
 		quit.SetTooltip(applang.T("tray.exit_tip"))
 	}
 }
+
+// trayCaptureEnabled 报告抓取功能当前是否启用（StartTray 注入）。
+// 关闭时菜单项隐藏，与「Enabled=false 三入口隐藏」的设计口径一致。
+var trayCaptureEnabled = func() bool { return false }
+
+// trayScreenshotFn 是托盘「截图并复制」的触发入口：StartTray 在支持抓取的平台
+// 注入真实实现，测试与其它平台为空操作。
+var trayScreenshotFn = func() {}
+
+// trayGifFn 是托盘「开始/停止 GIF 录制」入口（与热键同一切换语义）。
+var trayGifFn = func() {}
 
 // refreshTrayTextFn 是 refreshTrayText 的包级变量抽象：测试注入用
 // （对齐 runTrayFn，避免单测触碰真实菜单项句柄）。
@@ -48,7 +80,7 @@ var refreshTrayTextFn = refreshTrayText
 // clearTrayMenuItems 清空菜单项句柄（托盘循环退出时调用）。
 func clearTrayMenuItems() {
 	trayMenuMu.Lock()
-	trayShowItem, trayQuitItem = nil, nil
+	trayShowItem, trayShotItem, trayGifItem, trayQuitItem = nil, nil, nil, nil
 	trayMenuMu.Unlock()
 }
 
@@ -96,11 +128,22 @@ func runTray(icon []byte, onShow, onQuit func()) {
 		})
 		mShow := systray.AddMenuItem(applang.T("tray.show_main"), applang.T("tray.show_main_tip"))
 		systray.AddSeparator()
+		var mShot, mGif *systray.MenuItem
+		if capture.Supported {
+			mShot = systray.AddMenuItem(applang.T("tray.capture_screenshot"), applang.T("tray.capture_screenshot_tip"))
+			mShot.Click(func() { trayDispatch(trayScreenshotFn) })
+			mGif = systray.AddMenuItem(applang.T("tray.capture_gif"), applang.T("tray.capture_gif_tip"))
+			mGif.Click(func() { trayDispatch(trayGifFn) })
+			if !trayCaptureEnabled() {
+				mShot.Hide()
+				mGif.Hide()
+			}
+		}
 		mQuit := systray.AddMenuItem(applang.T("tray.exit"), applang.T("tray.exit_tip"))
 		mShow.Click(func() { trayDispatch(onShow) })
 		mQuit.Click(func() { trayDispatch(onQuit) })
 		trayMenuMu.Lock()
-		trayShowItem, trayQuitItem = mShow, mQuit
+		trayShowItem, trayShotItem, trayGifItem, trayQuitItem = mShow, mShot, mGif, mQuit
 		trayMenuMu.Unlock()
 		// 句柄赋值后补刷一次：闭合「菜单创建/赋值期间 SetLanguage 抢先」的窗口
 		// （那次刷新会因句柄为空而落空，此处按最新语言兜底）。

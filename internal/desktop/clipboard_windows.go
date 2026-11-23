@@ -4,8 +4,10 @@ package desktop
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"image"
 	"syscall"
 	"time"
 	"unsafe"
@@ -213,6 +215,119 @@ func writeClipboardFiles(paths []string) error {
 		return fmt.Errorf("err.clipboard.write_failed|%w", callErr(err))
 	}
 	return nil
+}
+
+// allocGlobal 把 data 拷进 GMEM_MOVEABLE 全局内存，返回句柄（所有权交给调用方）。
+func allocGlobal(data []byte) (uintptr, error) {
+	if len(data) == 0 {
+		return 0, fmt.Errorf("err.clipboard.data_empty")
+	}
+	h, _, err := procGlobalAlloc.Call(gmemMoveable, uintptr(len(data)))
+	if h == 0 {
+		return 0, fmt.Errorf("err.clipboard.global_alloc_failed|%w", callErr(err))
+	}
+	ptr, _, err := procGlobalLock.Call(h)
+	if ptr == 0 {
+		_, _, _ = procGlobalFree.Call(h)
+		return 0, fmt.Errorf("err.clipboard.global_lock_failed|%w", callErr(err))
+	}
+	writeLocked(ptr, data)
+	procGlobalUnlock.Call(h)
+	return h, nil
+}
+
+// buildDIB 把图像编码成自包含 CF_DIB：BITMAPINFOHEADER + 32bpp 像素。
+// 采用正高度（bottom-up），兼容性优先——部分老程序不认负高度 top-down DIB。
+func buildDIB(img image.Image) []byte {
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	rowBytes := w * 4
+	out := make([]byte, 40+rowBytes*h)
+	le := binary.LittleEndian
+	le.PutUint32(out[0:], 40) // biSize
+	le.PutUint32(out[4:], uint32(w))
+	le.PutUint32(out[8:], uint32(h)) // 正高度 = bottom-up
+	le.PutUint16(out[12:], 1)        // biPlanes
+	le.PutUint16(out[14:], 32)       // biBitCount
+	// biCompression=BI_RGB(0)、biSizeImage=0 及其余字段保持零值。
+	for y := 0; y < h; y++ {
+		srcY := h - 1 - y // DIB 行序自下而上
+		dst := out[40+y*rowBytes:]
+		for x := 0; x < w; x++ {
+			r, g, bl, a := img.At(b.Min.X+x, b.Min.Y+srcY).RGBA()
+			i := x * 4
+			dst[i] = uint8(bl >> 8)
+			dst[i+1] = uint8(g >> 8)
+			dst[i+2] = uint8(r >> 8)
+			dst[i+3] = uint8(a >> 8)
+		}
+	}
+	return out
+}
+
+// writeClipboardBundle 在一次打开中写入位图、PNG 与文件列表。
+// 单格式失败不影响其它格式（返回首个错误供日志）；成功句柄交由系统接管。
+func writeClipboardBundle(b ClipboardBundle) error {
+	type entry struct {
+		format uint32
+		handle uintptr
+		label  string
+	}
+	var entries []entry
+
+	if len(b.DIB) > 0 {
+		if h, err := allocGlobal(b.DIB); err == nil {
+			entries = append(entries, entry{format: cfDIB, handle: h, label: "DIB"})
+		}
+	}
+	if len(b.PNG) > 0 {
+		if h, err := allocGlobal(b.PNG); err == nil {
+			if f := pngFormatID(); f != 0 {
+				entries = append(entries, entry{format: f, handle: h, label: "PNG"})
+			} else {
+				_, _, _ = procGlobalFree.Call(h)
+			}
+		}
+	}
+	if len(b.Files) > 0 {
+		if h, err := allocGlobal(dropfilesBuffer(b.Files)); err == nil {
+			entries = append(entries, entry{format: cfHDROP, handle: h, label: "HDROP"})
+		}
+	}
+	if len(entries) == 0 {
+		return fmt.Errorf("err.clipboard.bundle_empty")
+	}
+
+	if err := openClipboardRetry(); err != nil {
+		for _, e := range entries {
+			_, _, _ = procGlobalFree.Call(e.handle)
+		}
+		return err
+	}
+	defer procCloseClipboard.Call()
+	procEmptyClipboard.Call()
+
+	var firstErr error
+	for _, e := range entries {
+		if ok, _, setErr := procSetClipboardData.Call(uintptr(e.format), e.handle); ok == 0 {
+			// 未被系统接管：释放避免泄漏，记录首个错误后继续其它格式。
+			_, _, _ = procGlobalFree.Call(e.handle)
+			if firstErr == nil {
+				firstErr = fmt.Errorf("err.clipboard.write_failed|%s: %w", e.label, callErr(setErr))
+			}
+		}
+	}
+	return firstErr
+}
+
+// pngFormatID 返回注册格式 "PNG" 的 ID（0 表示注册失败）。
+func pngFormatID() uint32 {
+	name, err := windows.UTF16PtrFromString("PNG")
+	if err != nil {
+		return 0
+	}
+	id, _, _ := procRegisterClipboardFormatW.Call(uintptr(unsafe.Pointer(name)))
+	return uint32(id)
 }
 
 func clipboardBytes(format uint32) ([]byte, error) {
