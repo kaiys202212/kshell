@@ -14,7 +14,6 @@ var (
 	ErrCaptureFailed = errors.New("err.capture.capture_failed")
 	ErrNoMonitor     = errors.New("err.capture.no_monitor")
 	ErrInvalidRegion = errors.New("err.capture.invalid_region")
-	ErrScreenChanged = errors.New("err.capture.screen_changed")
 )
 
 // Rect 是虚拟屏坐标下的物理像素矩形（可为负坐标）。

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"image"
 	"sort"
+	"sync"
 	"time"
 	"unsafe"
 
@@ -116,29 +117,42 @@ func (systemCapturer) Monitors() ([]Monitor, error) {
 	return ms, nil
 }
 
-func enumMonitors() ([]Monitor, error) {
-	var out []Monitor
-	cb := windows.NewCallback(func(hMon uintptr, _ uintptr, _ unsafe.Pointer, _ uintptr) uintptr {
-		mi := monitorInfo{CbSize: uint32(unsafe.Sizeof(monitorInfo{}))}
-		if r, _, _ := procGetMonitorInfoW.Call(hMon, uintptr(unsafe.Pointer(&mi))); r == 0 {
-			return 1 // 跳过该显示器，继续枚举
-		}
-		b := mi.RcMonitor.rect()
-		if b.Empty() {
-			return 1
-		}
-		m := Monitor{
-			ID:      fmt.Sprintf("mon-%d", len(out)),
-			Bounds:  b,
-			Primary: mi.DwFlags&monitorInfoFPrimary != 0,
-			Scale:   monitorScale(hMon),
-		}
-		out = append(out, m)
+// syscall 回调在进程内有数量上限（约 2000 个），必须包级单例只创建一次：
+// 截图/录制都会反复枚举显示器，每次 NewCallback 会让长驻进程最终 panic。
+var (
+	enumMonitorsProc = windows.NewCallback(enumMonitorsImpl)
+	enumMonitorsMu   sync.Mutex
+	enumMonitorsCut  []Monitor
+)
+
+func enumMonitorsImpl(hMon uintptr, _ uintptr, _ unsafe.Pointer, _ uintptr) uintptr {
+	mi := monitorInfo{CbSize: uint32(unsafe.Sizeof(monitorInfo{}))}
+	if r, _, _ := procGetMonitorInfoW.Call(hMon, uintptr(unsafe.Pointer(&mi))); r == 0 {
+		return 1 // 跳过该显示器，继续枚举
+	}
+	b := mi.RcMonitor.rect()
+	if b.Empty() {
 		return 1
+	}
+	enumMonitorsCut = append(enumMonitorsCut, Monitor{
+		ID:      fmt.Sprintf("mon-%d", len(enumMonitorsCut)),
+		Bounds:  b,
+		Primary: mi.DwFlags&monitorInfoFPrimary != 0,
+		Scale:   monitorScale(hMon),
 	})
-	if r, _, err := procEnumDisplayMonitors.Call(0, 0, cb, 0); r == 0 {
+	return 1
+}
+
+// enumMonitors 枚举显示器，主屏在前。枚举全程持锁（回调在 EnumDisplayMonitors
+// 内同步执行，同一时刻只会有一轮枚举）。
+func enumMonitors() ([]Monitor, error) {
+	enumMonitorsMu.Lock()
+	defer enumMonitorsMu.Unlock()
+	enumMonitorsCut = enumMonitorsCut[:0]
+	if r, _, err := procEnumDisplayMonitors.Call(0, 0, enumMonitorsProc, 0); r == 0 {
 		return nil, fmt.Errorf("%w|EnumDisplayMonitors: %v", ErrNoMonitor, err)
 	}
+	out := append([]Monitor(nil), enumMonitorsCut...)
 	return out, nil
 }
 
@@ -175,7 +189,8 @@ func (s systemCapturer) Capture(r Rect, includeCursor bool) (*Frame, error) {
 	if srcDC == 0 {
 		return nil, fmt.Errorf("%w|CreateDC(DISPLAY): %v", ErrCaptureFailed, err)
 	}
-	defer procReleaseDC.Call(0, srcDC)
+	// CreateDC 建出的 DC 必须 DeleteDC（ReleaseDC 只适用于 GetDC），否则每帧泄漏。
+	defer procDeleteDC.Call(srcDC)
 
 	memDC, _, err := procCreateCompatibleDC.Call(srcDC)
 	if memDC == 0 {
@@ -212,8 +227,11 @@ func (s systemCapturer) Capture(r Rect, includeCursor bool) (*Frame, error) {
 		BiCompression: biRGB,
 	}}
 	buf := make([]byte, r.W*r.H*4)
-	if got, _, dibErr := procGetDIBits.Call(memDC, bmp, 0, uintptr(r.H),
-		uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&bi)), dibRGBColor); got == 0 {
+	// GetDIBits 要求位图未被选入 DC：先恢复原对象，取完像素再交给 defer 释放。
+	procSelectObject.Call(memDC, old)
+	got, _, dibErr := procGetDIBits.Call(memDC, bmp, 0, uintptr(r.H),
+		uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&bi)), dibRGBColor)
+	if got == 0 {
 		return nil, fmt.Errorf("%w|GetDIBits %+v: %v", ErrCaptureFailed, r, dibErr)
 	}
 
