@@ -84,3 +84,8 @@ func isPNG(b []byte) bool {
 func writeClipboardFiles(paths []string) error {
 	return fmt.Errorf("err.clipboard.write_unsupported")
 }
+
+// writeClipboardBundle 非 Windows 平台暂不支持（抓取能力本身也只在 Windows 提供）。
+func writeClipboardBundle(b ClipboardBundle) error {
+	return fmt.Errorf("err.capture.clipboard_unsupported")
+}

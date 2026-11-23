@@ -22,6 +22,15 @@ type ClipboardPaste struct {
 	Path string `json:"Path"`
 }
 
+// ClipboardBundle 是一次写入的多格式集合：Windows 可在同一次打开中同时持有
+// 位图（CF_DIB）、PNG（注册格式）与文件列表（CF_HDROP）。
+// 抓取工具用它把截图/GIF 一次性放进剪贴板，避免多格式互相 EmptyClipboard 覆盖。
+type ClipboardBundle struct {
+	PNG   []byte
+	DIB   []byte
+	Files []string
+}
+
 type clipboardSnapshot struct {
 	Text  string
 	Files []string
