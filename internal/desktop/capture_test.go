@@ -18,9 +18,10 @@ import (
 
 // fakeCapturer 返回固定帧，避免测试触碰真实屏幕。
 type fakeCapturer struct {
-	monitors []capture.Monitor
-	pos      image.Point
-	err      error
+	monitors   []capture.Monitor
+	pos        image.Point
+	err        error // Monitors/CursorPosition 失败
+	captureErr error // 仅抓帧失败（录制丢帧路径用）
 }
 
 func (f fakeCapturer) Monitors() ([]capture.Monitor, error) {
@@ -33,6 +34,9 @@ func (f fakeCapturer) Monitors() ([]capture.Monitor, error) {
 func (f fakeCapturer) CursorPosition() (image.Point, error) { return f.pos, f.err }
 
 func (f fakeCapturer) Capture(r capture.Rect, _ bool) (*capture.Frame, error) {
+	if f.captureErr != nil {
+		return nil, f.captureErr
+	}
 	if f.err != nil {
 		return nil, f.err
 	}

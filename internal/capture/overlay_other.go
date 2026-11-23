@@ -10,6 +10,9 @@ func SelectRegion(initial Rect, hint string) (Rect, bool, error) {
 	return Rect{}, false, fmt.Errorf("%w|框选层仅 Windows 支持", ErrUnsupported)
 }
 
+// CancelSelectRegion 非 Windows 空实现。
+func CancelSelectRegion() {}
+
 // NewStopBar 非 Windows 空实现。
 func NewStopBar(opts StopBarOptions) (StopBar, error) {
 	_ = opts

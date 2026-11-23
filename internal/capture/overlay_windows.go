@@ -112,6 +112,7 @@ type wndClassEx2 struct {
 // overlayState 是覆盖层的单例状态（同一时刻只允许一个框选会话）。
 var overlayState struct {
 	mu       sync.Mutex
+	hwnd     uintptr
 	originX  int32
 	originY  int32
 	start    point32
@@ -141,6 +142,7 @@ func SelectRegion(initial Rect, hint string) (Rect, bool, error) {
 	}
 
 	overlayState.mu.Lock()
+	overlayState.hwnd = 0
 	overlayState.originX, overlayState.originY = int32(virtual.X), int32(virtual.Y)
 	overlayState.start, overlayState.cur = point32{}, point32{}
 	overlayState.dragging = false
@@ -158,14 +160,28 @@ func SelectRegion(initial Rect, hint string) (Rect, bool, error) {
 	if err != nil {
 		return Rect{}, false, err
 	}
+	overlayState.mu.Lock()
+	overlayState.hwnd = hwnd
+	overlayState.mu.Unlock()
 	procShowWindow2.Call(hwnd, swShow)
 	procSetForegroundWindow2.Call(hwnd)
 	procSetFocus2.Call(hwnd)
 	runLoop2()
 
 	overlayState.mu.Lock()
+	overlayState.hwnd = 0
 	defer overlayState.mu.Unlock()
 	return overlayState.region, overlayState.ok, nil
+}
+
+// CancelSelectRegion 请求关闭当前框选层（等价 Esc；无框选进行时为空操作）。
+func CancelSelectRegion() {
+	overlayState.mu.Lock()
+	hwnd := overlayState.hwnd
+	overlayState.mu.Unlock()
+	if hwnd != 0 {
+		procPostMessageW2.Call(hwnd, wmClose, 0, 0)
+	}
 }
 
 func createOverlayWindow(virtual Rect) (uintptr, error) {

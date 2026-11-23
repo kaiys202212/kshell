@@ -262,6 +262,8 @@ type App struct {
 	// captureState 是 idle/selecting/recording/finalizing 的当前值（见 capture.go）。
 	captureMu    sync.Mutex
 	captureState string
+	// gif 是当前录制会话（nil = 空闲）；captureMu 保护。
+	gif *gifRecording
 }
 
 // NewApp 创建绑定对象；真实依赖延迟到 Startup 装配（包级初始化时还拿不到用户目录）。
@@ -600,6 +602,7 @@ func (a *App) StartTray() {
 	if capture.Supported {
 		// 托盘「截图并复制」与热键共用同一入口（含失败通知与日志）。
 		trayScreenshotFn = a.onScreenshotHotkey
+		trayGifFn = a.onGifHotkey
 	}
 	go runTrayFn(icon,
 		func() {
@@ -645,6 +648,7 @@ func (a *App) quitApp(ctx context.Context) {
 func (a *App) Shutdown(ctx context.Context) {
 	_ = ctx // 退出清理无取消语义：尽量收干净，但不能无限阻塞进程退出
 	stopHotkey()
+	a.abortCaptureOnShutdown()
 	quitTrayLoop()
 	cleanup := runShutdownCleanup
 	done := make(chan struct{})

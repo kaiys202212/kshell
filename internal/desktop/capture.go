@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/yangk/kshell/internal/applang"
@@ -267,11 +268,18 @@ func (a *App) applyCaptureHotkeys() {
 		Fn:     a.toggleMainWindow,
 	}}
 	if cfg.Enabled {
-		specs = append(specs, HotkeySpec{
-			Action: HotkeyActionScreenshot,
-			Combo:  cfg.ScreenshotHotkey,
-			Fn:     a.onScreenshotHotkey,
-		})
+		specs = append(specs,
+			HotkeySpec{
+				Action: HotkeyActionScreenshot,
+				Combo:  cfg.ScreenshotHotkey,
+				Fn:     a.onScreenshotHotkey,
+			},
+			HotkeySpec{
+				Action: HotkeyActionGIF,
+				Combo:  cfg.GIFHotkey,
+				Fn:     a.onGifHotkey,
+			},
+		)
 	}
 	ApplyHotkeys(specs)
 }
@@ -285,7 +293,31 @@ func (a *App) startCapture() {
 	if a.snapshot().Config.Capture.ResetHotkeys {
 		log.Printf("抓取热键配置非法或重复，已回落默认值")
 	}
+	a.cleanupStaleParts()
 	a.applyCaptureHotkeys()
+}
+
+// cleanupStaleParts 清理上次异常退出遗留的 *.gif.part（超过 24h 才删，
+// 避免误删用户正在用其它工具处理的临时文件）。
+func (a *App) cleanupStaleParts() {
+	dir := a.captureDir(a.snapshot().Config.Capture)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	cutoff := captureNow().Add(-24 * time.Hour)
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".part") {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil || info.ModTime().After(cutoff) {
+			continue
+		}
+		if os.Remove(filepath.Join(dir, e.Name())) == nil {
+			log.Printf("清理超龄录制临时文件: %s", e.Name())
+		}
+	}
 }
 
 // onScreenshotHotkey 是截图热键回调（已在独立 goroutine 中执行）。

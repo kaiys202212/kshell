@@ -5,6 +5,7 @@ package desktop
 import (
 	"bytes"
 	"fmt"
+	"image"
 	"os"
 	"os/exec"
 	"runtime"
@@ -84,6 +85,9 @@ func isPNG(b []byte) bool {
 func writeClipboardFiles(paths []string) error {
 	return fmt.Errorf("err.clipboard.write_unsupported")
 }
+
+// buildDIB 非 Windows 空实现：录制收尾在非 Windows 不可达，返回 nil 即可。
+func buildDIB(img image.Image) []byte { return nil }
 
 // writeClipboardBundle 非 Windows 平台暂不支持（抓取能力本身也只在 Windows 提供）。
 func writeClipboardBundle(b ClipboardBundle) error {
