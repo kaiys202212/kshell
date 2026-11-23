@@ -25,6 +25,15 @@ type fakeStopBar struct {
 func (f *fakeStopBar) Rect() capture.Rect { return f.rect }
 func (f *fakeStopBar) Close()             { f.closed++ }
 
+// fakeRegionBorder 记录构造参数与关闭次数，避免真实创建置顶窗口。
+type fakeRegionBorder struct {
+	region    capture.Rect
+	thickness int
+	closed    int
+}
+
+func (f *fakeRegionBorder) Close() { f.closed++ }
+
 func waitState(t *testing.T, a *App, want string, timeout time.Duration) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
@@ -37,10 +46,10 @@ func waitState(t *testing.T, a *App, want string, timeout time.Duration) {
 	t.Fatalf("等待状态 %s 超时（当前 %s）", want, a.currentCaptureState())
 }
 
-func stubRecordDeps(t *testing.T, frameErr error, selectOK bool, bar *fakeStopBar) *ClipboardBundle {
+func stubRecordDeps(t *testing.T, frameErr error, selectOK bool, bar *fakeStopBar, border *fakeRegionBorder) *ClipboardBundle {
 	t.Helper()
 	var bundle ClipboardBundle
-	origSel, origBar, origClip, origToast := captureSelectRegion, newStopBar, clipboardWrite, captureToast
+	origSel, origBar, origBorder, origClip, origToast := captureSelectRegion, newStopBar, newRegionBorder, clipboardWrite, captureToast
 	origSys := captureSystem
 
 	region := capture.Rect{X: 0, Y: 0, W: 32, H: 24}
@@ -51,6 +60,11 @@ func stubRecordDeps(t *testing.T, frameErr error, selectOK bool, bar *fakeStopBa
 		bar.rect = opts.Rect
 		return bar, nil
 	}
+	newRegionBorder = func(opts capture.RegionBorderOptions) (capture.RegionBorder, error) {
+		border.region = opts.Region
+		border.thickness = opts.Thickness
+		return border, nil
+	}
 	captureSystem = func() capture.Capturer {
 		return fakeCapturer{monitors: monPrimary(), pos: image.Pt(5, 5), captureErr: frameErr}
 	}
@@ -60,7 +74,7 @@ func stubRecordDeps(t *testing.T, frameErr error, selectOK bool, bar *fakeStopBa
 	}
 	captureToast = func(string, string) error { return nil }
 	t.Cleanup(func() {
-		captureSelectRegion, newStopBar, clipboardWrite, captureToast = origSel, origBar, origClip, origToast
+		captureSelectRegion, newStopBar, newRegionBorder, clipboardWrite, captureToast = origSel, origBar, origBorder, origClip, origToast
 		captureSystem = origSys
 	})
 	return &bundle
@@ -91,7 +105,8 @@ func recordTestApp(t *testing.T, dir string) *App {
 func TestGifRecordingStartStop(t *testing.T) {
 	dir := t.TempDir()
 	bar := &fakeStopBar{}
-	bundle := stubRecordDeps(t, nil, true, bar)
+	border := &fakeRegionBorder{}
+	bundle := stubRecordDeps(t, nil, true, bar, border)
 	a := recordTestApp(t, dir)
 
 	if err := a.CaptureGifRegion(); err != nil {
@@ -133,12 +148,23 @@ func TestGifRecordingStartStop(t *testing.T) {
 	if bar.closed == 0 {
 		t.Fatal("停止条未关闭")
 	}
+	// 录制边框：按选区创建且在收尾时关闭（截图里能看到边界）。
+	if border.region != (capture.Rect{X: 0, Y: 0, W: 32, H: 24}) {
+		t.Fatalf("边框选区 = %+v", border.region)
+	}
+	if border.thickness < 2 {
+		t.Fatalf("边框厚度应 >=2px，got %d", border.thickness)
+	}
+	if border.closed != 1 {
+		t.Fatalf("录制边框应关闭一次，got %d", border.closed)
+	}
 }
 
 func TestGifRecordingCancelSelection(t *testing.T) {
 	dir := t.TempDir()
 	bar := &fakeStopBar{}
-	bundle := stubRecordDeps(t, nil, false, bar)
+	border := &fakeRegionBorder{}
+	bundle := stubRecordDeps(t, nil, false, bar, border)
 	a := recordTestApp(t, dir)
 
 	// 取消需要真实覆盖层消息；这里直接让 SelectRegion 返回 ok=false。
@@ -148,6 +174,9 @@ func TestGifRecordingCancelSelection(t *testing.T) {
 	waitState(t, a, CaptureStateIdle, 2*time.Second)
 	if len(bundle.Files) != 0 {
 		t.Fatal("取消不应产生剪贴板内容")
+	}
+	if border.closed != 0 {
+		t.Fatal("取消框选不应创建/关闭录制边框")
 	}
 	files, _ := os.ReadDir(dir)
 	for _, f := range files {
@@ -160,7 +189,8 @@ func TestGifRecordingCancelSelection(t *testing.T) {
 func TestGifRecordingAbortsOnRepeatedCaptureErrors(t *testing.T) {
 	dir := t.TempDir()
 	bar := &fakeStopBar{}
-	stubRecordDeps(t, errors.New("capture failed"), true, bar)
+	border := &fakeRegionBorder{}
+	stubRecordDeps(t, errors.New("capture failed"), true, bar, border)
 	a := recordTestApp(t, dir)
 
 	var gotErr bool
@@ -176,6 +206,9 @@ func TestGifRecordingAbortsOnRepeatedCaptureErrors(t *testing.T) {
 	if !gotErr {
 		t.Fatal("应推送 capture:error")
 	}
+	if border.closed != 1 {
+		t.Fatalf("失败收尾也应关闭边框一次，got %d", border.closed)
+	}
 	files, _ := os.ReadDir(dir)
 	for _, f := range files {
 		if strings.HasSuffix(f.Name(), ".part") || strings.HasSuffix(f.Name(), ".gif") {
@@ -187,7 +220,7 @@ func TestGifRecordingAbortsOnRepeatedCaptureErrors(t *testing.T) {
 func TestGifRecordingAutoStopsAtLimit(t *testing.T) {
 	dir := t.TempDir()
 	bar := &fakeStopBar{}
-	stubRecordDeps(t, nil, true, bar)
+	stubRecordDeps(t, nil, true, bar, &fakeRegionBorder{})
 	a := recordTestApp(t, dir)
 	// 1 秒上限 + 20fps。
 	a.opts.Config.Capture.GIF.MaxSeconds = 1
@@ -211,7 +244,8 @@ func TestGifRecordingAutoStopsAtLimit(t *testing.T) {
 func TestAbortCaptureOnShutdownDeletesPart(t *testing.T) {
 	dir := t.TempDir()
 	bar := &fakeStopBar{}
-	stubRecordDeps(t, nil, true, bar)
+	border := &fakeRegionBorder{}
+	stubRecordDeps(t, nil, true, bar, border)
 	a := recordTestApp(t, dir)
 
 	if err := a.CaptureGifRegion(); err != nil {
@@ -220,6 +254,9 @@ func TestAbortCaptureOnShutdownDeletesPart(t *testing.T) {
 	waitState(t, a, CaptureStateRecording, 2*time.Second)
 	a.abortCaptureOnShutdown()
 	waitState(t, a, CaptureStateIdle, 3*time.Second)
+	if border.closed != 1 {
+		t.Fatalf("退出中止也应关闭边框一次，got %d", border.closed)
+	}
 
 	files, _ := os.ReadDir(dir)
 	for _, f := range files {
@@ -241,7 +278,7 @@ func TestStopGifRecordingRejectsWhenIdle(t *testing.T) {
 func TestGifRecordingKeepsWindowHiddenDuringRecording(t *testing.T) {
 	dir := t.TempDir()
 	bar := &fakeStopBar{}
-	stubRecordDeps(t, nil, true, bar)
+	stubRecordDeps(t, nil, true, bar, &fakeRegionBorder{})
 	a := recordTestApp(t, dir)
 	a.ctx = context.Background()
 	a.opts.Config.Capture.HideWindow = true

@@ -25,6 +25,7 @@ var (
 var (
 	captureSelectRegion = capture.SelectRegion
 	newStopBar          = capture.NewStopBar
+	newRegionBorder     = capture.NewRegionBorder
 )
 
 // gifRecording 是一次录制会话的运行时状态。
@@ -35,6 +36,7 @@ type gifRecording struct {
 	limit   time.Duration
 
 	bar      capture.StopBar
+	border   capture.RegionBorder
 	stopCh   chan struct{}
 	done     chan struct{}
 	stopOnce sync.Once
@@ -265,6 +267,21 @@ func (a *App) startGifRecording(cfg config.CaptureConfig, region capture.Rect, m
 		log.Printf("停止条创建失败（仍可用热键/托盘停止）: %v", berr)
 	}
 
+	// 常驻边框：选区外沿描边，录制全程可见；环带在选区之外，不会入镜。
+	// 创建失败只影响视觉提示，不阻断录制。
+	thickness := int(2 * scale)
+	if thickness < 2 {
+		thickness = 2
+	}
+	if bd, err := newRegionBorder(capture.RegionBorderOptions{
+		Region:    region,
+		Thickness: thickness,
+	}); err == nil {
+		rec.border = bd
+	} else {
+		log.Printf("录制边框创建失败（不影响录制）: %v", err)
+	}
+
 	a.captureMu.Lock()
 	a.gif = rec
 	a.captureState = CaptureStateRecording
@@ -386,6 +403,9 @@ func (a *App) finishGif(rec *gifRecording) {
 	}
 	if rec.bar != nil {
 		rec.bar.Close()
+	}
+	if rec.border != nil {
+		rec.border.Close()
 	}
 	a.captureMu.Lock()
 	a.gif = nil
