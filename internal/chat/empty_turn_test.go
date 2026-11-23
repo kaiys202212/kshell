@@ -42,7 +42,15 @@ func TestZeroOutputTurnGraceCancelledByLateActivity(t *testing.T) {
 	if err := m.Prompt(info.ID, "hi"); err != nil {
 		t.Fatal(err)
 	}
-	// 窗口内来一帧 assistant：回合不再是「零输出」。
+	// 先确认宽限定时器已武装，再注入迟到活动——否则活动可能在收尾前到达，
+	// 走的不是 finalizeEmptyTurn 的守卫分支，用例会变成假绿。
+	waitFor(t, func() bool {
+		m.mu.Lock()
+		s := m.byID[info.ID]
+		armed := s != nil && s.emptyTurnTimer != nil
+		m.mu.Unlock()
+		return armed
+	})
 	b.last.SessionUpdate("sess-new", json.RawMessage(`{"sessionUpdate":"agent_message_chunk","messageId":"m1","content":{"type":"text","text":"late"}}`))
 	time.Sleep(150 * time.Millisecond)
 	if hasErrorText(c, "err.chat.empty_turn") {

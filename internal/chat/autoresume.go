@@ -136,6 +136,7 @@ func (m *Manager) scheduleAutoResumeLocked(s *session, turnToken int64, err erro
 	}
 	worth := shouldAutoResume(err, stop, stderr)
 	if !worth {
+		logf("chat: 自动续跑跳过 id=%s 非瞬时失败 err=%v stop=%q stderr=%q", s.id, err, stop, stderr)
 		return
 	}
 	if s.autoResumeCount >= autoResumeMaxAttempts {
@@ -172,10 +173,12 @@ func (m *Manager) fireAutoResume(id string, s *session, token, turn int64, text 
 		len(s.queue) > 0 || len(s.pending) > 0 || len(s.pendingElicit) > 0 ||
 		s.autoResumeToken != token || s.turnSeq != turn || !connAlive(s.conn) {
 		s.autoResumeTimer = nil
-		m.mu.Unlock()
+		// 诊断值必须在锁内取齐再打日志：解锁后读 m.byID/s 字段会与其他 goroutine
+		// 的写入竞争（map 并发读写可致 fatal error）。
 		logf("chat: 自动续跑触发放弃 id=%s 在册=%v 已退出=%v 状态=%s 在途=%v 队列=%d 权限=%d/%d token=%d/%d turn=%d/%d 连接=%v",
 			id, m.byID[id] == s, s.exited, s.info.Status, s.promptInFlight, len(s.queue),
 			len(s.pending), len(s.pendingElicit), s.autoResumeToken, token, s.turnSeq, turn, connAlive(s.conn))
+		m.mu.Unlock()
 		return
 	}
 	s.autoResumeTimer = nil
@@ -192,7 +195,7 @@ func (m *Manager) fireAutoResume(id string, s *session, token, turn int64, text 
 
 // autoResumeMaxAttempts 是每轮失败后自动续跑的次数上限（首次 + 2 次）。
 // 一次上限对限流/短维护窗口无效；更多则会拖长确定性故障。
-var autoResumeMaxAttempts = 2
+const autoResumeMaxAttempts = 2 // 首次失败后最多再续跑 2 次
 
 // autoResumeLongTurnSkip 是「失败轮次已持续超过该时长即不自动续跑」的阈值：
 // 失败前 CLI 已自行长退避重试多轮时，紧接一次续跑命中同一窗口的概率极高。

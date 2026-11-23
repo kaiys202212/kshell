@@ -137,10 +137,16 @@ func TestAutoResumeResetsOnNewUserTurn(t *testing.T) {
 		cur, ok := m.Get(info.ID)
 		return ok && cur.Status == StatusReady
 	})
+	// 等首轮两次自动续跑全部落稳（计数到上限后短暂不变），再取基线。
+	waitFor(t, func() bool { return c.promptCount() >= 3 })
+	time.Sleep(40 * time.Millisecond)
 	before := c.promptCount()
 	_ = m.Prompt(info.ID, "second")
-	// 用户新轮次重置预算：失败后应再自动续跑一次（计数继续增加）。
-	waitFor(t, func() bool { return c.promptCount() > before })
+	// 用户新轮次重置预算：失败后必须再出现一条自动续跑（而不只是用户消息本身）。
+	waitFor(t, func() bool { return c.promptCount() >= before+2 })
+	if got := promptAt(c, before+1); got != autoResumeTextForTest {
+		t.Fatalf("用户新轮后应再自动续跑, prompts=%v", c.prompts)
+	}
 }
 
 func TestAutoResumeOnTransientError(t *testing.T) {

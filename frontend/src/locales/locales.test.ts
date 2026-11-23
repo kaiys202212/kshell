@@ -17,6 +17,8 @@ function at(obj: unknown, path: string): unknown {
 const PAIRED_KEYS = [
   'err.chat.auth_required',
   'err.chat.bad_elicitation_action',
+  'err.chat.empty_turn',
+  'err.chat.auto_resume_noop',
   'err.session.acp_only',
   'ui.chat.status_authenticating',
   'ui.chat.stop_reason.turn_timeout',

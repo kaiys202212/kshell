@@ -119,7 +119,6 @@ type session struct {
 	// 并打 stale（agent 静默时时间线不能毫无痕迹，2026-11-21 真机事故）。
 	turnStart       time.Time
 	turnHadActivity bool
-	turnAuto        bool
 	emptyTurnTimer  *time.Timer
 	// idleSkipLogged 让「idle 定时不排」诊断日志每轮只记首条：此前每个流式分片
 	// 都打一条，25MB 日志里 99.5% 是它，真正有用的轮次日志全被淹没。
@@ -502,6 +501,18 @@ func (s *session) stopEmptyTurnTimerLocked() {
 	if s.emptyTurnTimer != nil {
 		s.emptyTurnTimer.Stop()
 		s.emptyTurnTimer = nil
+	}
+}
+
+// clearStaleLocked 在有真实输出/新轮尝试时解除半死标记；顺带清掉空回合类
+// 错误文案，避免自愈后前端退出横幅长期显示一条已经过时的「空回合」。调用方持锁。
+func (s *session) clearStaleLocked() {
+	if !s.info.Stale {
+		return
+	}
+	s.info.Stale = false
+	if s.info.Error == "err.chat.empty_turn" || s.info.Error == "err.chat.auto_resume_noop" {
+		s.info.Error = ""
 	}
 }
 
@@ -1400,9 +1411,8 @@ func (m *Manager) deliverTurn(id string, s *session, qm queuedMsg, record bool) 
 	// 空回合判定起点：本轮是否出现真实活动、以及失败耗时是否过长（P1 放弃条件）。
 	s.turnStart = time.Now()
 	s.turnHadActivity = false
-	s.turnAuto = qm.auto
 	s.idleSkipLogged = false
-	s.info.Stale = false // 新一轮尝试即清除半死标记（失败会再次标回）
+	s.clearStaleLocked() // 新一轮尝试即清除半死标记（失败会再次标回）
 	// 标题改写与 record 无关：即使是队列投递（record=false），这也是该新建会话的第一条用户消息。
 	infoSnap, titleChanged := s.notePromptTitle(flattenBlocks(blocks))
 	var userUpdate Update
@@ -1446,7 +1456,7 @@ func (m *Manager) deliverTurn(id string, s *session, qm queuedMsg, record bool) 
 		m.mu.Lock()
 		if cur := m.byID[id]; cur != s || s.exited {
 			// 会话已被关闭/替换/退出：这一轮的错误同样必须留痕——静默丢弃是
-			// 「重试发出去了但什么都没发生」现场无据可查的主因之一。
+			// 「重试发出去了但什么都没发生」现场无据可查的主因之一。诊断值锁内取齐。
 			logf("chat: 回合响应丢弃 id=%s auto=%v 在册=%v 已退出=%v err=%v stop=%q",
 				id, qm.auto, cur == s, s.exited, err, stop)
 			m.mu.Unlock()
@@ -1562,10 +1572,11 @@ func (m *Manager) finalizeEmptyTurn(s *session, turn int64, auto bool) {
 	s.emptyTurnTimer = nil
 	if m.byID[s.id] != s || s.exited || s.promptInFlight || s.turnSeq != turn ||
 		s.turnHadActivity || len(s.inFlightTools) > 0 || s.info.Status != StatusReady {
-		m.mu.Unlock()
+		// 诊断值在锁内取齐：解锁后再读 s 字段会与事件线程竞争。
 		logf("chat: 空回合判定放弃 id=%s auto=%v 在册=%v 已退出=%v 在途=%v 轮次=%d/%d 有活动=%v 状态=%s",
 			s.id, auto, m.byID[s.id] == s, s.exited, s.promptInFlight, s.turnSeq, turn,
 			s.turnHadActivity, s.info.Status)
+		m.mu.Unlock()
 		return
 	}
 	key := "err.chat.empty_turn"
@@ -2412,7 +2423,7 @@ func (m *Manager) onSessionUpdate(id, sessionID string, raw json.RawMessage) {
 	switch u.Type {
 	case "thought", "assistant", "plan":
 		s.turnHadActivity = true
-		s.info.Stale = false // 又有真实输出：半死状态自愈
+		s.clearStaleLocked() // 又有真实输出：半死状态自愈
 		s.lastActivity = time.Now()
 		if s.info.Status == StatusReady && !s.exited {
 			statusPulled, statusPulledSeq = s.setStatusLocked(StatusRunning)
@@ -2420,7 +2431,7 @@ func (m *Manager) onSessionUpdate(id, sessionID string, raw json.RawMessage) {
 		s.scheduleIdleFallbackLocked()
 	case "tool":
 		s.turnHadActivity = true
-		s.info.Stale = false
+		s.clearStaleLocked()
 		s.lastActivity = time.Now()
 		if u.Tool != nil {
 			if isTerminalToolStatus(u.Tool.Status) {

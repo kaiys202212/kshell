@@ -51,6 +51,12 @@ func shouldRebuildChat(info chat.Info) bool {
 func (a *App) rebuildChat(m *chat.Manager, info chat.Info) (string, error) {
 	o := a.snapshot()
 	key := info.Key
+	// stale 的会话进程往往还「活着」（读循环未结束、connAlive 为真），只回空结束。
+	// Manager.Open 对同 key 存活会话直接复用，不先摘除的话重建会被早退截断，
+	// 返回旧 ID → 「下一次发送」仍然投给半死连接。这里先关旧会话再重建。
+	if info.Stale && info.Status != chat.StatusExited {
+		_ = m.Close(info.ID)
+	}
 	// KindSession 或已绑定 SessionID 的 stale 会话：优先按原会话 resume。
 	if info.SessionID != "" && (info.Kind == chat.KindSession || info.Stale) {
 		if s, tools, ok := a.sessionByIDReady(info.SessionID); ok {
@@ -152,10 +158,17 @@ func (a *App) originalChatID(id string) string {
 // originalChatIDLocked 是 originalChatID 的锁内实现；调用方必须已持 a.mu。
 func (a *App) originalChatIDLocked(id string) string {
 	// 反向查找：命中「某旧 ID → id」的键即为链上更早一环，走到没有前驱为止。
-	// 别名链由重建顺序自然形成（old→new→newest），环由 rememberChatAlias 的
-	// 旧 ID 单调递增性质排除（新 ID 永不作为旧 ID 复用）。
+	// 别名链由重建顺序自然形成（old→new→newest）。正常不会成环，但防御式加
+	// visited 上限：一旦出现自环/坏链，绝不能持 a.mu 无限循环——那会卡死整个
+	// App（出站事件翻译、Wails 绑定全都经过这里）。
 	cur := id
-	for prev, ok := a.chatAliasPrevLocked(cur); ok; prev, ok = a.chatAliasPrevLocked(cur) {
+	seen := map[string]bool{id: true}
+	for i := 0; i < 1024; i++ {
+		prev, ok := a.chatAliasPrevLocked(cur)
+		if !ok || seen[prev] {
+			break
+		}
+		seen[prev] = true
 		cur = prev
 	}
 	return cur
@@ -190,6 +203,10 @@ func (a *App) resolveChatAlias(oldID string) (string, bool) {
 // rememberChatAlias 记录一次重建的新旧 ID 映射（链式重建自然覆盖到最新）。
 // 新 ID 不会反过来成为旧 ID（Manager.Open 单调递增编号），所以链不会成环。
 func (a *App) rememberChatAlias(oldID, newID string) {
+	if oldID == "" || oldID == newID {
+		// 自环会把 originalChatIDLocked 困在「自己指向自己」：宁可不记。
+		return
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.chatAliases == nil {

@@ -601,28 +601,55 @@ func TestShouldRebuildChatTreatsStaleAsExited(t *testing.T) {
 	}
 }
 
-// stale 的新建会话只要已绑定磁盘 SessionID，重建同样应走 session/load 保住上下文
-// （否则「重发后空回合」的会话会被静默新起，历史全丢）。
+// stale 的新建会话只要已绑定磁盘 SessionID，重建同样应走 session/load 保住上下文。
+// 前置条件必须真实：先在 manager 里 open 一个同 key 的存活会话再判 stale——
+// 否则 Manager.Open 的「存活即复用」早退分支不会被覆盖（假绿）。
 func TestRebuildChatStaleNewSessionLoads(t *testing.T) {
 	b := &recordingBackend{}
 	app := newReactivateTestApp(t, b)
 	m := app.chats()
 
-	newID, err := app.rebuildChat(m, chat.Info{
-		ID:        "old-stale",
-		Key:       "new:stale",
+	// 新建型会话（Open 的 sessionID 为空，协议层握手拿到的内部 ID 记为 s1）。
+	opened, err := m.Open("new:stale", chat.Info{
 		Kind:      chat.KindNew,
-		SessionID: "s1",
+		Workspace: "w",
 		ToolID:    "claude",
-		Stale:     true,
-	})
+	}, chat.Spec{Path: "x"}, "")
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	oldInfo, _ := m.Get(opened.ID)
+	oldInfo.SessionID = "s1"
+	oldInfo.Stale = true
+
+	newID, err := app.rebuildChat(m, oldInfo)
 	if err != nil {
 		t.Fatalf("rebuildChat: %v", err)
 	}
-	if newID == "" || newID == "old-stale" {
-		t.Fatalf("重建应返回新 ID, got %q", newID)
+	if newID == "" || newID == oldInfo.ID {
+		t.Fatalf("stale 存活会话也必须重建（同 key 复用会继续投给半死连接）, got %q", newID)
 	}
-	if got := b.connAt(0).loadedIDs(); len(got) != 1 || got[0] != "s1" {
+	if got := b.connAt(1).loadedIDs(); len(got) != 1 || got[0] != "s1" {
 		t.Fatalf("stale 重建应 LoadSession(原会话), got %v", got)
+	}
+	if _, ok := m.Get(oldInfo.ID); ok {
+		t.Fatal("旧会话应已摘除")
+	}
+}
+
+// 自环别名（old==new）不得被记录；即便别名表被外部塞入坏链，originalChatID
+// 也必须有出口——它持 a.mu 运行，死循环会卡死整个 App。
+func TestAliasSelfLoopGuarded(t *testing.T) {
+	app, _, _ := newTestApp(t)
+	app.rememberChatAlias("c1", "c1")
+	done := make(chan string, 1)
+	go func() { done <- app.originalChatID("c1") }()
+	select {
+	case got := <-done:
+		if got != "c1" {
+			t.Fatalf("originalChatID(c1) = %q, want c1", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("originalChatID 在自环别名上死循环")
 	}
 }
