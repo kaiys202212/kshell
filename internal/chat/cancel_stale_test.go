@@ -1,6 +1,7 @@
 package chat
 
 import (
+	"sync"
 	"testing"
 	"time"
 )
@@ -8,8 +9,14 @@ import (
 // 取消（stop="cancelled"）是「连接已中毒」的信号：claude ACP 适配器在
 // session/cancel 后会把遗留的 session_state_changed: idle 留在流里，下一条
 // prompt 秒回零输出 end_turn。取消收尾必须静默标记 stale，交给宿主在下一次
-// 发送前重建，否则消息会喂给失效连接，只能等 6s 空回合兜底报误导性横幅。
+// 发送前重建，否则消息会喂给失效连接，只能等宽限窗兜底报误导性横幅。
 func TestCancelledResponseMarksStale(t *testing.T) {
+	// 缩短宽限窗：否则「未进入空回合兜底」的负向断言在默认 6s 内永远为真，
+	// 回归（把 cancelled 判成零输出）无法被本用例捕获。
+	oldGrace := emptyTurnGrace
+	emptyTurnGrace = 30 * time.Millisecond
+	t.Cleanup(func() { emptyTurnGrace = oldGrace })
+
 	b := &fakeBackend{conn: &fakeConn{waitCh: make(chan struct{}), stop: "cancelled"}}
 	col := &collector{}
 	m := NewManager(b, col.onUpdate, col.onPermission, col.onExit)
@@ -35,7 +42,7 @@ func TestCancelledResponseMarksStale(t *testing.T) {
 	if st.Error != "" {
 		t.Fatalf("取消不得写入 Error，实际=%q", st.Error)
 	}
-	time.Sleep(120 * time.Millisecond)
+	time.Sleep(3 * emptyTurnGrace) // 越过缩短后的宽限窗
 	if hasErrorText(col, "err.chat.empty_turn") {
 		t.Fatal("cancel 返回后不得再判空回合")
 	}
@@ -50,7 +57,11 @@ func TestCancelTimeoutMarksStale(t *testing.T) {
 
 	m, b, _ := newTestManager(t)
 	t.Cleanup(m.CloseAll)
-	b.conn.promptGate = make(chan struct{}) // agent 收取消通知但不回包
+	gate := make(chan struct{})
+	b.conn.promptGate = gate // agent 收取消通知但不回包
+	var once sync.Once
+	closeGate := func() { once.Do(func() { close(gate) }) }
+	t.Cleanup(closeGate) // 断言失败提前返回时也要放行，避免 Prompt goroutine 挂死
 	info, err := m.Open("new:1", Info{Kind: KindNew, Workspace: "/w"}, Spec{Path: "x"}, "")
 	if err != nil {
 		t.Fatal(err)
@@ -66,7 +77,7 @@ func TestCancelTimeoutMarksStale(t *testing.T) {
 	if st, ok := m.Get(info.ID); !ok || !st.Stale {
 		t.Fatalf("取消超时收口后应标记 stale，实际=%+v", st)
 	}
-	close(b.conn.promptGate) // 放行迟到响应，避免 goroutine 挂死
+	closeGate() // 放行迟到响应
 }
 
 // 边界（记录当前行为，防回归）：用户停止后立刻再发，消息在运行期入队；
@@ -89,11 +100,10 @@ func TestCancelledTurnDoesNotDropQueuedMessage(t *testing.T) {
 		t.Fatal(err)
 	}
 	close(b.conn.promptGate)
-	waitFor(t, func() bool { return b.conn.promptCount() == 2 })
+	// Prompt 计数在投递入口即自增，turn_done 收尾更晚：必须等收尾落地再断言，
+	// 否则高负载下会读到 1 而偶发失败。
+	waitFor(t, func() bool { return countTurnDone(c, "cancelled") == 2 })
 	if got := b.conn.prompts; len(got) != 2 || got[0] != "first" || got[1] != "second" {
 		t.Fatalf("队列消息投递顺序异常: %v", got)
-	}
-	if n := countTurnDone(c, "cancelled"); n != 2 {
-		t.Fatalf("两轮均应 cancelled 收尾，实际 turn_done=%d", n)
 	}
 }

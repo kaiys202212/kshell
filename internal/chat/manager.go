@@ -910,8 +910,8 @@ func (m *Manager) Open(key string, info Info, spec Spec, sessionID string) (Info
 	// 已退出的旧会话：先整体摘除再重建，避免 byID/order 泄漏。
 	// 连接已死（进程没了但 watchExit 尚未标记 exited）同样按退出处理：
 	// 否则调用方会拿到陈旧的 running 快照，界面永远停在运行中。
-	// stale（最近一轮成功却零输出、连接半死）同样必须重建：进程虽还活着、
-	// connAlive 为真，但继续复用只会把新消息喂给失效会话。由 Open 自己走
+	// stale（最近一轮成功却零输出，或本轮以取消收尾、连接半死）同样必须重建：
+	// 进程虽还活着、connAlive 为真，但继续复用只会把新消息喂给失效会话。由 Open 自己走
 	// 摘除+继承路径（不让调用方先 Close），seq/history 才不会被重置——否则
 	// 不重放分支的新事件从 Seq=1 起重计，会被前端「Seq<=last」门控全部丢弃。
 	m.mu.Lock()
@@ -1539,6 +1539,8 @@ func (m *Manager) deliverTurn(id string, s *session, qm queuedMsg, record bool) 
 		// session_state_changed(idle) 留在流里，下一条 prompt 会秒回零输出
 		// end_turn。连接由此进入一次性状态，静默标记 stale（不写 error，
 		// 取消是用户的主动操作），下一次发送经 ensureChatAlive 重建并恢复上下文。
+		// 以 agent 返回的 stopReason 判定：cancel 已发出但本轮恰好以 end_turn
+		// 收尾的窄边界无法与自然完成区分，不在此列。
 		if err == nil && stop == "cancelled" {
 			s.info.Stale = true
 			logf("chat: 取消收尾标记 stale id=%s", id)

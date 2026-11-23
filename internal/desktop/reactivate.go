@@ -39,8 +39,9 @@ func (a *App) ensureChatAlive(chatID string) (string, error) {
 }
 
 // shouldRebuildChat 报告是否需要重建后再投递：已退出（进程没了）或 stale
-//（最近一轮成功却零输出，连接半死——claude 空 done、自动续跑无回应的真机
-// 形态）。stale 若不重建，新消息只会继续喂给失效会话，前端表现为「发了没反应」。
+//（最近一轮成功却零输出——claude 空 done、自动续跑无回应的真机形态；或本轮
+// 以取消收尾，适配器遗留 idle 让下一条 prompt 秒回空结束）。stale 若不重建，
+// 新消息只会继续喂给失效会话，前端表现为「发了没反应」。
 func shouldRebuildChat(info chat.Info) bool {
 	return info.Status == chat.StatusExited || info.Stale
 }
