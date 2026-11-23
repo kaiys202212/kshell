@@ -51,12 +51,10 @@ func shouldRebuildChat(info chat.Info) bool {
 func (a *App) rebuildChat(m *chat.Manager, info chat.Info) (string, error) {
 	o := a.snapshot()
 	key := info.Key
-	// stale 的会话进程往往还「活着」（读循环未结束、connAlive 为真），只回空结束。
-	// Manager.Open 对同 key 存活会话直接复用，不先摘除的话重建会被早退截断，
-	// 返回旧 ID → 「下一次发送」仍然投给半死连接。这里先关旧会话再重建。
-	if info.Stale && info.Status != chat.StatusExited {
-		_ = m.Close(info.ID)
-	}
+	// stale 的会话进程往往还「活着」（connAlive 为真）却只回空结束：重建靠
+	// Manager.Open 把 Stale 视同退出自行摘除（在 Open 内继承 seq/history）。
+	// 这里绝不能再先 Close：先摘掉旧会话会让 Open 丢失继承（不重放分支的新事件
+	// 从 Seq=1 起重计会被前端门控丢弃），且 launch 失败时旧会话已消失、只剩报错。
 	// KindSession 或已绑定 SessionID 的 stale 会话：优先按原会话 resume。
 	if info.SessionID != "" && (info.Kind == chat.KindSession || info.Stale) {
 		if s, tools, ok := a.sessionByIDReady(info.SessionID); ok {

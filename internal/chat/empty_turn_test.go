@@ -124,3 +124,45 @@ func hasErrorText(c *collector, text string) bool {
 	return false
 }
 
+
+// stale 会话同 key 重建由 Open 自己完成：必须继承旧时间线的 Seq 水位
+// （不重放分支从 Seq=1 起重计会被前端「Seq<=last」门控全部丢弃，时间线冻结）。
+func TestOpenStaleRebuildsAndKeepsSeq(t *testing.T) {
+	old := emptyTurnGrace
+	emptyTurnGrace = 20 * time.Millisecond
+	t.Cleanup(func() { emptyTurnGrace = old })
+
+	m, _, c := newTestManager(t)
+	info, err := m.Open("new:1", Info{Kind: KindNew, Workspace: "/w"}, Spec{Path: "x"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Prompt(info.ID, "hi"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return hasErrorText(c, "err.chat.empty_turn") })
+	hist := m.History(info.ID)
+	oldSeq := hist[len(hist)-1].Seq
+
+	out, err := m.Open("new:1", Info{Kind: KindNew, Workspace: "/w"}, Spec{Path: "x"}, "")
+	if err != nil {
+		t.Fatalf("stale 重建: %v", err)
+	}
+	if out.ID == info.ID {
+		t.Fatalf("stale 会话必须重建, 仍返回旧 ID %s", out.ID)
+	}
+	m.mu.Lock()
+	got := m.byID[out.ID].seq
+	m.mu.Unlock()
+	if got != oldSeq {
+		t.Fatalf("重建后 Seq 水位应继承 %d, got %d", oldSeq, got)
+	}
+	// 新事件必须越过旧水位，否则前端门控会继续丢弃。
+	if err := m.Prompt(out.ID, "again"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool {
+		h := m.History(out.ID)
+		return len(h) > 0 && h[len(h)-1].Seq > oldSeq
+	})
+}
