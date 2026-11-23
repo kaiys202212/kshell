@@ -63,7 +63,19 @@ const mocks = vi.hoisted(() => ({
   getHostSyncStatuses: vi.fn(),
   syncHosts: vi.fn(),
 }));
-vi.mock('../lib/api', () => mocks);
+vi.mock('../lib/api', () => ({
+  ...mocks,
+  // 抓取入口：这些用例不覆盖截图/录制，统一给「不支持」空实现。
+  getCaptureSettings: async () => ({ Supported: false, State: 'idle' }),
+  onCaptureStatus: () => () => {},
+  onCaptureError: () => () => {},
+  captureScreenshot: async () => ({}),
+  captureGifRegion: async () => {},
+  cancelGifRegion: async () => {},
+  stopGifRecording: async () => {},
+  setCaptureSettings: async () => {},
+  openCapturesDir: async () => {},
+}));
 
 // 登录弹窗打桩：Settings 层只验证「登录按钮打开弹窗」；弹窗内部行为见 LoginDialog.test
 vi.mock('../components/LoginDialog', () => ({

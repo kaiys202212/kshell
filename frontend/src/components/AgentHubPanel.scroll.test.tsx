@@ -30,7 +30,19 @@ const api = vi.hoisted(() => ({
   clearHubMessages: vi.fn(),
   recallHubMessage: vi.fn(),
 }));
-vi.mock('../lib/api', () => api);
+vi.mock('../lib/api', () => ({
+  ...api,
+  // 抓取入口：这些用例不覆盖截图/录制，统一给「不支持」空实现。
+  getCaptureSettings: async () => ({ Supported: false, State: 'idle' }),
+  onCaptureStatus: () => () => {},
+  onCaptureError: () => () => {},
+  captureScreenshot: async () => ({}),
+  captureGifRegion: async () => {},
+  cancelGifRegion: async () => {},
+  stopGifRecording: async () => {},
+  setCaptureSettings: async () => {},
+  openCapturesDir: async () => {},
+}));
 
 function chat(over: Partial<ChatInfo>): ChatInfo {
   return {

@@ -131,7 +131,19 @@ const mocks = vi.hoisted(() => ({
   revealInExplorer: vi.fn().mockResolvedValue(undefined),
   openExternalURL: vi.fn().mockResolvedValue(undefined),
 }));
-vi.mock('./lib/api', () => mocks);
+vi.mock('./lib/api', () => ({
+  ...mocks,
+  // 抓取入口：这些用例不覆盖截图/录制，统一给「不支持」空实现。
+  getCaptureSettings: async () => ({ Supported: false, State: 'idle' }),
+  onCaptureStatus: () => () => {},
+  onCaptureError: () => () => {},
+  captureScreenshot: async () => ({}),
+  captureGifRegion: async () => {},
+  cancelGifRegion: async () => {},
+  stopGifRecording: async () => {},
+  setCaptureSettings: async () => {},
+  openCapturesDir: async () => {},
+}));
 
 // 提示音整体打桩：jsdom 无 AudioContext，本文件只关心「何时以哪个音色触发」
 vi.mock('./lib/notifySound', () => ({ playNotifySound: vi.fn() }));

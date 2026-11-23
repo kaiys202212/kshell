@@ -892,6 +892,13 @@ interface AppBindings {
   WeixinBindStatus(): Promise<string>;
   WeixinUnbind(): Promise<void>;
   WeixinStatus(): Promise<WeixinStatusView>;
+  CaptureScreenshot(): Promise<CaptureResult>;
+  CaptureGifRegion(): Promise<void>;
+  CancelGifRegion(): Promise<void>;
+  StopGifRecording(): Promise<void>;
+  GetCaptureSettings(): Promise<CaptureSettingsView>;
+  SetCaptureSettings(input: CaptureSettingsInput): Promise<void>;
+  OpenCapturesDir(): Promise<void>;
 }
 
 declare global {
@@ -2902,4 +2909,136 @@ export function onASRInstallDone(cb: (p: { ok: boolean; error?: string }) => voi
   return EventsOn('asr:install:done', (p: { ok?: boolean; error?: string }) =>
     cb({ ok: Boolean(p?.ok), error: p?.error }),
   );
+}
+
+// ---- 屏幕抓取（截图 / GIF 录制） ----
+
+export interface CaptureResult {
+  Kind: string; // screenshot | gif
+  Path: string;
+  Bytes: number;
+  Width: number;
+  Height: number;
+  Frames: number;
+  Dropped: number;
+  DurationMs: number;
+  Copied: boolean;
+}
+
+export interface GifSettingsView {
+  FPS: number;
+  MaxSeconds: number;
+  MaxWidth: number;
+  Colors: number;
+  Loop: boolean;
+}
+
+export interface HotkeyStatusView {
+  Action: string; // toggle_window | screenshot | gif
+  Combo: string;
+  Registered: boolean;
+  ErrorKey?: string;
+  Detail?: string;
+}
+
+export interface CaptureSettingsView {
+  Supported: boolean;
+  Enabled: boolean;
+  ScreenshotHotkey: string;
+  GIFHotkey: string;
+  ToggleWindowHotkey: string;
+  IncludeCursor: boolean;
+  HideWindow: boolean;
+  SaveScreenshots: boolean;
+  OutputDir: string;
+  EffectiveOutputDir: string;
+  GIF: GifSettingsView;
+  HotkeyStatus: HotkeyStatusView[] | null;
+  State: string; // idle | capturing | selecting | recording | finalizing
+}
+
+export interface CaptureSettingsInput {
+  Enabled: boolean;
+  ScreenshotHotkey: string;
+  GIFHotkey: string;
+  ToggleWindowHotkey: string;
+  IncludeCursor: boolean;
+  HideWindow: boolean;
+  SaveScreenshots: boolean;
+  OutputDir: string;
+  GIF: GifSettingsView;
+}
+
+const CAPTURE_UNSUPPORTED: CaptureSettingsView = {
+  Supported: false,
+  Enabled: false,
+  ScreenshotHotkey: '',
+  GIFHotkey: '',
+  ToggleWindowHotkey: '',
+  IncludeCursor: false,
+  HideWindow: false,
+  SaveScreenshots: false,
+  OutputDir: '',
+  EffectiveOutputDir: '',
+  GIF: { FPS: 8, MaxSeconds: 15, MaxWidth: 1280, Colors: 256, Loop: true },
+  HotkeyStatus: null,
+  State: 'idle',
+};
+
+export async function captureScreenshot(): Promise<CaptureResult> {
+  const a = app();
+  if (!a) throw new Error(ERR_NO_BINDING);
+  return a.CaptureScreenshot();
+}
+
+export async function captureGifRegion(): Promise<void> {
+  const a = app();
+  if (!a) throw new Error(ERR_NO_BINDING);
+  await a.CaptureGifRegion();
+}
+
+export async function cancelGifRegion(): Promise<void> {
+  const a = app();
+  if (!a) return;
+  await a.CancelGifRegion();
+}
+
+export async function stopGifRecording(): Promise<void> {
+  const a = app();
+  if (!a) throw new Error(ERR_NO_BINDING);
+  await a.StopGifRecording();
+}
+
+export async function getCaptureSettings(): Promise<CaptureSettingsView> {
+  const a = app();
+  if (!a) return CAPTURE_UNSUPPORTED;
+  try {
+    return await a.GetCaptureSettings();
+  } catch {
+    return CAPTURE_UNSUPPORTED;
+  }
+}
+
+export async function setCaptureSettings(input: CaptureSettingsInput): Promise<void> {
+  const a = app();
+  if (!a) throw new Error(ERR_NO_BINDING);
+  await a.SetCaptureSettings(input);
+}
+
+export async function openCapturesDir(): Promise<void> {
+  const a = app();
+  if (!a) return;
+  await a.OpenCapturesDir();
+}
+
+export function onCaptureStatus(cb: (view: CaptureSettingsView) => void): () => void {
+  return EventsOn('capture:status', (view: CaptureSettingsView) => cb(view));
+}
+
+export function onCaptureDone(cb: (res: CaptureResult) => void): () => void {
+  return EventsOn('capture:done', (res: CaptureResult) => cb(res));
+}
+
+export function onCaptureError(cb: (payload: { Key: string; Kind: string }) => void): () => void {
+  return EventsOn('capture:error', (payload: { Key: string; Kind: string }) => cb(payload ?? { Key: '', Kind: '' }));
 }
