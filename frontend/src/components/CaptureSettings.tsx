@@ -92,19 +92,27 @@ export default function CaptureSettings() {
         // 包装层失败时返回 Supported=false 而不是抛错：必须忽略，否则整块 UI 消失。
         const v = await api.getCaptureSettings();
         if (seq !== applySeq.current || !v.Supported) return;
-        setView(v);
+        // 回读可能早于热键线程完成重注册：徽标以 capture:status 事件为准，
+        // 保留当前状态，避免把刚到达的新结果刷回旧值。
+        setView((cur) => ({ ...v, HotkeyStatus: (cur ?? v).HotkeyStatus }));
         // 只回写热键相关字段，保留用户其它未保存的编辑。
         setDraft((d) => (d ? {
           ...d,
           ScreenshotHotkey: v.ScreenshotHotkey,
           GIFHotkey: v.GIFHotkey,
           ToggleWindowHotkey: v.ToggleWindowHotkey,
-          HotkeyStatus: v.HotkeyStatus,
         } : d));
       }
     } catch (e) {
       if (seq !== applySeq.current) return;
       setMessage(backendError(e));
+      // 后端未接受该组合：草稿回滚到上次有效值，避免输入框显示一个没生效的键。
+      setDraft((d) => (d ? {
+        ...d,
+        ScreenshotHotkey: view.ScreenshotHotkey,
+        GIFHotkey: view.GIFHotkey,
+        ToggleWindowHotkey: view.ToggleWindowHotkey,
+      } : d));
     } finally {
       if (seq === applySeq.current) setBusy(false);
     }
@@ -112,15 +120,18 @@ export default function CaptureSettings() {
 
   const save = async () => {
     if (typeof api.setCaptureSettings !== 'function') return;
+    // 与热键即时提交共用序号：显式保存会作废仍在途的改键响应，
+    // 避免两者交错时旧回读覆盖新结果。
+    const seq = ++applySeq.current;
     setBusy(true);
     setMessage('');
     try {
       await submit(draft);
-      setMessage(t('ui.settings.capture.saved'));
+      if (seq === applySeq.current) setMessage(t('ui.settings.capture.saved'));
     } catch (e) {
-      setMessage(backendError(e));
+      if (seq === applySeq.current) setMessage(backendError(e));
     } finally {
-      setBusy(false);
+      if (seq === applySeq.current) setBusy(false);
     }
   };
 

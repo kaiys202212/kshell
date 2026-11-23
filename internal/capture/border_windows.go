@@ -105,9 +105,22 @@ func (b *regionBorder) loop(ready chan<- error) {
 	borderMu.Lock()
 	borders[hwnd] = b
 	borderMu.Unlock()
-	procSetLayeredWindowAttrs.Call(hwnd, borderKeyColor, 0, lwaColorKey)
-	// 优先从抓屏中排除（Win10 2004+）；失败则由「环带在选区外」兜底。
-	procSetWindowDisplayAffinity.Call(hwnd, wdaExcludeCapture)
+	// 颜色键透明是「窗口内部不遮挡录制画面」的唯一保证：设置失败时窗口会
+	// 把中间整块盖住，必须放弃创建（调用方只丢视觉提示，录制照常）。
+	if r, _, err := procSetLayeredWindowAttrs.Call(hwnd, borderKeyColor, 0, lwaColorKey); r == 0 {
+		// 先摘映射再销毁：否则 WM_DESTROY 会往本线程 PostQuitMessage，
+		// 线程被复用后可能污染下一个消息泵。
+		borderMu.Lock()
+		delete(borders, hwnd)
+		borderMu.Unlock()
+		procDestroyWindow2.Call(hwnd)
+		ready <- fmt.Errorf("%w|设置边框透明失败: %v", ErrCaptureFailed, err)
+		return
+	}
+	// 优先从抓屏中排除（Win10 2004+）；失败时红环仍在选区外，不会入镜。
+	if r, _, err := procSetWindowDisplayAffinity.Call(hwnd, wdaExcludeCapture); r == 0 {
+		log.Printf("录制边框无法从抓屏中排除（回落到环带在选区外）: %v", err)
+	}
 	// 就绪前先同步画完首帧：分层窗口未绘制时可能以黑色合成，
 	// 若直接进入录制会闪一帧黑框。
 	procInvalidateRect2.Call(hwnd, 0, 0)

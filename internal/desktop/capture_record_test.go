@@ -160,6 +160,48 @@ func TestGifRecordingStartStop(t *testing.T) {
 	}
 }
 
+// 边框只是视觉提示：创建失败（如颜色键透明设置失败）不得阻断录制，
+// 收尾照常产出 GIF 并回到 idle。
+func TestGifRecordingContinuesWhenBorderFails(t *testing.T) {
+	dir := t.TempDir()
+	bar := &fakeStopBar{}
+	stubRecordDeps(t, nil, true, bar, &fakeRegionBorder{})
+	prevBorder := newRegionBorder
+	newRegionBorder = func(capture.RegionBorderOptions) (capture.RegionBorder, error) {
+		return nil, errors.New("border boom")
+	}
+	t.Cleanup(func() { newRegionBorder = prevBorder })
+	a := recordTestApp(t, dir)
+
+	if err := a.CaptureGifRegion(); err != nil {
+		t.Fatalf("CaptureGifRegion: %v", err)
+	}
+	waitState(t, a, CaptureStateRecording, 2*time.Second)
+	time.Sleep(200 * time.Millisecond)
+
+	if err := a.StopGifRecording(); err != nil {
+		t.Fatalf("StopGifRecording: %v", err)
+	}
+	waitState(t, a, CaptureStateIdle, 3*time.Second)
+
+	files, _ := os.ReadDir(dir)
+	var gifPath string
+	for _, f := range files {
+		switch {
+		case strings.HasSuffix(f.Name(), ".part"):
+			t.Fatalf("残留 .part: %s", f.Name())
+		case strings.HasSuffix(f.Name(), ".gif"):
+			gifPath = filepath.Join(dir, f.Name())
+		}
+	}
+	if gifPath == "" {
+		t.Fatalf("边框失败不应阻断录制，未生成 GIF: %v", files)
+	}
+	if bar.closed == 0 {
+		t.Fatal("停止条未关闭")
+	}
+}
+
 func TestGifRecordingCancelSelection(t *testing.T) {
 	dir := t.TempDir()
 	bar := &fakeStopBar{}

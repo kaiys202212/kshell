@@ -15,8 +15,12 @@ func TestApplyHotkeysReRegistersOnLiveThread(t *testing.T) {
 	origReg, origUnreg := hotkeyRegister, hotkeyUnregister
 	hotkeyRegister = func(hwnd uintptr, id int, mods, vk uintptr) error { return nil }
 	hotkeyUnregister = func(uintptr, int) {}
+	// 注册回调可能被同包其它用例设成真实 Emit；这里收口，避免跨用例依赖顺序。
+	origHook := hotkeyStatusChanged
+	hotkeyStatusChanged = nil
 	t.Cleanup(func() {
 		hotkeyRegister, hotkeyUnregister = origReg, origUnreg
+		hotkeyStatusChanged = origHook
 		hotkeyState.mu.Lock()
 		hotkeyState.specs = nil
 		hotkeyState.status = nil
@@ -77,8 +81,12 @@ func TestSetCaptureSettingsReregistersLiveHotkey(t *testing.T) {
 	origReg, origUnreg := hotkeyRegister, hotkeyUnregister
 	hotkeyRegister = func(hwnd uintptr, id int, mods, vk uintptr) error { return nil }
 	hotkeyUnregister = func(uintptr, int) {}
+	// 注册回调可能被同包其它用例设成真实 Emit；这里收口，避免跨用例依赖顺序。
+	origHook := hotkeyStatusChanged
+	hotkeyStatusChanged = nil
 	t.Cleanup(func() {
 		hotkeyRegister, hotkeyUnregister = origReg, origUnreg
+		hotkeyStatusChanged = origHook
 		hotkeyState.mu.Lock()
 		hotkeyState.specs = nil
 		hotkeyState.status = nil

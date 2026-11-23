@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom/vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import '../test/i18n';
 import { tt } from '../test/i18n';
@@ -17,7 +17,7 @@ const api = vi.hoisted(() => ({
   captureScreenshot: vi.fn(),
   openCapturesDir: vi.fn(),
   pickDirectory: vi.fn(),
-  onCaptureStatus: vi.fn(() => () => {}),
+  onCaptureStatus: vi.fn((_cb: (v: CaptureSettingsView) => void) => () => {}),
   onCaptureError: vi.fn(() => () => {}),
 }));
 vi.mock('../lib/api', () => api);
@@ -100,6 +100,8 @@ describe('CaptureSettings', () => {
     const input = await screen.findByTestId('capture-hotkey-shot');
     fireEvent.keyDown(input, { key: 'b', ctrlKey: true, altKey: true });
     expect(await screen.findByText(tt('err.capture.hotkey_invalid'))).toBeInTheDocument();
+    // 后端拒绝后输入框回滚到上次有效值，避免展示一个未生效的组合。
+    expect(input).toHaveValue('Alt+A');
   });
 
   it('清除热键后立即按恢复默认提交', async () => {
@@ -145,6 +147,38 @@ describe('CaptureSettings', () => {
     await waitFor(() => expect(api.getCaptureSettings).toHaveBeenCalledTimes(2));
     expect(screen.getByText(tt('ui.settings.capture.title'))).toBeInTheDocument();
     expect(screen.getByTestId('capture-hotkey-shot')).toHaveValue('Ctrl+Alt+B');
+  });
+
+  it('回读不覆盖状态事件带来的新热键徽标', async () => {
+    let pushStatus: ((v: CaptureSettingsView) => void) | undefined;
+    api.onCaptureStatus.mockImplementation((cb: (v: CaptureSettingsView) => void) => {
+      pushStatus = cb;
+      return () => {};
+    });
+    const p = deferred();
+    api.setCaptureSettings.mockReturnValueOnce(p.promise);
+    // 回读可能早于热键线程；这里刻意返回「注册前」的旧状态（gif 被占用）。
+    api.getCaptureSettings
+      .mockResolvedValueOnce(view())
+      .mockResolvedValueOnce(view({ ScreenshotHotkey: 'Ctrl+Alt+B' }));
+    render(<CaptureSettings />);
+    const input = await screen.findByTestId('capture-hotkey-shot');
+    fireEvent.keyDown(input, { key: 'b', ctrlKey: true, altKey: true });
+    await waitFor(() => expect(api.setCaptureSettings).toHaveBeenCalledTimes(1));
+
+    // 重注册完成后事件先到：三项均注册成功。
+    act(() => pushStatus?.(view({
+      ScreenshotHotkey: 'Ctrl+Alt+B',
+      HotkeyStatus: [
+        { Action: 'screenshot', Combo: 'Ctrl+Alt+B', Registered: true },
+        { Action: 'gif', Combo: 'Alt+V', Registered: true },
+        { Action: 'toggle_window', Combo: 'Alt+Shift+K', Registered: true },
+      ],
+    })));
+    p.resolve();
+    await waitFor(() => expect(input).toHaveValue('Ctrl+Alt+B'));
+    // 迟到的回读不得把刚到达的「已注册」徽标刷回旧值。
+    expect(screen.queryByText(tt('ui.settings.capture.hotkey_in_use'))).toBeNull();
   });
 
   it('立即截图测试调用绑定并展示尺寸', async () => {

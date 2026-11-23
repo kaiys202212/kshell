@@ -57,6 +57,7 @@ func TestWin32ProcsResolve(t *testing.T) {
 		{"user32.dll", procSetTimer2},
 		{"user32.dll", procKillTimer2},
 		{"user32.dll", procSetLayeredWindowAttrs},
+		{"user32.dll", procUpdateWindow},
 		{"user32.dll", procGetMessageW2},
 		{"gdi32.dll", procDeleteObject2},
 		{"shcore.dll", procGetDpiForMonitor},
