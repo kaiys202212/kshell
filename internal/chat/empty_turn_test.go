@@ -3,8 +3,11 @@ package chat
 import (
 	"encoding/json"
 	"errors"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/yangk/kshell/internal/acp"
 )
 
 // 成功结束（end_turn）但整轮零活动：宽限窗后必须补一条可见 error 并打 stale，
@@ -113,6 +116,26 @@ func TestActivityClearsStale(t *testing.T) {
 	})
 }
 
+// freshConnBackend 每次 Start 返回独立 fakeConn（模拟真实每次重建起新进程）。
+type freshConnBackend struct {
+	mu    sync.Mutex
+	conns []*fakeConn
+}
+
+func (b *freshConnBackend) Start(spec Spec, h acp.Handler) (Conn, error) {
+	c := &fakeConn{waitCh: make(chan struct{})}
+	b.mu.Lock()
+	b.conns = append(b.conns, c)
+	b.mu.Unlock()
+	return c, nil
+}
+
+func (b *freshConnBackend) latest() *fakeConn {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.conns[len(b.conns)-1]
+}
+
 func hasErrorText(c *collector, text string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -132,7 +155,13 @@ func TestOpenStaleRebuildsAndKeepsSeq(t *testing.T) {
 	emptyTurnGrace = 20 * time.Millisecond
 	t.Cleanup(func() { emptyTurnGrace = old })
 
-	m, _, c := newTestManager(t)
+	// 每次 Start 返回全新 fakeConn：重建时 Open 会异步 Close 旧连接，若新旧
+	// 共用同一实例（fakeBackend 的默认形态），新会话的 watchExit 会被旧连接
+	// 的关闭唤醒，用例随机拿到 err.chat.gone（实测 -count=100 有 7~15% 红）。
+	b := &freshConnBackend{}
+	col := &collector{}
+	m := NewManager(b, col.onUpdate, col.onPermission, col.onExit)
+	c := col
 	info, err := m.Open("new:1", Info{Kind: KindNew, Workspace: "/w"}, Spec{Path: "x"}, "")
 	if err != nil {
 		t.Fatal(err)
@@ -150,6 +179,9 @@ func TestOpenStaleRebuildsAndKeepsSeq(t *testing.T) {
 	}
 	if out.ID == info.ID {
 		t.Fatalf("stale 会话必须重建, 仍返回旧 ID %s", out.ID)
+	}
+	if _, ok := m.Get(info.ID); ok {
+		t.Fatal("旧会话应已摘除")
 	}
 	m.mu.Lock()
 	got := m.byID[out.ID].seq

@@ -627,3 +627,20 @@ func TestRebuildChatStaleNewSessionLoads(t *testing.T) {
 		t.Fatalf("stale 重建应 LoadSession(原会话), got %v", got)
 	}
 }
+
+// 自环别名（old==new）不得被记录；即便别名表被外部塞入坏链，originalChatID
+// 也必须有出口——它持 a.mu 运行，死循环会卡死整个 App。
+func TestAliasSelfLoopGuarded(t *testing.T) {
+	app, _, _ := newTestApp(t)
+	app.rememberChatAlias("c1", "c1")
+	done := make(chan string, 1)
+	go func() { done <- app.originalChatID("c1") }()
+	select {
+	case got := <-done:
+		if got != "c1" {
+			t.Fatalf("originalChatID(c1) = %q, want c1", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("originalChatID 在自环别名上死循环")
+	}
+}

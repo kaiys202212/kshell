@@ -537,9 +537,10 @@ func (m *Manager) expireTurn(s *session, epoch int64, stopReason string, rearmOn
 		// 本回调已过期（新一轮已接手 / 已由其他路径收口）：绝不能动
 		// turnTimer/cancelTimer 字段——它们可能指向新轮的定时器，停掉会让
 		// 新一轮彻底失去出口。定时器已触发即自行结束，无需清理。
-		m.mu.Unlock()
+		// 诊断值必须在锁内取齐再打日志：解锁后读 m.byID/s 字段与并发写竞争。
 		logf("chat: 看门狗放弃 id=%s 在册=%v 已退出=%v 状态=%s 在途=%v epoch=%d/%d",
 			s.id, m.byID[s.id] == s, s.exited, s.info.Status, s.promptInFlight, s.promptEpoch, epoch)
+		m.mu.Unlock()
 		return
 	}
 	if rearmOnActivity {
@@ -978,6 +979,10 @@ func (m *Manager) Open(key string, info Info, spec Spec, sessionID string) (Info
 	s.info.ID = s.id
 	s.info.Key = key
 	s.info.Status = StatusStarting
+	// 新会话不继承半死/重建标记：调用方若误把 m.Get() 快照传回来，也不会
+	// 让新会话一开局被判 stale（每次发送都重建）或再次触发前端重置。
+	s.info.Stale = false
+	s.info.Rebuilt = false
 	s.knownIDs = map[string]bool{}
 	for _, sid := range info.KnownSessionIDs {
 		if sid != "" {
