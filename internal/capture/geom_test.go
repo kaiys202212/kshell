@@ -1,0 +1,75 @@
+package capture
+
+import (
+	"image"
+	"testing"
+)
+
+func TestFitSize(t *testing.T) {
+	cases := []struct{ w, h, maxW, wantW, wantH int }{
+		{1920, 1080, 1280, 1280, 720},
+		{1280, 720, 1280, 1280, 720}, // 不放大
+		{800, 600, 1000, 800, 600},
+		{3840, 2160, 1280, 1280, 720},
+		{100, 10000, 50, 50, 5000},
+		{1, 1000, 1280, 1, 1000},
+		{0, 100, 1280, 0, 0},
+	}
+	for _, c := range cases {
+		gotW, gotH := FitSize(c.w, c.h, c.maxW)
+		if gotW != c.wantW || gotH != c.wantH {
+			t.Fatalf("FitSize(%d,%d,%d) = %d,%d want %d,%d", c.w, c.h, c.maxW, gotW, gotH, c.wantW, c.wantH)
+		}
+	}
+}
+
+func TestNormalizeHandlesReverseDrag(t *testing.T) {
+	got := Normalize(100, 200, 40, 50)
+	want := Rect{X: 40, Y: 50, W: 60, H: 150}
+	if got != want {
+		t.Fatalf("got %+v want %+v", got, want)
+	}
+}
+
+func TestClipWithNegativeCoordinates(t *testing.T) {
+	bounds := Rect{X: -1920, Y: 0, W: 3840, H: 1080} // 左副屏 + 主屏
+	got := Clip(Rect{X: -2000, Y: -10, W: 100, H: 40}, bounds)
+	want := Rect{X: -1920, Y: 0, W: 20, H: 30}
+	if got != want {
+		t.Fatalf("got %+v want %+v", got, want)
+	}
+	if !Clip(Rect{X: 5000, Y: 5000, W: 10, H: 10}, bounds).Empty() {
+		t.Fatal("无交集应返回空矩形")
+	}
+}
+
+func TestUnionMonitors(t *testing.T) {
+	ms := []Monitor{
+		{Bounds: Rect{X: 0, Y: 0, W: 1920, H: 1080}, Primary: true},
+		{Bounds: Rect{X: -1280, Y: 0, W: 1280, H: 1024}},
+	}
+	got := UnionMonitors(ms)
+	want := Rect{X: -1280, Y: 0, W: 3200, H: 1080}
+	if got != want {
+		t.Fatalf("got %+v want %+v", got, want)
+	}
+	if UnionMonitors(nil) != (Rect{}) {
+		t.Fatal("空列表应返回零矩形")
+	}
+}
+
+func TestMonitorAt(t *testing.T) {
+	ms := []Monitor{
+		{Bounds: Rect{X: 0, Y: 0, W: 1920, H: 1080}, Primary: true},
+		{Bounds: Rect{X: -1280, Y: 0, W: 1280, H: 1024}},
+	}
+	if m, ok := MonitorAt(ms, image.Pt(-100, 100)); !ok || m.Bounds.X != -1280 {
+		t.Fatalf("负坐标应命中副屏: %+v %v", m, ok)
+	}
+	if m, ok := MonitorAt(ms, image.Pt(1919, 1079)); !ok || !m.Primary {
+		t.Fatalf("主屏右下角应命中主屏: %+v %v", m, ok)
+	}
+	if _, ok := MonitorAt(ms, image.Pt(1920, 0)); ok {
+		t.Fatal("右开区间外不应命中")
+	}
+}
