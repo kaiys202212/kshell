@@ -832,6 +832,217 @@ func TestHubSmartSendShortcut(t *testing.T) {
 	})
 }
 
+// appendQuestion 向 hub store 追加一条普通 agent 消息（非 Notification），
+// 使该会话最后一条 agent 消息命中 AnswerTarget 的问句/选项题判定。
+func appendQuestion(t *testing.T, fx *routeFixture, ref hub.SessionRef, text string) {
+	t.Helper()
+	store := fx.app.snapshot().HubStore
+	if store == nil {
+		t.Fatal("fixture 应装配 HubStore")
+	}
+	if err := store.Append(hub.Message{ChatID: ref.ChatID, Kind: "agent", Text: text}); err != nil {
+		t.Fatalf("append question message: %v", err)
+	}
+}
+
+// TestHubSmartSendAnswerShortcut 覆盖「短回答直投」捷径：无指向短输入 +
+// 最近一条对话在提问（问句结尾或字母选项题）→ 直投原文不经 LLM（2026-11-23
+// 用户口径：大概率是回答；截图事故里裸回「A」被管理者循环反问一轮）。
+func TestHubSmartSendAnswerShortcut(t *testing.T) {
+	t.Run("裸字母直投唯一提问会话", func(t *testing.T) {
+		fx := newRouteFixture(t)
+		appendQuestion(t, fx, fx.refs[0], "热键方案选哪个？")
+		calls := injectHubRunner(fx, func(context.Context, string, agentapi.RunOpts) (agentapi.RunResult, error) {
+			return agentapi.RunResult{Replies: []string{"不应进循环"}}, nil
+		})
+		view, err := fx.app.HubSmartSend("req", "A")
+		if err != nil {
+			t.Fatalf("HubSmartSend: %v", err)
+		}
+		if view.Pending {
+			t.Fatal("短回答捷径应 Pending=false")
+		}
+		if *calls != 0 {
+			t.Fatalf("捷径不应进循环, calls=%d", *calls)
+		}
+		msg, ok := lastUserMessage(t, fx, fx.refs[0].ChatID)
+		if !ok || msg.Text != "A" {
+			t.Fatalf("捷径应直投原文（hub store 用户消息）: %v %+v", ok, msg)
+		}
+		want := fmt.Sprintf(hub.CmdText("zh-CN", "shortcut_sent"), "A", "甲")
+		if len(view.Replies) != 1 || view.Replies[0].Text != want {
+			t.Fatalf("捷径回执 = %+v, want %q", view.Replies, want)
+		}
+	})
+
+	t.Run("选项题结尾非问号同样直投", func(t *testing.T) {
+		fx := newRouteFixture(t)
+		appendQuestion(t, fx, fx.refs[1], "设计已做彻底，但需你决定：\n- A. 坚持 Alt+A：接受热键失效。\n- B. 改为 Ctrl+Alt+A：多按一个键。\n你确认后，我再开工。")
+		calls := injectHubRunner(fx, func(context.Context, string, agentapi.RunOpts) (agentapi.RunResult, error) {
+			return agentapi.RunResult{Replies: []string{"不应进循环"}}, nil
+		})
+		view, err := fx.app.HubSmartSend("req", "B")
+		if err != nil {
+			t.Fatalf("HubSmartSend: %v", err)
+		}
+		if view.Pending || *calls != 0 {
+			t.Fatalf("选项题应直投: pending=%v calls=%d", view.Pending, *calls)
+		}
+		if _, ok := lastUserMessage(t, fx, fx.refs[1].ChatID); !ok {
+			t.Fatal("选项题应直投给提问会话")
+		}
+	})
+
+	t.Run("多会话在问取最近提问者", func(t *testing.T) {
+		fx := newRouteFixture(t)
+		appendQuestion(t, fx, fx.refs[0], "旧问题定了吗？")
+		appendQuestion(t, fx, fx.refs[1], "新问题要继续吗？") // 后追加 → Ts 更新
+		injectHubRunner(fx, func(context.Context, string, agentapi.RunOpts) (agentapi.RunResult, error) {
+			return agentapi.RunResult{Replies: []string{"不应进循环"}}, nil
+		})
+		view, err := fx.app.HubSmartSend("req", "A")
+		if err != nil {
+			t.Fatalf("HubSmartSend: %v", err)
+		}
+		if view.Pending {
+			t.Fatal("多会话在问应直投最近提问者")
+		}
+		if _, ok := lastUserMessage(t, fx, fx.refs[1].ChatID); !ok {
+			t.Fatal("应直投最近提问的乙")
+		}
+		if _, ok := lastUserMessage(t, fx, fx.refs[0].ChatID); ok {
+			t.Fatal("不得投给较早提问的甲")
+		}
+	})
+
+	t.Run("长输入走管理者循环", func(t *testing.T) {
+		fx := newRouteFixture(t)
+		appendQuestion(t, fx, fx.refs[0], "方案定了吗？")
+		calls := injectHubRunner(fx, func(context.Context, string, agentapi.RunOpts) (agentapi.RunResult, error) {
+			return agentapi.RunResult{Replies: []string{"循环结论"}}, nil
+		})
+		view, err := fx.app.HubSmartSend("req", "这个方案看起来不错，就按 A 方案来吧")
+		if err != nil {
+			t.Fatalf("HubSmartSend: %v", err)
+		}
+		if view.Pending || *calls != 1 {
+			t.Fatalf("长输入应进循环: pending=%v calls=%d", view.Pending, *calls)
+		}
+	})
+
+	t.Run("点名工作区末段走管理者循环", func(t *testing.T) {
+		fx := newRouteFixture(t)
+		appendQuestion(t, fx, fx.refs[0], "方案定了吗？") // 甲在 D:/w1
+		calls := injectHubRunner(fx, func(context.Context, string, agentapi.RunOpts) (agentapi.RunResult, error) {
+			return agentapi.RunResult{Replies: []string{"循环结论"}}, nil
+		})
+		view, err := fx.app.HubSmartSend("req", "w1 用A")
+		if err != nil {
+			t.Fatalf("HubSmartSend: %v", err)
+		}
+		if view.Pending || *calls != 1 {
+			t.Fatalf("点名目标应进循环: pending=%v calls=%d", view.Pending, *calls)
+		}
+	})
+
+	t.Run("挂起反问语境让位续跑", func(t *testing.T) {
+		fx := newRouteFixture(t)
+		defer withHubSuspend(true)()
+		appendQuestion(t, fx, fx.refs[0], "方案定了吗？")
+		calls := injectHubRunner(fx, func(context.Context, string, agentapi.RunOpts) (agentapi.RunResult, error) {
+			return agentapi.RunResult{Replies: []string{"续跑结论"}}, nil
+		})
+		view, err := fx.app.HubSmartSend("req", "A")
+		if err != nil {
+			t.Fatalf("HubSmartSend: %v", err)
+		}
+		if view.Pending || *calls != 1 {
+			t.Fatalf("挂起语境应续跑: pending=%v calls=%d", view.Pending, *calls)
+		}
+		if _, ok := lastUserMessage(t, fx, fx.refs[0].ChatID); ok {
+			t.Fatal("挂起语境下捷径不得直投")
+		}
+	})
+
+	t.Run("零提问会话走管理者循环", func(t *testing.T) {
+		fx := newRouteFixture(t)
+		calls := injectHubRunner(fx, func(context.Context, string, agentapi.RunOpts) (agentapi.RunResult, error) {
+			return agentapi.RunResult{Replies: []string{"循环结论"}}, nil
+		})
+		view, err := fx.app.HubSmartSend("req", "A")
+		if err != nil {
+			t.Fatalf("HubSmartSend: %v", err)
+		}
+		if view.Pending || *calls != 1 {
+			t.Fatalf("无提问会话应进循环: pending=%v calls=%d", view.Pending, *calls)
+		}
+	})
+
+	t.Run("逃生门词不进捷径回落待选", func(t *testing.T) {
+		// @ 未命中目标（原样保留进智能入口）是命令意图：不得被字面投给提问
+		// 会话，应经 IsDirectPass 回落待选（评审 I-1）。
+		fx := newRouteFixture(t)
+		appendQuestion(t, fx, fx.refs[0], "方案定了吗？")
+		calls := injectHubRunner(fx, func(context.Context, string, agentapi.RunOpts) (agentapi.RunResult, error) {
+			return agentapi.RunResult{Replies: []string{"不应进循环"}}, nil
+		})
+		view, err := fx.app.HubSmartSend("req", "@未知")
+		if err != nil {
+			t.Fatalf("HubSmartSend: %v", err)
+		}
+		if !view.Pending {
+			t.Fatalf("逃生门词应回落待选: %+v", view)
+		}
+		if *calls != 0 {
+			t.Fatalf("逃生门词不应进循环, calls=%d", *calls)
+		}
+		if _, ok := lastUserMessage(t, fx, fx.refs[0].ChatID); ok {
+			t.Fatal("逃生门词不得直投给提问会话")
+		}
+	})
+
+	t.Run("Send 失败回落管理者循环", func(t *testing.T) {
+		// 会话已退出（ensureChatAlive 重建必败）：捷径 Send 失败 handled=false
+		// → 落回既有降级路径（进循环），不静默丢正文。
+		fx := newRouteFixture(t)
+		m2 := newChatManagerWith(func(string, ...any) {}, exitSoonBackend{}, nil, nil, nil, nil, nil)
+		t.Cleanup(m2.CloseAll)
+		if _, err := m2.Open("session:gone", chat.Info{
+			Kind: chat.KindSession, SessionID: "gone", Workspace: "D:/wx", Title: "丁", ToolID: "claude",
+		}, chat.Spec{Path: "x"}, "gone"); err != nil {
+			t.Fatalf("open gone: %v", err)
+		}
+		fx.app.mu.Lock()
+		fx.app.opts.Chats = m2
+		fx.app.mu.Unlock()
+		refs := newWXExecutor(fx.app).ListSessions()
+		if len(refs) != 1 {
+			t.Fatalf("应有 1 个会话, got %d: %+v", len(refs), refs)
+		}
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			if info, ok := m2.Get(refs[0].ChatID); ok && info.Status == chat.StatusExited {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("会话未按预期退出")
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		appendQuestion(t, fx, refs[0], "方案定了吗？")
+		calls := injectHubRunner(fx, func(context.Context, string, agentapi.RunOpts) (agentapi.RunResult, error) {
+			return agentapi.RunResult{Replies: []string{"循环结论"}}, nil
+		})
+		view, err := fx.app.HubSmartSend("req", "A")
+		if err != nil {
+			t.Fatalf("HubSmartSend: %v", err)
+		}
+		if view.Pending || *calls != 1 {
+			t.Fatalf("Send 失败应回落循环: pending=%v calls=%d", view.Pending, *calls)
+		}
+	})
+}
+
 // TestHubSmartSendProgressAndCancel 覆盖「思考态」后端契约：
 //   - 循环前推 route 阶段、每次工具调用推 tool 阶段（payload 带 tool/round）；
 //   - 回调型循环桩（模拟真实模型往返）在途中可被 CancelHubSmartSend 打断，

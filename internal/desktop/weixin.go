@@ -167,6 +167,21 @@ func (a *App) weixinManagerRouter() weixin.ManagerRouter {
 		if !a.snapshot().Config.AgentHub.EnabledOn() {
 			return weixin.ManagerOutcome{}, false
 		}
+		// 短回答捷径：无指向短输入 + 最近一条对话在提问（问句/字母选项题）
+		// → 直接投递原文给该会话，不经 LLM（2026-11-23 用户口径：大概率是
+		// 回答；截图事故里裸回「A」被管理者循环反问一轮）。挂起反问在场时
+		// 让位——短输入由 Run 自动续跑消费。Send 失败回落循环（现状路径）。
+		if !hubSuspendProbe(a, "wechat") {
+			if s, _, ok := a.AgentAPI().AnswerTarget(input); ok {
+				sendErr := newWXExecutor(a).Send(s.ID, input)
+				if sendErr == nil {
+					lang := normalizeLanguage(a.snapshot().Config.Language)
+					reply := fmt.Sprintf(hub.CmdText(lang, "shortcut_sent"), input, s.Title)
+					return weixin.ManagerOutcome{Replies: []string{reply}}, true
+				}
+				log.Printf("[weixin] 短回答直投失败（chat=%s），回落管理者循环: %v", s.ID, sendErr)
+			}
+		}
 		res, err := a.runWXManager(ctx, input, false)
 		if err != nil {
 			// 挂起态归 agentapi 所有：瞬时错误（如 ErrLLMNotReady）保留挂起，
