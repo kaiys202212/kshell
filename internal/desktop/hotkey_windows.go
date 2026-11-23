@@ -3,9 +3,11 @@
 package desktop
 
 import (
+	"fmt"
 	"log"
 	"runtime"
 	"strconv"
+	"strings"
 	"sync"
 	"unsafe"
 
@@ -200,14 +202,27 @@ func applyHotkeySpecs(hwnd uintptr, specs []HotkeySpec) {
 	hotkeyState.mu.Lock()
 	hotkeyState.status = statuses
 	hotkeyState.mu.Unlock()
-	for _, st := range statuses {
-		if !st.Registered {
-			log.Printf("热键 %s（%s）注册失败：%s %s", st.Combo, st.Action, st.ErrorKey, st.Detail)
-		}
-	}
+	// 注册结果是排查「改了热键却按不出来」的第一手证据：成功也记一行。
+	log.Printf("热键注册结果：%s", hotkeyStatusSummary(statuses))
 	if hotkeyStatusChanged != nil {
 		hotkeyStatusChanged()
 	}
+}
+
+// hotkeyStatusSummary 把注册结果压成一行日志：动作[组合]=已注册 / 失败原因（细节）。
+func hotkeyStatusSummary(statuses []HotkeyStatus) string {
+	parts := make([]string, 0, len(statuses))
+	for _, st := range statuses {
+		state := "已注册"
+		if !st.Registered {
+			state = st.ErrorKey
+			if st.Detail != "" {
+				state += "(" + st.Detail + ")"
+			}
+		}
+		parts = append(parts, fmt.Sprintf("%s[%s]=%s", st.Action, st.Combo, state))
+	}
+	return strings.Join(parts, " ")
 }
 
 func registerOne(hwnd uintptr, spec HotkeySpec) HotkeyStatus {

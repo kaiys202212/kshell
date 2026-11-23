@@ -76,12 +76,31 @@ describe('CaptureSettings', () => {
     expect(input.ScreenshotHotkey).toBe('Alt+A');
   });
 
-  it('清除热键后保存按恢复默认提交', async () => {
+  it('录入热键后立即提交，无需点保存', async () => {
     render(<CaptureSettings />);
-    // 点击截图热键旁的「清除」，再保存。
+    const input = await screen.findByTestId('capture-hotkey-shot');
+    fireEvent.keyDown(input, { key: 'b', ctrlKey: true, altKey: true });
+    await waitFor(() => expect(api.setCaptureSettings).toHaveBeenCalledTimes(1));
+    const sent = api.setCaptureSettings.mock.calls[0][0];
+    expect(sent.ScreenshotHotkey).toBe('Ctrl+Alt+B');
+    // 其余字段随整表提交，不因热键单独保存而丢失。
+    expect(sent.GIFHotkey).toBe('Alt+V');
+    expect(sent.GIF.FPS).toBe(8);
+  });
+
+  it('热键即时提交失败展示后端错误', async () => {
+    api.setCaptureSettings.mockRejectedValue(new Error('err.capture.hotkey_invalid'));
+    render(<CaptureSettings />);
+    const input = await screen.findByTestId('capture-hotkey-shot');
+    fireEvent.keyDown(input, { key: 'b', ctrlKey: true, altKey: true });
+    expect(await screen.findByText(tt('err.capture.hotkey_invalid'))).toBeInTheDocument();
+  });
+
+  it('清除热键后立即按恢复默认提交', async () => {
+    render(<CaptureSettings />);
+    // 点击截图热键旁的「清除」即提交，无需再点保存。
     const clears = await screen.findAllByText(tt('ui.settings.capture.hotkey_clear'));
     fireEvent.click(clears[0]);
-    fireEvent.click(screen.getByText(tt('ui.settings.capture.save')));
     await waitFor(() => expect(api.setCaptureSettings).toHaveBeenCalledTimes(1));
     expect(api.setCaptureSettings.mock.calls[0][0].ScreenshotHotkey).toBe('Alt+A');
   });

@@ -194,6 +194,8 @@ func (a *App) SetCaptureSettings(in CaptureSettingsInput) error {
 	if !capture.Supported {
 		return capture.ErrUnsupported
 	}
+	log.Printf("保存抓取设置：截图热键=%q 录制热键=%q 显隐热键=%q 启用=%v 目录=%q 帧率=%d 上限=%ds",
+		in.ScreenshotHotkey, in.GIFHotkey, in.ToggleWindowHotkey, in.Enabled, in.OutputDir, in.GIF.FPS, in.GIF.MaxSeconds)
 	cfg := config.CaptureConfig{
 		Enabled:            in.Enabled,
 		ScreenshotHotkey:   in.ScreenshotHotkey,
@@ -213,19 +215,24 @@ func (a *App) SetCaptureSettings(in CaptureSettingsInput) error {
 	}.MarkAllSet()
 	// 保存路径拒绝非法/重复热键；载入路径才静默回落默认。
 	if err := cfg.ValidateHotkeys(); err != nil {
+		log.Printf("抓取热键校验失败：%v", err)
 		return err
 	}
 	cfg = cfg.Resolved()
 	if err := ensureDirWritable(a.captureDir(cfg)); err != nil {
+		log.Printf("抓取输出目录不可写：%v", err)
 		return err
 	}
 	if err := a.saveConfig(func(c *config.Config) { c.Capture = cfg }); err != nil {
+		log.Printf("抓取配置保存失败：%v", err)
 		return err
 	}
 	a.applyCaptureHotkeys()
 	// 开关变化要立刻反映到托盘菜单与前端状态；热键线程未起时也能刷新。
 	refreshTrayTextFn()
 	a.emitCaptureStatus()
+	log.Printf("抓取设置已保存并触发热键重注册：截图=%q 录制=%q 显隐=%q 启用=%v",
+		cfg.ScreenshotHotkey, cfg.GIFHotkey, cfg.ToggleWindowHotkey, cfg.Enabled)
 	return nil
 }
 

@@ -8,6 +8,9 @@ import { backendError, translateBackend } from '../lib/errors';
 import { Button } from './ui/button';
 import HotkeyInput from './HotkeyInput';
 
+// 空串=恢复默认：交给后端归一化会报非法，这里显式补默认值，用户「清除」即可复位。
+const withDefault = (v: string, def: string) => (v.trim() === '' ? def : v);
+
 function hotkeyBadge(t: (k: string) => string, st: HotkeyStatusView | undefined) {
   if (!st) return null;
   if (st.Registered) {
@@ -59,24 +62,57 @@ export default function CaptureSettings() {
   const update = (patch: Partial<CaptureSettingsView>) => setDraft((d) => (d ? { ...d, ...patch } : d));
   const status = (action: string) => (view.HotkeyStatus ?? []).find((s) => s.Action === action);
 
-  const save = async () => {
+  const submit = (src: CaptureSettingsView) => api.setCaptureSettings({
+    Enabled: src.Enabled,
+    ScreenshotHotkey: withDefault(src.ScreenshotHotkey, 'Alt+A'),
+    GIFHotkey: withDefault(src.GIFHotkey, 'Alt+V'),
+    ToggleWindowHotkey: withDefault(src.ToggleWindowHotkey, 'Alt+Shift+K'),
+    IncludeCursor: src.IncludeCursor,
+    HideWindow: src.HideWindow,
+    SaveScreenshots: src.SaveScreenshots,
+    OutputDir: src.OutputDir,
+    GIF: src.GIF,
+  });
+
+  // 热键录入/清除后立即提交并回读归一化结果：录完组合键即生效，无需再点保存。
+  const applyHotkey = async (patch: Partial<CaptureSettingsView>) => {
+    const next = { ...draft, ...patch };
+    setDraft(next);
     if (typeof api.setCaptureSettings !== 'function') return;
-    // 空串=恢复默认：交给后端归一化会报非法，这里显式补默认值，用户「清除」即可复位。
-    const withDefault = (v: string, def: string) => (v.trim() === '' ? def : v);
     setBusy(true);
     setMessage('');
     try {
-      await api.setCaptureSettings({
-        Enabled: draft.Enabled,
-        ScreenshotHotkey: withDefault(draft.ScreenshotHotkey, 'Alt+A'),
-        GIFHotkey: withDefault(draft.GIFHotkey, 'Alt+V'),
-        ToggleWindowHotkey: withDefault(draft.ToggleWindowHotkey, 'Alt+Shift+K'),
-        IncludeCursor: draft.IncludeCursor,
-        HideWindow: draft.HideWindow,
-        SaveScreenshots: draft.SaveScreenshots,
-        OutputDir: draft.OutputDir,
-        GIF: draft.GIF,
-      });
+      await submit(next);
+      setMessage(t('ui.settings.capture.saved'));
+      if (typeof api.getCaptureSettings === 'function') {
+        try {
+          const v = await api.getCaptureSettings();
+          setView(v);
+          // 只回写热键相关字段，保留用户其它未保存的编辑。
+          setDraft((d) => (d ? {
+            ...d,
+            ScreenshotHotkey: v.ScreenshotHotkey,
+            GIFHotkey: v.GIFHotkey,
+            ToggleWindowHotkey: v.ToggleWindowHotkey,
+            HotkeyStatus: v.HotkeyStatus,
+          } : d));
+        } catch {
+          // 回读失败不影响「已保存」，草稿保持用户输入即可。
+        }
+      }
+    } catch (e) {
+      setMessage(backendError(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const save = async () => {
+    if (typeof api.setCaptureSettings !== 'function') return;
+    setBusy(true);
+    setMessage('');
+    try {
+      await submit(draft);
       setMessage(t('ui.settings.capture.saved'));
     } catch (e) {
       setMessage(backendError(e));
@@ -124,7 +160,7 @@ export default function CaptureSettings() {
             testId="capture-hotkey-shot"
             ariaLabel={t('ui.settings.capture.hotkey_screenshot')}
             value={draft.ScreenshotHotkey}
-            onChange={(v) => update({ ScreenshotHotkey: v })}
+            onChange={(v) => void applyHotkey({ ScreenshotHotkey: v })}
           />
           {hotkeyBadge(t, status('screenshot'))}
         </dd>
@@ -135,7 +171,7 @@ export default function CaptureSettings() {
             testId="capture-hotkey-gif"
             ariaLabel={t('ui.settings.capture.hotkey_gif')}
             value={draft.GIFHotkey}
-            onChange={(v) => update({ GIFHotkey: v })}
+            onChange={(v) => void applyHotkey({ GIFHotkey: v })}
           />
           {hotkeyBadge(t, status('gif'))}
         </dd>
@@ -146,7 +182,7 @@ export default function CaptureSettings() {
             testId="capture-hotkey-toggle"
             ariaLabel={t('ui.settings.capture.hotkey_toggle')}
             value={draft.ToggleWindowHotkey}
-            onChange={(v) => update({ ToggleWindowHotkey: v })}
+            onChange={(v) => void applyHotkey({ ToggleWindowHotkey: v })}
           />
           {hotkeyBadge(t, status('toggle_window'))}
         </dd>
