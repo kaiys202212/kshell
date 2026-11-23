@@ -744,7 +744,8 @@
         "conflict_alt_a": "Alt+A is often taken by WeChat's screenshot shortcut; rebind it or quit WeChat if it shows as in use",
         "privacy": "Captures are stored locally and never uploaded; avoid capturing sensitive content",
         "hotkey_clear": "Clear",
-        "hotkey_recording": "Press a combo…"
+        "hotkey_recording": "Press a combo…",
+        "output_dir_pick": "Choose"
       }
     },
     "home": {

@@ -166,7 +166,7 @@ export default function CaptureSettings() {
               if (dir) update({ OutputDir: dir });
             }}
           >
-            {t('ui.settings.capture.open_dir')}
+            {t('ui.settings.capture.output_dir_pick')}
           </Button>
         </dd>
       </dl>

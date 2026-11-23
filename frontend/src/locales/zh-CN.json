@@ -744,7 +744,8 @@
         "conflict_alt_a": "Alt+A 常被微信默认截图占用；若显示被占用，请改键或退出微信",
         "privacy": "截图/录制内容仅保存在本地，不会上传；请避免抓取含敏感信息的界面",
         "hotkey_clear": "清除",
-        "hotkey_recording": "按下组合键…"
+        "hotkey_recording": "按下组合键…",
+        "output_dir_pick": "选择目录"
       }
     },
     "home": {

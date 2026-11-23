@@ -120,6 +120,8 @@ var overlayState struct {
 	dragging bool
 	initial  Rect
 	hint     string
+	vdW      int32
+	vdH      int32
 	region   Rect
 	ok       bool
 	finished bool
@@ -148,6 +150,7 @@ func SelectRegion(initial Rect, hint string) (Rect, bool, error) {
 	overlayState.dragging = false
 	overlayState.initial = initial
 	overlayState.hint = hint
+	overlayState.vdW, overlayState.vdH = int32(virtual.W), int32(virtual.H)
 	overlayState.region = Rect{}
 	overlayState.ok = false
 	overlayState.finished = false
@@ -308,19 +311,12 @@ func paintOverlay(hwnd uintptr) {
 	defer procEndPaint2.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
 
 	overlayState.mu.Lock()
-	w, h := int32(overlayState.initial.W), int32(overlayState.initial.H)
+	w, h := overlayState.vdW, overlayState.vdH
 	ox, oy := overlayState.originX, overlayState.originY
 	dragging := overlayState.dragging
 	start, cur := overlayState.start, overlayState.cur
 	hint := overlayState.hint
 	overlayState.mu.Unlock()
-	// 覆盖层尺寸 = 虚拟桌面外接矩形；从显示器并集再算一次（创建时已按它）。
-	ms, _ := enumMonitors()
-	vd := UnionMonitors(ms)
-	if !vd.Empty() {
-		w, h = int32(vd.W), int32(vd.H)
-	}
-
 	full := rect32{Left: 0, Top: 0, Right: w, Bottom: h}
 	brush, _, _ := procGetStockObject2.Call(blackBrushIdx)
 	procFillRect2.Call(hdc, uintptr(unsafe.Pointer(&full)), brush)
