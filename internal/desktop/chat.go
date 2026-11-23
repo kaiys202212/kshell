@@ -25,7 +25,9 @@ import (
 // 各回调的出站事件经 emitChatOut 统一翻译：manager 侧新 ID 翻回前端持有的
 // 原始 ID，重建后前端按旧 ID 索引的时间线/权限/退出状态才能继续收到。
 //
-// desktopAutoResumeDelay 供测试缩短；生产固定 2s，避免失败后立刻重发打断用户阅读。
+// desktopAutoResumeDelay 是自动续跑的基准延迟（生产 2s，避免失败后立刻重发打断
+// 用户阅读）；manager 在第 2 次续跑起按 5×base（10s）退避，并按 Retry-After 调整。
+// 供测试缩短。
 var desktopAutoResumeDelay = 2 * time.Second
 
 func newChatManager(a *App, b chat.Backend) *chat.Manager {

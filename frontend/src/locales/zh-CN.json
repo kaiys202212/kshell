@@ -44,7 +44,9 @@
       "model_timeout": "agent 30 秒内未响应切换模型（可能正忙或已挂死），会话保持原样",
       "model_not_available": "{{0}} 不是可用模型：Claude 不认这个名字，会被原样发给网关并报错。请用会话内的模型下拉选择，或改用 sonnet / opus / haiku 等内置别名。",
       "auth_required": "Agent 未登录或登录未完成。请在浏览器完成官方登录流程后重试，或在终端运行其 login 命令。",
-      "bad_elicitation_action": "无效的表单操作：{{0}}"
+      "bad_elicitation_action": "无效的表单操作：{{0}}",
+      "empty_turn": "本轮没有任何输出（agent 可能已停止响应）。可重新发送，下一条消息会自动重建会话恢复上下文。",
+      "auto_resume_noop": "自动续跑未产生任何输出：会话可能已失效。请重试一轮，下一条消息会自动重建会话。"
     },
     "session": {
       "acp_only": "该会话来自 ACP（如 Cursor acp-sessions），仅能在聊天中打开，无法在终端恢复（会丢失上下文）。"

@@ -54,6 +54,11 @@ type Info struct {
 	// 的 Seq 门控并重拉 ChatHistory（重建会话的时间线换了基准，旧门控会误丢新事件）。
 	// 常规 List/Open 返回恒为 false。
 	Rebuilt bool
+	// Stale 表示会话「半死」：最近一轮成功结束却零输出（agent 只回空结束），
+	// 自动续跑/重发很可能继续得到空回合。desktop 层下一次发送据此走重建
+	// （session/load 保住上下文），而不是继续向失效连接投递；任一轮有真实活动
+	//（assistant/thought/tool/plan）即自动清除。
+	Stale bool
 	// KnownSessionIDs 仅新建会话使用：打开瞬间已有的磁盘会话，不进 JSON。
 	KnownSessionIDs []string `json:"-"`
 }

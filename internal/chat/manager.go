@@ -113,6 +113,17 @@ type session struct {
 	autoResumeCount int
 	autoResumeToken int64
 	autoResumeTimer *time.Timer
+
+	// 空回合判定：记录本轮起点与是否出现过真实活动（assistant/thought/tool/plan）。
+	// 成功结束却零活动时先等 emptyTurnGrace，给迟到输出留窗口；仍为空才补 error
+	// 并打 stale（agent 静默时时间线不能毫无痕迹，2026-11-21 真机事故）。
+	turnStart       time.Time
+	turnHadActivity bool
+	turnAuto        bool
+	emptyTurnTimer  *time.Timer
+	// idleSkipLogged 让「idle 定时不排」诊断日志每轮只记首条：此前每个流式分片
+	// 都打一条，25MB 日志里 99.5% 是它，真正有用的轮次日志全被淹没。
+	idleSkipLogged bool
 }
 
 type permissionResult struct {
@@ -484,6 +495,16 @@ func (s *session) stopCancelTimerLocked() {
 	}
 }
 
+// stopEmptyTurnTimerLocked 停掉空回合宽限定时器（调用方持锁）。新轮次/看门狗
+// 收口/关闭都必须停：否则上一轮的定时器到点后会拿上一轮的 turnSeq 与当前
+// 活动位误判。
+func (s *session) stopEmptyTurnTimerLocked() {
+	if s.emptyTurnTimer != nil {
+		s.emptyTurnTimer.Stop()
+		s.emptyTurnTimer = nil
+	}
+}
+
 // armTurnWatchdogLocked 为当前在途 prompt 排硬超时（调用方持锁）。
 func (s *session) armTurnWatchdogLocked() {
 	s.stopTurnWatchdogLocked()
@@ -524,6 +545,8 @@ func (m *Manager) expireTurn(s *session, epoch int64, stopReason string, rearmOn
 	s.promptInFlight = false
 	s.stopTurnWatchdogLocked()
 	s.stopCancelTimerLocked()
+	s.stopEmptyTurnTimerLocked() // 上一轮已由看门狗收口，不得再判空回合
+	s.idleSkipLogged = false
 	closed := s.closeOrphanToolsLocked("failed")
 	s.seq++
 	u := Update{Seq: s.seq, Type: "turn_done", StopReason: stopReason}
@@ -577,11 +600,16 @@ func (s *session) stopIdleLocked() {
 func (s *session) scheduleIdleFallbackLocked() {
 	s.stopIdleLocked()
 	if s.promptInFlight {
-		// 诊断：不排定时器的原因必须留痕，否则「在途信号永久悬挂 → 兜底失效」不可见
-		logf("chat: idle 定时不排 id=%s promptInFlight=%v inFlightTools=%d %v",
-			s.id, s.promptInFlight, len(s.inFlightTools), s.inFlightTools)
+		// 诊断：不排定时器的原因必须留痕，否则「在途信号永久悬挂 → 兜底失效」不可见。
+		// 每轮只记首条：活动分片高频调用，逐条记录会淹没轮次日志（实测占 99.5%）。
+		if !s.idleSkipLogged {
+			s.idleSkipLogged = true
+			logf("chat: idle 定时不排 id=%s promptInFlight=%v inFlightTools=%d %v",
+				s.id, s.promptInFlight, len(s.inFlightTools), s.inFlightTools)
+		}
 		return
 	}
+	s.idleSkipLogged = false
 	sess := s
 	s.idleTimer = time.AfterFunc(activityIdleFallback, func() { sess.m.idleFallback(sess) })
 }
@@ -718,6 +746,11 @@ var orphanToolTimeout = 30 * time.Minute
 // agent 仍推流水使状态保持 running，若持续无活动且无在途信号（在途 prompt /
 // 在途工具），状态回 ready 并经 onInfo 推送。var 仅为测试可缩短。
 var activityIdleFallback = 2 * time.Minute
+
+// emptyTurnGrace 是「成功结束但本轮零活动」的宽限窗：真实输出可能晚于空结束
+// 到达（实测 claude 空 done 先行、真实 400 晚 1.4s），窗口内有任何活动就不算
+// 空回合。窗口过后仍为空才补 error 并标 stale。var 仅为测试可缩短。
+var emptyTurnGrace = 6 * time.Second
 
 // isTerminalToolStatus 报告工具调用是否已到终态（不再算在途）。
 // ACP 规范取值 pending/in_progress/completed/failed；防御性把 error 也当终态。
@@ -1090,6 +1123,7 @@ func (m *Manager) remove(s *session) {
 	s.stopIdleLocked() // 摘除后定时器不得再触发（防泄漏与悬垂）
 	s.stopTurnWatchdogLocked()
 	s.stopCancelTimerLocked()
+	s.stopEmptyTurnTimerLocked()
 	s.cancelAutoResumeLocked()
 	// 尽力清理该会话的附件落盘缓存：本地小目录，RemoveAll 在锁内执行可接受
 	// （毫秒级，避免引入第二把锁或泄漏 goroutine）；错误忽略（缓存目录非关键数据）。
@@ -1131,6 +1165,7 @@ func (m *Manager) watchExit(s *session) {
 	s.stopIdleLocked()
 	s.stopTurnWatchdogLocked()
 	s.stopCancelTimerLocked()
+	s.stopEmptyTurnTimerLocked()
 	s.cancelAutoResumeLocked()
 	pending := s.pending
 	s.pending = make(map[string]chan permissionResult)
@@ -1166,6 +1201,7 @@ func (m *Manager) fail(id string, code int, msg string) {
 	hadQueue := len(s.queue) > 0
 	s.queue = nil // 失败会话不再投递排队消息
 	onQueue := m.onQueue
+	s.stopEmptyTurnTimerLocked()
 	s.cancelAutoResumeLocked()
 	m.mu.Unlock()
 
@@ -1358,8 +1394,15 @@ func (m *Manager) deliverTurn(id string, s *session, qm queuedMsg, record bool) 
 	s.armTurnWatchdogLocked()
 	s.turnSeq++
 	s.stopIdleLocked()
+	s.stopEmptyTurnTimerLocked() // 上一轮的空回合宽限作废
 	s.closeStaleTurnLocked()
 	s.turnText = nil // 新回合起轮清零正文累计
+	// 空回合判定起点：本轮是否出现真实活动、以及失败耗时是否过长（P1 放弃条件）。
+	s.turnStart = time.Now()
+	s.turnHadActivity = false
+	s.turnAuto = qm.auto
+	s.idleSkipLogged = false
+	s.info.Stale = false // 新一轮尝试即清除半死标记（失败会再次标回）
 	// 标题改写与 record 无关：即使是队列投递（record=false），这也是该新建会话的第一条用户消息。
 	infoSnap, titleChanged := s.notePromptTitle(flattenBlocks(blocks))
 	var userUpdate Update
@@ -1397,11 +1440,15 @@ func (m *Manager) deliverTurn(id string, s *session, qm queuedMsg, record bool) 
 				onDelivered(qm.hubMsgID)
 			}
 		}
-		logf("chat: turn 发起 id=%s inFlightTools=%d", id, inFlightAtStart)
+		logf("chat: turn 发起 id=%s auto=%v inFlightTools=%d", id, qm.auto, inFlightAtStart)
 		stderrMark := connStderrLen(conn)
 		stop, err := conn.Prompt(ctx, sid, blocks)
 		m.mu.Lock()
 		if cur := m.byID[id]; cur != s || s.exited {
+			// 会话已被关闭/替换/退出：这一轮的错误同样必须留痕——静默丢弃是
+			// 「重试发出去了但什么都没发生」现场无据可查的主因之一。
+			logf("chat: 回合响应丢弃 id=%s auto=%v 在册=%v 已退出=%v err=%v stop=%q",
+				id, qm.auto, cur == s, s.exited, err, stop)
 			m.mu.Unlock()
 			return
 		}
@@ -1409,7 +1456,8 @@ func (m *Manager) deliverTurn(id string, s *session, qm queuedMsg, record bool) 
 		// 不改状态，避免「收口后迟到回包把状态打回 running / 摘要重复」。
 		if s.promptEpoch != epoch || !s.promptInFlight {
 			m.mu.Unlock()
-			logf("chat: 迟到 prompt 响应丢弃 id=%s epoch=%d/%d 在途=%v", id, s.promptEpoch, epoch, s.promptInFlight)
+			logf("chat: 迟到 prompt 响应丢弃 id=%s auto=%v epoch=%d/%d 在途=%v err=%v stop=%q",
+				id, qm.auto, s.promptEpoch, epoch, s.promptInFlight, err, stop)
 			return
 		}
 		s.promptInFlight = false
@@ -1420,8 +1468,8 @@ func (m *Manager) deliverTurn(id string, s *session, qm queuedMsg, record bool) 
 			raw, _ := connStderrDelta(conn, stderrMark)
 			stderr = strings.TrimSpace(acp.StderrTail(raw, stderrTailLimit))
 		}
-		logf("chat: turn 结束 id=%s err=%v stop=%q inFlightTools=%d %v",
-			id, err, stop, len(s.inFlightTools), s.inFlightTools)
+		logf("chat: turn 结束 id=%s auto=%v err=%v stop=%q inFlightTools=%d 本轮有活动=%v %v",
+			id, qm.auto, err, stop, len(s.inFlightTools), s.turnHadActivity, s.inFlightTools)
 		// 轮次以取消或异常终结时，agent 不会再给在途工具推终态：合成终态收口
 		// （时间线卡片 + 在途清空），防孤儿把状态永久钉在 running。refusal/
 		// max_tokens 等提前停止与取消同族（上游常把 429 映射成 refusal）。
@@ -1461,6 +1509,16 @@ func (m *Manager) deliverTurn(id string, s *session, qm queuedMsg, record bool) 
 		if len(s.history) > maxHistory {
 			s.history = append([]Update(nil), s.history[len(s.history)-maxHistory:]...)
 		}
+		// 成功结束却整轮零活动：agent 可能只回了一个空结束（适配器半死）。
+		// 先留宽限窗吸收迟到输出，仍为空再由 finalizeEmptyTurn 补 error 并标 stale。
+		zeroOutput := err == nil && (stop == "" || stop == "end_turn") && !s.turnHadActivity &&
+			len(s.inFlightTools) == 0
+		if zeroOutput {
+			turn := s.turnSeq
+			auto := qm.auto
+			s.stopEmptyTurnTimerLocked()
+			s.emptyTurnTimer = time.AfterFunc(emptyTurnGrace, func() { m.finalizeEmptyTurn(s, turn, auto) })
+		}
 		// 取出队列下一条（若有），在锁内决定，锁外发起；入队时已补时间线，投递不再补
 		var next queuedMsg
 		hasNext := false
@@ -1494,6 +1552,40 @@ func (m *Manager) deliverTurn(id string, s *session, qm queuedMsg, record bool) 
 		}
 	}()
 	return nil
+}
+
+// finalizeEmptyTurn 是空回合宽限窗到期回调：仍是「同轮 + 空闲 + 零活动」才收口，
+// 追加一条稳定 key 的 error 并标记 stale。任何一项不满足即静默放弃（用户已发新
+// 消息、活动已到达、会话已关闭/退出、看门狗先收口）。
+func (m *Manager) finalizeEmptyTurn(s *session, turn int64, auto bool) {
+	m.mu.Lock()
+	s.emptyTurnTimer = nil
+	if m.byID[s.id] != s || s.exited || s.promptInFlight || s.turnSeq != turn ||
+		s.turnHadActivity || len(s.inFlightTools) > 0 || s.info.Status != StatusReady {
+		m.mu.Unlock()
+		logf("chat: 空回合判定放弃 id=%s auto=%v 在册=%v 已退出=%v 在途=%v 轮次=%d/%d 有活动=%v 状态=%s",
+			s.id, auto, m.byID[s.id] == s, s.exited, s.promptInFlight, s.turnSeq, turn,
+			s.turnHadActivity, s.info.Status)
+		return
+	}
+	key := "err.chat.empty_turn"
+	if auto {
+		key = "err.chat.auto_resume_noop"
+	}
+	s.info.Stale = true
+	s.info.Error = key
+	s.seq++
+	u := Update{Seq: s.seq, Type: "error", Text: key}
+	s.history = append(s.history, u)
+	if len(s.history) > maxHistory {
+		s.history = append([]Update(nil), s.history[len(s.history)-maxHistory:]...)
+	}
+	onUpdate := m.onUpdate
+	m.mu.Unlock()
+	logf("chat: 空回合收口 id=%s auto=%v key=%s", s.id, auto, key)
+	if onUpdate != nil {
+		onUpdate(s.id, u)
+	}
 }
 
 // closeOrphanToolsLocked 轮次以取消或异常终结时，agent 不会再给在途工具推终态：
@@ -1645,6 +1737,7 @@ func (m *Manager) Close(id string) error {
 	hadQueue := len(s.queue) > 0
 	s.queue = nil // 关闭后不再投递已排队的消息
 	onQueue := m.onQueue
+	s.stopEmptyTurnTimerLocked()
 	s.cancelAutoResumeLocked()
 	if s.cancel != nil {
 		s.cancel()
@@ -2318,12 +2411,16 @@ func (m *Manager) onSessionUpdate(id, sessionID string, raw json.RawMessage) {
 	var statusPulledSeq int64
 	switch u.Type {
 	case "thought", "assistant", "plan":
+		s.turnHadActivity = true
+		s.info.Stale = false // 又有真实输出：半死状态自愈
 		s.lastActivity = time.Now()
 		if s.info.Status == StatusReady && !s.exited {
 			statusPulled, statusPulledSeq = s.setStatusLocked(StatusRunning)
 		}
 		s.scheduleIdleFallbackLocked()
 	case "tool":
+		s.turnHadActivity = true
+		s.info.Stale = false
 		s.lastActivity = time.Now()
 		if u.Tool != nil {
 			if isTerminalToolStatus(u.Tool.Status) {

@@ -32,19 +32,27 @@ func (a *App) ensureChatAlive(chatID string) (string, error) {
 		}
 		return chatID, chatGoneErr
 	}
-	if info.Status != chat.StatusExited {
+	if !shouldRebuildChat(info) {
 		return chatID, nil // 快速路径：starting/ready/running 都可直接投递（忙时 manager 自行入队）
 	}
 	return a.rebuildChat(m, info)
 }
 
-// rebuildChat 按原 key 重建已退出会话：恢复型（KindSession）尽量 resume，
+// shouldRebuildChat 报告是否需要重建后再投递：已退出（进程没了）或 stale
+//（最近一轮成功却零输出，连接半死——claude 空 done、自动续跑无回应的真机
+// 形态）。stale 若不重建，新消息只会继续喂给失效会话，前端表现为「发了没反应」。
+func shouldRebuildChat(info chat.Info) bool {
+	return info.Status == chat.StatusExited || info.Stale
+}
+
+// rebuildChat 按原 key 重建已退出/stale 会话：恢复型（KindSession）尽量 resume，
 // 拿不到磁盘会话记录时降级为新起；新建型按原 Workspace+ToolID 新起。
+// stale 的新建会话只要已绑定磁盘 SessionID，同样走 resume 保住上下文。
 func (a *App) rebuildChat(m *chat.Manager, info chat.Info) (string, error) {
 	o := a.snapshot()
 	key := info.Key
-	// KindSession：优先按原会话 resume，保住上下文。
-	if info.Kind == chat.KindSession && info.SessionID != "" {
+	// KindSession 或已绑定 SessionID 的 stale 会话：优先按原会话 resume。
+	if info.SessionID != "" && (info.Kind == chat.KindSession || info.Stale) {
 		if s, tools, ok := a.sessionByIDReady(info.SessionID); ok {
 			if l, err := launch.ForSessionACP(o.Providers, tools, s, a.modelOptionsForSession(s), a.permissionOptions()); err == nil {
 				out, err := openChat(m, key, chat.Info{

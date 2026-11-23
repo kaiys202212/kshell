@@ -578,3 +578,51 @@ func TestRebuildEmitsChatMetaRebuilt(t *testing.T) {
 	}
 	t.Fatal("重建后未收到 chat:meta(旧ID, Rebuilt=true)")
 }
+
+// 空回合后被标 stale 的会话（半死连接：agent 只回空结束）视同 exited：
+// 下一次发送必须重建，而不是继续向失效连接投递。
+func TestShouldRebuildChatTreatsStaleAsExited(t *testing.T) {
+	cases := []struct {
+		name string
+		info chat.Info
+		want bool
+	}{
+		{name: "ready", info: chat.Info{Status: chat.StatusReady}, want: false},
+		{name: "running", info: chat.Info{Status: chat.StatusRunning}, want: false},
+		{name: "exited", info: chat.Info{Status: chat.StatusExited}, want: true},
+		{name: "ready but stale", info: chat.Info{Status: chat.StatusReady, Stale: true}, want: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := shouldRebuildChat(tc.info); got != tc.want {
+				t.Fatalf("shouldRebuildChat(%+v) = %v, want %v", tc.info, got, tc.want)
+			}
+		})
+	}
+}
+
+// stale 的新建会话只要已绑定磁盘 SessionID，重建同样应走 session/load 保住上下文
+// （否则「重发后空回合」的会话会被静默新起，历史全丢）。
+func TestRebuildChatStaleNewSessionLoads(t *testing.T) {
+	b := &recordingBackend{}
+	app := newReactivateTestApp(t, b)
+	m := app.chats()
+
+	newID, err := app.rebuildChat(m, chat.Info{
+		ID:        "old-stale",
+		Key:       "new:stale",
+		Kind:      chat.KindNew,
+		SessionID: "s1",
+		ToolID:    "claude",
+		Stale:     true,
+	})
+	if err != nil {
+		t.Fatalf("rebuildChat: %v", err)
+	}
+	if newID == "" || newID == "old-stale" {
+		t.Fatalf("重建应返回新 ID, got %q", newID)
+	}
+	if got := b.connAt(0).loadedIDs(); len(got) != 1 || got[0] != "s1" {
+		t.Fatalf("stale 重建应 LoadSession(原会话), got %v", got)
+	}
+}

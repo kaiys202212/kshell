@@ -131,13 +131,16 @@ func TestAutoResumeResetsOnNewUserTurn(t *testing.T) {
 	defer m.CloseAll()
 	info, _ := m.Open("new:1", Info{Kind: KindNew, Workspace: "/w"}, Spec{Path: "x"}, "")
 	_ = m.Prompt(info.ID, "first")
-	waitFor(t, func() bool { return c.promptCount() == 2 })
+	// 每轮最多两次自动续跑；零延迟下计数可能跳过 2，故用 >= 判定。
+	waitFor(t, func() bool { return c.promptCount() >= 2 })
 	waitFor(t, func() bool {
 		cur, ok := m.Get(info.ID)
 		return ok && cur.Status == StatusReady
 	})
+	before := c.promptCount()
 	_ = m.Prompt(info.ID, "second")
-	waitFor(t, func() bool { return c.promptCount() == 4 })
+	// 用户新轮次重置预算：失败后应再自动续跑一次（计数继续增加）。
+	waitFor(t, func() bool { return c.promptCount() > before })
 }
 
 func TestAutoResumeOnTransientError(t *testing.T) {
@@ -157,16 +160,46 @@ func TestAutoResumeOnTransientError(t *testing.T) {
 	}
 }
 
-func TestAutoResumeStopsAfterOneAttempt(t *testing.T) {
-	c := &fakeConn{waitCh: make(chan struct{}), promptErrs: []error{errors.New("429 too many requests"), errors.New("503 unavailable")}}
+func TestAutoResumeStopsAfterTwoAttempts(t *testing.T) {
+	// 两次自动续跑后仍失败：不再续跑（上限 2，避免把确定性故障拖成循环）。
+	c := &fakeConn{waitCh: make(chan struct{}), promptErrs: []error{
+		errors.New("429 too many requests"),
+		errors.New("503 unavailable"),
+		errors.New("429 too many requests"),
+	}}
 	m := newAutoResumeTestManager(t, c)
 	defer m.CloseAll()
 	info, _ := m.Open("new:1", Info{Kind: KindNew, Workspace: "/w"}, Spec{Path: "x"}, "")
 	_ = m.Prompt(info.ID, "hi")
-	waitFor(t, func() bool { return c.promptCount() == 2 })
-	time.Sleep(50 * time.Millisecond)
-	if n := c.promptCount(); n != 2 {
-		t.Fatalf("prompt count = %d, want 2", n)
+	waitFor(t, func() bool { return c.promptCount() == 3 })
+	time.Sleep(80 * time.Millisecond)
+	if n := c.promptCount(); n != 3 {
+		t.Fatalf("prompt count = %d, want 3（首次 + 两次自动续跑）", n)
+	}
+}
+
+// 本轮失败前已耗时超过长回合阈值（CLI 内部已自行长退避重试，如 504 连发 10 分钟），
+// 再自动续跑一轮多半仍在同一失败窗口：放弃自动续跑，让用户看到错误自行决定。
+func TestAutoResumeSkippedForLongTurn(t *testing.T) {
+	gate := make(chan struct{})
+	c := &fakeConn{waitCh: make(chan struct{}), promptGate: gate, promptErrs: []error{errors.New("429 too many requests")}}
+	m := newAutoResumeTestManager(t, c)
+	defer m.CloseAll()
+	info, _ := m.Open("new:1", Info{Kind: KindNew, Workspace: "/w"}, Spec{Path: "x"}, "")
+	_ = m.Prompt(info.ID, "hi")
+	waitFor(t, func() bool { return c.promptCount() == 1 })
+	m.mu.Lock()
+	s := m.byID[info.ID]
+	s.turnStart = time.Now().Add(-autoResumeLongTurnSkip - time.Minute)
+	m.mu.Unlock()
+	close(gate)
+	waitFor(t, func() bool {
+		cur, ok := m.Get(info.ID)
+		return ok && cur.Status == StatusReady
+	})
+	time.Sleep(80 * time.Millisecond)
+	if n := c.promptCount(); n != 1 {
+		t.Fatalf("长回合失败不得自动续跑, prompt count = %d, want 1", n)
 	}
 }
 

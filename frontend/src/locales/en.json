@@ -44,7 +44,9 @@
       "model_timeout": "Agent did not respond to model switch within 30s (may be busy or hung); session kept as-is",
       "model_not_available": "{{0}} is not an available model: Claude does not resolve that name and sends it verbatim to the gateway, which errors out. Use the in-session model dropdown, or a built-in alias such as sonnet / opus / haiku.",
       "auth_required": "Agent is not logged in or login was not completed. Complete the official login flow in your browser and retry, or run its login command in a terminal.",
-      "bad_elicitation_action": "Invalid elicitation action: {{0}}"
+      "bad_elicitation_action": "Invalid elicitation action: {{0}}",
+      "empty_turn": "This turn produced no output (the agent may have stopped responding). Send again; the next message will rebuild the session to restore context.",
+      "auto_resume_noop": "Auto-resume produced no output: the session may be stale. Retry once; the next message will rebuild the session."
     },
     "session": {
       "acp_only": "This session comes from ACP (e.g. Cursor acp-sessions) and can only be opened in chat; it cannot be resumed in a terminal (context would be lost)."

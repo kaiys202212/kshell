@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/yangk/kshell/internal/acp"
 )
@@ -39,11 +40,40 @@ func TestShouldAutoResume(t *testing.T) {
 		{name: "max tokens", stop: "max_tokens", want: false},
 		{name: "end turn", stop: "end_turn", want: false},
 		{name: "unknown internal", err: &acp.RPCError{Code: -32603, Message: "Internal error"}, want: false},
+		// 维护窗口：文本同时含 503 瞬时特征，但 2s 后重试必然再败，归确定性不续跑。
+		{name: "maintenance 503", err: errors.New(`acp rpc error -32603: Internal error: API Error: 503 {"type":"overloaded_error","message":"This group is under maintenance. Please try again later."}`), want: false},
+		{name: "maintenance zh", err: errors.New(`acp rpc error -32603: Internal error: API Error: 503 {"message":"当前分组正在维护，请稍后再试。"}`), want: false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := shouldAutoResume(tc.err, tc.stop, tc.stderr); got != tc.want {
 				t.Fatalf("shouldAutoResume(%v, %q, %q) = %v, want %v", tc.err, tc.stop, tc.stderr, got, tc.want)
+			}
+		})
+	}
+}
+
+// 自动续跑延迟：首次 2s、第二次 10s；错误里带 Retry-After（秒）或 retryInMs 时
+// 取该值，下限 2s、上限 60s——固定 2s 对限流/长退避窗口无效。
+func TestAutoResumeDelayFor(t *testing.T) {
+	cases := []struct {
+		name    string
+		attempt int
+		text    string
+		want    time.Duration
+	}{
+		{name: "first plain", attempt: 1, want: 2 * time.Second},
+		{name: "second plain", attempt: 2, want: 10 * time.Second},
+		{name: "retry-after seconds", attempt: 1, text: "429 too many requests, retry-after: 3", want: 3 * time.Second},
+		{name: "retry-after capped", attempt: 1, text: "retry after 300", want: 60 * time.Second},
+		{name: "retry-after floor", attempt: 1, text: "retry-after: 1", want: 2 * time.Second},
+		{name: "retryInMs", attempt: 1, text: "retryInMs 15000", want: 15 * time.Second},
+		{name: "second with retry-after", attempt: 2, text: "retry-after: 30", want: 30 * time.Second},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := autoResumeDelayFor(2*time.Second, tc.attempt, tc.text); got != tc.want {
+				t.Fatalf("autoResumeDelayFor(2s, %d, %q) = %v, want %v", tc.attempt, tc.text, got, tc.want)
 			}
 		})
 	}
