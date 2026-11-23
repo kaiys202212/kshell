@@ -282,7 +282,6 @@
       "capture_failed": "屏幕抓取失败",
       "no_monitor": "未找到可用显示器",
       "invalid_region": "抓取区域无效",
-      "screen_changed": "显示配置已变化，请重试",
       "save_failed": "保存抓取文件失败",
       "output_dir_unwritable": "输出目录不可写",
       "hotkey_invalid": "快捷键组合不合法",

@@ -61,14 +61,16 @@ export default function CaptureSettings() {
 
   const save = async () => {
     if (typeof api.setCaptureSettings !== 'function') return;
+    // 空串=恢复默认：交给后端归一化会报非法，这里显式补默认值，用户「清除」即可复位。
+    const withDefault = (v: string, def: string) => (v.trim() === '' ? def : v);
     setBusy(true);
     setMessage('');
     try {
       await api.setCaptureSettings({
         Enabled: draft.Enabled,
-        ScreenshotHotkey: draft.ScreenshotHotkey,
-        GIFHotkey: draft.GIFHotkey,
-        ToggleWindowHotkey: draft.ToggleWindowHotkey,
+        ScreenshotHotkey: withDefault(draft.ScreenshotHotkey, 'Alt+A'),
+        GIFHotkey: withDefault(draft.GIFHotkey, 'Alt+V'),
+        ToggleWindowHotkey: withDefault(draft.ToggleWindowHotkey, 'Alt+Shift+K'),
         IncludeCursor: draft.IncludeCursor,
         HideWindow: draft.HideWindow,
         SaveScreenshots: draft.SaveScreenshots,

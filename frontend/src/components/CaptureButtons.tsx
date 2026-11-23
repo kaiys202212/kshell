@@ -27,7 +27,7 @@ export default function CaptureButtons() {
     };
   }, []);
 
-  if (!view?.Supported) return null;
+  if (!view?.Supported || !view.Enabled) return null;
 
   const state = view.State;
   const recording = state === 'recording';
@@ -76,6 +76,7 @@ export default function CaptureButtons() {
         data-testid="hub-capture-gif"
         title={t('ui.hub.capture_gif_tip')}
         aria-pressed={recording}
+        disabled={state === 'finalizing'}
         onClick={() => void toggleGif()}
       >
         {recording ? <Square size={14} /> : <Video size={14} />}

@@ -282,7 +282,6 @@
       "capture_failed": "Screen capture failed",
       "no_monitor": "No monitor available",
       "invalid_region": "Invalid capture region",
-      "screen_changed": "Display configuration changed, retry",
       "save_failed": "Failed to save capture",
       "output_dir_unwritable": "Output folder is not writable",
       "hotkey_invalid": "Invalid hotkey combo",

@@ -3012,11 +3012,9 @@ export async function stopGifRecording(): Promise<void> {
 export async function getCaptureSettings(): Promise<CaptureSettingsView> {
   const a = app();
   if (!a) return CAPTURE_UNSUPPORTED;
-  try {
-    return await a.GetCaptureSettings();
-  } catch {
-    return CAPTURE_UNSUPPORTED;
-  }
+  // 调用失败按「不支持」返回：入口隐藏比抛出异常更安全（避免面板/设置页整体报错），
+  // 真正的失败细节仍会在 desktop.log 留痕。
+  return a.GetCaptureSettings().catch(() => CAPTURE_UNSUPPORTED);
 }
 
 export async function setCaptureSettings(input: CaptureSettingsInput): Promise<void> {
@@ -3038,6 +3036,8 @@ export function onCaptureStatus(cb: (view: CaptureSettingsView) => void): () => 
 export function onCaptureDone(cb: (res: CaptureResult) => void): () => void {
   return EventsOn('capture:done', (res: CaptureResult) => cb(res));
 }
+
+// 说明：onCaptureDone 当前无调用方，保留供后续「最近一次抓取」展示使用。
 
 export function onCaptureError(cb: (payload: { Key: string; Kind: string }) => void): () => void {
   return EventsOn('capture:error', (payload: { Key: string; Kind: string }) => cb(payload ?? { Key: '', Kind: '' }));

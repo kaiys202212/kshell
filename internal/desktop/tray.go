@@ -52,6 +52,10 @@ func refreshTrayText() {
 	}
 }
 
+// trayCaptureEnabled 报告抓取功能当前是否启用（StartTray 注入）。
+// 关闭时菜单项隐藏，与「Enabled=false 三入口隐藏」的设计口径一致。
+var trayCaptureEnabled = func() bool { return false }
+
 // trayScreenshotFn 是托盘「截图并复制」的触发入口：StartTray 在支持抓取的平台
 // 注入真实实现，测试与其它平台为空操作。
 var trayScreenshotFn = func() {}
@@ -120,6 +124,10 @@ func runTray(icon []byte, onShow, onQuit func()) {
 			mShot.Click(func() { trayDispatch(trayScreenshotFn) })
 			mGif = systray.AddMenuItem(applang.T("tray.capture_gif"), applang.T("tray.capture_gif_tip"))
 			mGif.Click(func() { trayDispatch(trayGifFn) })
+			if !trayCaptureEnabled() {
+				mShot.Hide()
+				mGif.Hide()
+			}
 		}
 		mQuit := systray.AddMenuItem(applang.T("tray.exit"), applang.T("tray.exit_tip"))
 		mShow.Click(func() { trayDispatch(onShow) })

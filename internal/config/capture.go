@@ -205,7 +205,8 @@ func (c CaptureConfig) ValidateHotkeys() error {
 	} {
 		parsed, err := hotkey.Parse(kv.value)
 		if err != nil {
-			return fmt.Errorf("%s|%w", kv.value, err)
+			// wire 格式是 <key>|<arg>，组合只能作为参数，否则前端会原样显示裸串。
+			return fmt.Errorf("%w|%s", err, kv.value)
 		}
 		norm := parsed.String()
 		if prev, ok := combos[norm]; ok {

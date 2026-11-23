@@ -603,6 +603,7 @@ func (a *App) StartTray() {
 		// 托盘「截图并复制」与热键共用同一入口（含失败通知与日志）。
 		trayScreenshotFn = a.onScreenshotHotkey
 		trayGifFn = a.onGifHotkey
+		trayCaptureEnabled = func() bool { return a.snapshot().Config.Capture.Enabled }
 	}
 	go runTrayFn(icon,
 		func() {
