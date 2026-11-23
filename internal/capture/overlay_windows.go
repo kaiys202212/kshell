@@ -30,7 +30,6 @@ const (
 	idcArrow      = 32512
 	idcHand       = 32649
 	blackBrushIdx = 4
-	whitePenIdx   = 6
 	transparentBk = 1
 	dtCenter      = 0x1
 	dtVCenter     = 0x4
@@ -76,13 +75,14 @@ var (
 	procBeginPaint2              = modUser32.NewProc("BeginPaint")
 	procEndPaint2                = modUser32.NewProc("EndPaint")
 	procDrawTextW2               = modUser32.NewProc("DrawTextW")
-	procFillRect2                = modGdi32.NewProc("FillRect")
-	procFrameRect2               = modGdi32.NewProc("FrameRect")
-	procCreateSolidBrush2        = modGdi32.NewProc("CreateSolidBrush")
-	procGetStockObject2          = modGdi32.NewProc("GetStockObject")
-	procSetBkMode2               = modGdi32.NewProc("SetBkMode")
-	procSetTextColor2            = modGdi32.NewProc("SetTextColor")
-	procDeleteObject2            = modGdi32.NewProc("DeleteObject")
+	// FillRect/FrameRect 由 user32 导出（gdi32 无此符号，取错 DLL 会在首次绘制时 panic）。
+	procFillRect2         = modUser32.NewProc("FillRect")
+	procFrameRect2        = modUser32.NewProc("FrameRect")
+	procCreateSolidBrush2 = modGdi32.NewProc("CreateSolidBrush")
+	procGetStockObject2   = modGdi32.NewProc("GetStockObject")
+	procSetBkMode2        = modGdi32.NewProc("SetBkMode")
+	procSetTextColor2     = modGdi32.NewProc("SetTextColor")
+	procDeleteObject2     = modGdi32.NewProc("DeleteObject")
 )
 
 type paintStruct2 struct {
@@ -198,7 +198,7 @@ func createOverlayWindow(virtual Rect) (uintptr, error) {
 			className: className,
 		}
 		if r, _, err := procRegisterClassExW2.Call(uintptr(unsafe.Pointer(&wc))); r == 0 {
-			log.Printf("candidate 框选窗口类注册失败: %v", err)
+			log.Printf("框选窗口类注册失败: %v", err)
 		}
 	})
 	hwnd, _, err := procCreateWindowExW2.Call(
@@ -213,12 +213,25 @@ func createOverlayWindow(virtual Rect) (uintptr, error) {
 	return hwnd, nil
 }
 
-func overlayScreenPoint(lParam uintptr) point32 {
-	x := int32(int16(lParam & 0xFFFF))
-	y := int32(int16((lParam >> 16) & 0xFFFF))
+// overlayOrigin 在加锁下读取覆盖层原点（虚拟屏左上角）。
+func overlayOrigin() (int32, int32) {
 	overlayState.mu.Lock()
 	ox, oy := overlayState.originX, overlayState.originY
 	overlayState.mu.Unlock()
+	return ox, oy
+}
+
+// overlayScreenPoint 把鼠标消息的客户区坐标换算成虚拟屏物理坐标。
+// 调用方不得持有 overlayState.mu（本函数内部会加锁）；持锁路径请先取
+// overlayOrigin 再自行换算，否则 sync.Mutex 不可重入会自锁死。
+func overlayScreenPoint(lParam uintptr) point32 {
+	ox, oy := overlayOrigin()
+	return overlayScreenPointAt(lParam, ox, oy)
+}
+
+func overlayScreenPointAt(lParam uintptr, ox, oy int32) point32 {
+	x := int32(int16(lParam & 0xFFFF))
+	y := int32(int16((lParam >> 16) & 0xFFFF))
 	return point32{X: ox + x, Y: oy + y}
 }
 
@@ -230,9 +243,11 @@ func overlayWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		paintOverlay(hwnd)
 		return 0
 	case wmLButtonDown:
+		ox, oy := overlayOrigin()
+		p := overlayScreenPointAt(lParam, ox, oy)
 		overlayState.mu.Lock()
-		overlayState.start = overlayScreenPoint(lParam)
-		overlayState.cur = overlayState.start
+		overlayState.start = p
+		overlayState.cur = p
 		overlayState.dragging = true
 		overlayState.mu.Unlock()
 		procSetCapture2.Call(hwnd)
@@ -386,19 +401,33 @@ func (b *stopBar) Close() {
 	<-b.closed
 }
 
+// 停止条窗口类只注册一次（类名固定，重复注册会被 Win32 拒绝并静默复用旧类），
+// 消息按 hwnd 分发到对应 *stopBar 实例——否则第二次录制起会派发给首个实例的
+// 方法值（计时起点/尺寸错误），并以 NewCallback 泄漏拖累进程回调上限。
+var (
+	stopBarClassOnce sync.Once
+	stopBarMu        sync.Mutex
+	stopBars         = map[uintptr]*stopBar{}
+	stopBarWndProc   = windows.NewCallback(stopBarWndProcImpl)
+)
+
 func (b *stopBar) loop(ready chan<- error) {
 	runtime.LockOSThread()
 	defer close(b.closed)
 
 	className, _ := windows.UTF16PtrFromString("KShellCaptureStopBar")
 	cursor, _, _ := procLoadCursorW2.Call(0, idcHand)
-	wc := wndClassEx2{
-		size:      uint32(unsafe.Sizeof(wndClassEx2{})),
-		wndProc:   windows.NewCallback(b.wndProc),
-		cursor:    cursor,
-		className: className,
-	}
-	procRegisterClassExW2.Call(uintptr(unsafe.Pointer(&wc)))
+	stopBarClassOnce.Do(func() {
+		wc := wndClassEx2{
+			size:      uint32(unsafe.Sizeof(wndClassEx2{})),
+			wndProc:   stopBarWndProc,
+			cursor:    cursor,
+			className: className,
+		}
+		if r, _, err := procRegisterClassExW2.Call(uintptr(unsafe.Pointer(&wc))); r == 0 {
+			log.Printf("停止条窗口类注册失败: %v", err)
+		}
+	})
 
 	hwnd, _, err := procCreateWindowExW2.Call(
 		wsExTopmost|wsExToolwindow|wsExNoactivate,
@@ -410,6 +439,9 @@ func (b *stopBar) loop(ready chan<- error) {
 		return
 	}
 	b.hwnd = hwnd
+	stopBarMu.Lock()
+	stopBars[hwnd] = b
+	stopBarMu.Unlock()
 	// 优先从抓屏中排除（Win10 2004+）；失败则依赖位置/掩码兜底。
 	procSetWindowDisplayAffinity.Call(hwnd, wdaExcludeCapture)
 	procSetTimer2.Call(hwnd, stopBarTimerID, 250, 0)
@@ -417,7 +449,21 @@ func (b *stopBar) loop(ready chan<- error) {
 	runLoop2()
 }
 
-func (b *stopBar) wndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
+// stopBarWndProcImpl 是包级单例回调：按 hwnd 找到实例再分发，未注册的
+// hwnd（销毁窗口的尾部消息）走默认处理。
+func stopBarWndProcImpl(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
+	stopBarMu.Lock()
+	b := stopBars[hwnd]
+	stopBarMu.Unlock()
+	if b == nil {
+		r, _, _ := procDefWindowProcW2.Call(hwnd, uintptr(msg), wParam, lParam)
+		return r
+	}
+	return b.handle(msg, wParam, lParam)
+}
+
+func (b *stopBar) handle(msg uint32, wParam, lParam uintptr) uintptr {
+	hwnd := b.hwnd
 	switch msg {
 	case wmEraseBkgnd:
 		return 1
@@ -438,6 +484,9 @@ func (b *stopBar) wndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uint
 		return 0
 	case wmDestroy:
 		procKillTimer2.Call(hwnd, stopBarTimerID)
+		stopBarMu.Lock()
+		delete(stopBars, hwnd)
+		stopBarMu.Unlock()
 		procPostQuitMessage2.Call(0)
 		return 0
 	}
