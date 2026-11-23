@@ -1,0 +1,335 @@
+package desktop
+
+import (
+	"bytes"
+	"errors"
+	"image"
+	"image/png"
+	"log"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/yangk/kshell/internal/applang"
+	"github.com/yangk/kshell/internal/capture"
+	"github.com/yangk/kshell/internal/config"
+)
+
+// 抓取状态机取值：截图/录制/收尾互斥，前端按 state 禁用入口。
+const (
+	CaptureStateIdle       = "idle"
+	CaptureStateCapturing  = "capturing"
+	CaptureStateSelecting  = "selecting"
+	CaptureStateRecording  = "recording"
+	CaptureStateFinalizing = "finalizing"
+)
+
+// 抓取相关稳定错误 key（前端 translateBackend 翻译）。
+var (
+	errCaptureDisabled = errors.New("err.capture.disabled")
+	errCaptureBusy     = errors.New("err.capture.busy")
+)
+
+// CaptureResult 是截图/录制的产出摘要（路径、尺寸、字节与耗时）。
+type CaptureResult struct {
+	Kind       string `json:"Kind"` // screenshot | gif
+	Path       string `json:"Path"`
+	Bytes      int64  `json:"Bytes"`
+	Width      int    `json:"Width"`
+	Height     int    `json:"Height"`
+	Frames     int    `json:"Frames"`
+	Dropped    int    `json:"Dropped"`
+	DurationMs int64  `json:"DurationMs"`
+	Copied     bool   `json:"Copied"`
+}
+
+// GifSettingsView / CaptureSettingsView 是设置页展示形态（只读）。
+type GifSettingsView struct {
+	FPS        int  `json:"FPS"`
+	MaxSeconds int  `json:"MaxSeconds"`
+	MaxWidth   int  `json:"MaxWidth"`
+	Colors     int  `json:"Colors"`
+	Loop       bool `json:"Loop"`
+}
+
+type CaptureSettingsView struct {
+	Supported          bool            `json:"Supported"`
+	Enabled            bool            `json:"Enabled"`
+	ScreenshotHotkey   string          `json:"ScreenshotHotkey"`
+	GIFHotkey          string          `json:"GIFHotkey"`
+	ToggleWindowHotkey string          `json:"ToggleWindowHotkey"`
+	IncludeCursor      bool            `json:"IncludeCursor"`
+	HideWindow         bool            `json:"HideWindow"`
+	SaveScreenshots    bool            `json:"SaveScreenshots"`
+	OutputDir          string          `json:"OutputDir"`
+	EffectiveOutputDir string          `json:"EffectiveOutputDir"`
+	GIF                GifSettingsView `json:"GIF"`
+	HotkeyStatus       []HotkeyStatus  `json:"HotkeyStatus"`
+	State              string          `json:"State"`
+}
+
+// CaptureSettingsInput 是设置页提交形态（与 View 的只读字段分离）。
+type CaptureSettingsInput struct {
+	Enabled            bool            `json:"Enabled"`
+	ScreenshotHotkey   string          `json:"ScreenshotHotkey"`
+	GIFHotkey          string          `json:"GIFHotkey"`
+	ToggleWindowHotkey string          `json:"ToggleWindowHotkey"`
+	IncludeCursor      bool            `json:"IncludeCursor"`
+	HideWindow         bool            `json:"HideWindow"`
+	SaveScreenshots    bool            `json:"SaveScreenshots"`
+	OutputDir          string          `json:"OutputDir"`
+	GIF                GifSettingsView `json:"GIF"`
+}
+
+// 依赖注入点：单测替换系统抓取/剪贴板/通知/时钟，不打真实屏幕与剪贴板。
+var (
+	captureSystem  = capture.System
+	clipboardWrite = writeClipboardBundle
+	captureToast   = showAgentToast
+	captureNow     = time.Now
+)
+
+// captureDir 解析产物目录：配置优先，其次 ~/.kshell/captures；两者皆空时用临时目录。
+func (a *App) captureDir(cfg config.CaptureConfig) string {
+	if dir := cfg.OutputDir; dir != "" {
+		return dir
+	}
+	if dir := a.snapshot().Layout.Captures; dir != "" {
+		return dir
+	}
+	return filepath.Join(os.TempDir(), "kshell-captures")
+}
+
+// encodePNGBestSpeed 用最低压缩级别编码：截图追求出图速度，体积不是瓶颈。
+func encodePNGBestSpeed(img image.Image) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := png.Encoder{CompressionLevel: png.BestSpeed}
+	if err := enc.Encode(&buf, img); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// setCaptureState 更新状态并推送 capture:status（入口未打开时也推，便于恢复后立即正确）。
+func (a *App) setCaptureState(state string) {
+	a.captureMu.Lock()
+	a.captureState = state
+	a.captureMu.Unlock()
+	a.emitCaptureStatus()
+}
+
+func (a *App) currentCaptureState() string {
+	a.captureMu.Lock()
+	defer a.captureMu.Unlock()
+	if a.captureState == "" {
+		return CaptureStateIdle
+	}
+	return a.captureState
+}
+
+// beginCapture 抢占状态机：仅 idle → 目标状态；其它状态返回 errCaptureBusy。
+func (a *App) beginCapture(target string) error {
+	a.captureMu.Lock()
+	defer a.captureMu.Unlock()
+	if a.captureState != "" && a.captureState != CaptureStateIdle {
+		return errCaptureBusy
+	}
+	a.captureState = target
+	return nil
+}
+
+func (a *App) emitCaptureStatus() {
+	if !capture.Supported {
+		return
+	}
+	a.Emit("capture:status", a.GetCaptureSettings())
+}
+
+// CaptureScreenshot 截图并进入剪贴板（绑定方法；失败返回稳定 key）。
+func (a *App) CaptureScreenshot() (CaptureResult, error) {
+	if !capture.Supported {
+		return CaptureResult{}, capture.ErrUnsupported
+	}
+	cfg := a.snapshot().Config.Capture
+	if !cfg.Enabled {
+		return CaptureResult{}, errCaptureDisabled
+	}
+	if err := a.beginCapture(CaptureStateCapturing); err != nil {
+		return CaptureResult{}, err
+	}
+	defer a.setCaptureState(CaptureStateIdle)
+	return a.captureScreenshot(cfg)
+}
+
+// GetCaptureSettings 返回设置页/状态事件使用的只读视图。
+func (a *App) GetCaptureSettings() CaptureSettingsView {
+	cfg := a.snapshot().Config.Capture
+	view := CaptureSettingsView{
+		Supported:          capture.Supported,
+		Enabled:            cfg.Enabled,
+		ScreenshotHotkey:   cfg.ScreenshotHotkey,
+		GIFHotkey:          cfg.GIFHotkey,
+		ToggleWindowHotkey: cfg.ToggleWindowHotkey,
+		IncludeCursor:      cfg.IncludeCursor,
+		HideWindow:         cfg.HideWindow,
+		SaveScreenshots:    cfg.SaveScreenshots,
+		OutputDir:          cfg.OutputDir,
+		EffectiveOutputDir: a.captureDir(cfg),
+		GIF: GifSettingsView{
+			FPS:        cfg.GIF.FPS,
+			MaxSeconds: cfg.GIF.MaxSeconds,
+			MaxWidth:   cfg.GIF.MaxWidth,
+			Colors:     cfg.GIF.Colors,
+			Loop:       cfg.GIF.Loop,
+		},
+		HotkeyStatus: HotkeyStatuses(),
+		State:        a.currentCaptureState(),
+	}
+	return view
+}
+
+// SetCaptureSettings 校验并持久化热键/抓取参数，立即重注册热键（无需重启）。
+func (a *App) SetCaptureSettings(in CaptureSettingsInput) error {
+	if !capture.Supported {
+		return capture.ErrUnsupported
+	}
+	cfg := config.CaptureConfig{
+		Enabled:            in.Enabled,
+		ScreenshotHotkey:   in.ScreenshotHotkey,
+		GIFHotkey:          in.GIFHotkey,
+		ToggleWindowHotkey: in.ToggleWindowHotkey,
+		IncludeCursor:      in.IncludeCursor,
+		HideWindow:         in.HideWindow,
+		SaveScreenshots:    in.SaveScreenshots,
+		OutputDir:          in.OutputDir,
+		GIF: config.GifConfig{
+			FPS:        in.GIF.FPS,
+			MaxSeconds: in.GIF.MaxSeconds,
+			MaxWidth:   in.GIF.MaxWidth,
+			Colors:     in.GIF.Colors,
+			Loop:       in.GIF.Loop,
+		},
+	}.MarkAllSet()
+	// 保存路径拒绝非法/重复热键；载入路径才静默回落默认。
+	if err := cfg.ValidateHotkeys(); err != nil {
+		return err
+	}
+	cfg = cfg.Resolved()
+	if err := ensureDirWritable(a.captureDir(cfg)); err != nil {
+		return err
+	}
+	if err := a.saveConfig(func(c *config.Config) { c.Capture = cfg }); err != nil {
+		return err
+	}
+	a.applyCaptureHotkeys()
+	return nil
+}
+
+// OpenCapturesDir 在资源管理器中打开产物目录（不存在则先创建）。
+func (a *App) OpenCapturesDir() error {
+	if !capture.Supported {
+		return capture.ErrUnsupported
+	}
+	dir := a.captureDir(a.snapshot().Config.Capture)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	return revealInOS(dir, true)
+}
+
+// ensureDirWritable 创建目录并做一次临时文件写入探测。
+func ensureDirWritable(dir string) error {
+	if dir == "" {
+		return nil
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return errors.New("err.capture.output_dir_unwritable|" + err.Error())
+	}
+	f, err := os.CreateTemp(dir, ".capture-check-*")
+	if err != nil {
+		return errors.New("err.capture.output_dir_unwritable|" + err.Error())
+	}
+	name := f.Name()
+	_ = f.Close()
+	_ = os.Remove(name)
+	return nil
+}
+
+// applyCaptureHotkeys 按当前配置重注册系统热键（GIF 动作在录制上线后加入）。
+func (a *App) applyCaptureHotkeys() {
+	if !capture.Supported {
+		return
+	}
+	cfg := a.snapshot().Config.Capture
+	specs := []HotkeySpec{{
+		Action: HotkeyActionToggleWindow,
+		Combo:  cfg.ToggleWindowHotkey,
+		Fn:     a.toggleMainWindow,
+	}}
+	if cfg.Enabled {
+		specs = append(specs, HotkeySpec{
+			Action: HotkeyActionScreenshot,
+			Combo:  cfg.ScreenshotHotkey,
+			Fn:     a.onScreenshotHotkey,
+		})
+	}
+	ApplyHotkeys(specs)
+}
+
+// startCapture 在 Startup 装配：状态事件钩子 + 首轮热键注册。
+func (a *App) startCapture() {
+	if !capture.Supported {
+		return
+	}
+	hotkeyStatusChanged = a.emitCaptureStatus
+	if a.snapshot().Config.Capture.ResetHotkeys {
+		log.Printf("抓取热键配置非法或重复，已回落默认值")
+	}
+	a.applyCaptureHotkeys()
+}
+
+// onScreenshotHotkey 是截图热键回调（已在独立 goroutine 中执行）。
+func (a *App) onScreenshotHotkey() {
+	res, err := a.CaptureScreenshot()
+	if err != nil {
+		log.Printf("热键截图失败: %v", err)
+		a.reportCaptureError("screenshot", err)
+		return
+	}
+	log.Printf("热键截图完成 %dx%d %d 字节 耗时 %dms 路径=%s",
+		res.Width, res.Height, res.Bytes, res.DurationMs, res.Path)
+}
+
+// reportCaptureError 统一失败出口：日志 + 状态事件 + 系统通知。
+func (a *App) reportCaptureError(kind string, err error) {
+	a.Emit("capture:error", map[string]any{"Key": err.Error(), "Kind": kind})
+	_ = captureToast(applang.T("toast.capture_failed"), err.Error())
+}
+
+// saveCapturePNG 原子落盘截图（临时文件 + rename），返回路径与字节数。
+func (a *App) saveCapturePNG(data []byte, dir string) (string, error) {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", errors.New("err.capture.output_dir_unwritable|" + err.Error())
+	}
+	name := "shot-" + captureNow().Format("20060102-150405.000") + ".png"
+	path := filepath.Join(dir, name)
+	tmp, err := os.CreateTemp(dir, ".shot-*.tmp")
+	if err != nil {
+		return "", errors.New("err.capture.save_failed|" + err.Error())
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		_ = os.Remove(tmpName)
+		return "", errors.New("err.capture.save_failed|" + err.Error())
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return "", errors.New("err.capture.save_failed|" + err.Error())
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		_ = os.Remove(tmpName)
+		return "", errors.New("err.capture.save_failed|" + err.Error())
+	}
+	return path, nil
+}

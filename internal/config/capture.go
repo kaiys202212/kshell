@@ -189,6 +189,12 @@ func (c *CaptureConfig) normalizeHotkeys() {
 	}
 }
 
+// Resolved 返回「所有字段视为显式提交」后的归一化结果：数值钳制、颜色取档、
+// 热键规范化与去重。保存路径先 ValidateHotkeys 再调用它，保证落盘值即最终值。
+func (c CaptureConfig) Resolved() CaptureConfig {
+	return c.MarkAllSet().withDefaults()
+}
+
 // ValidateHotkeys 校验保存路径的热键：格式非法或三者重复即拒绝落盘。
 func (c CaptureConfig) ValidateHotkeys() error {
 	combos := map[string]string{}
