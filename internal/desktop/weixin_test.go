@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/yangk/kshell/internal/agentapi"
+	"github.com/yangk/kshell/internal/chat"
 	"github.com/yangk/kshell/internal/config"
 	"github.com/yangk/kshell/internal/discovery"
 	"github.com/yangk/kshell/internal/hub"
@@ -658,6 +659,108 @@ func TestWeixinAskResumer(t *testing.T) {
 		})
 		if _, handled := app.weixinAskResumer()(context.Background(), "问题1给1"); handled {
 			t.Fatal("AgentHub 关闭时续跑路由不应接管")
+		}
+	})
+}
+
+// answerWXApp 构造带单个会话的微信 mgr 测试 App：会话「屏幕抓取」（D:/wq），
+// hub store 可注入问句消息。
+func answerWXApp(t *testing.T) (*App, string) {
+	t.Helper()
+	app := wxApp(t, nil)
+	m := newChatManagerWith(func(string, ...any) {}, fakeChatBackend{}, nil, nil, nil, nil, nil)
+	t.Cleanup(m.CloseAll)
+	if _, err := m.Open("session:q1", chat.Info{
+		Kind: chat.KindSession, SessionID: "q1", Workspace: "D:/wq", Title: "屏幕抓取", ToolID: "claude",
+	}, chat.Spec{Path: "x"}, "q1"); err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	app.mu.Lock()
+	app.opts.Chats = m
+	app.opts.Config = config.Default()
+	app.opts.Config.Language = "zh-CN"
+	app.mu.Unlock()
+	refs := newWXExecutor(app).ListSessions()
+	if len(refs) != 1 {
+		t.Fatalf("应有 1 个会话, got %d: %+v", len(refs), refs)
+	}
+	return app, refs[0].ChatID
+}
+
+// appendWXQuestion 向 hub store 追加一条普通 agent 消息（非 Notification），
+// 使该会话最后一条 agent 消息命中 AnswerTarget 的问句判定。
+func appendWXQuestion(t *testing.T, app *App, chatID, text string) {
+	t.Helper()
+	store := app.snapshot().HubStore
+	if store == nil {
+		t.Fatal("应装配 HubStore")
+	}
+	if err := store.Append(hub.Message{ChatID: chatID, Kind: "agent", Text: text}); err != nil {
+		t.Fatalf("append question: %v", err)
+	}
+}
+
+// TestWeixinManagerRouterAnswerShortcut 覆盖微信 mgr 闭包的「短回答直投」
+// 捷径：无指向短输入 + 最近一条对话在提问 → 直投不经 LLM；挂起反问在场时
+// 让位续跑（Run 自动消费短输入）。
+func TestWeixinManagerRouterAnswerShortcut(t *testing.T) {
+	t.Run("裸字母直投最近提问会话", func(t *testing.T) {
+		app, chatID := answerWXApp(t)
+		appendWXQuestion(t, app, chatID, "热键方案选哪个？")
+		calls := injectWXRunner(app, func(context.Context, string, agentapi.RunOpts) (agentapi.RunResult, error) {
+			return agentapi.RunResult{Replies: []string{"不应进循环"}}, nil
+		})
+		out, handled := app.weixinManagerRouter()(context.Background(), "A")
+		if !handled {
+			t.Fatal("捷径命中应接管")
+		}
+		if *calls != 0 {
+			t.Fatalf("捷径不应进循环, calls=%d", *calls)
+		}
+		want := fmt.Sprintf(hub.CmdText("zh-CN", "shortcut_sent"), "A", "屏幕抓取")
+		if len(out.Replies) != 1 || out.Replies[0] != want {
+			t.Fatalf("回执 = %+v, want %q", out.Replies, want)
+		}
+		// 原文经既有发送链落盘（用户消息带目标会话）。
+		store := app.snapshot().HubStore
+		sent := false
+		for _, m := range store.List() {
+			if m.Kind == "user" && m.ChatID == chatID && m.Text == "A" {
+				sent = true
+			}
+		}
+		if !sent {
+			t.Fatal("捷径应经 Send 投递用户原文（hub store 无用户消息）")
+		}
+	})
+
+	t.Run("挂起反问在场让位续跑", func(t *testing.T) {
+		app, chatID := answerWXApp(t)
+		appendWXQuestion(t, app, chatID, "方案定了吗？")
+		prev := hubSuspendProbe
+		hubSuspendProbe = func(*App, string) bool { return true }
+		defer func() { hubSuspendProbe = prev }()
+		calls := injectWXRunner(app, func(context.Context, string, agentapi.RunOpts) (agentapi.RunResult, error) {
+			return agentapi.RunResult{Replies: []string{"续跑结论"}}, nil
+		})
+		out, handled := app.weixinManagerRouter()(context.Background(), "A")
+		if !handled {
+			t.Fatal("挂起语境应走循环续跑")
+		}
+		if *calls != 1 || len(out.Replies) != 1 || out.Replies[0] != "续跑结论" {
+			t.Fatalf("挂起语境应进循环: calls=%d out=%+v", *calls, out)
+		}
+	})
+
+	t.Run("长输入走管理者循环", func(t *testing.T) {
+		app, chatID := answerWXApp(t)
+		appendWXQuestion(t, app, chatID, "方案定了吗？")
+		calls := injectWXRunner(app, func(context.Context, string, agentapi.RunOpts) (agentapi.RunResult, error) {
+			return agentapi.RunResult{Replies: []string{"循环结论"}}, nil
+		})
+		out, handled := app.weixinManagerRouter()(context.Background(), "这个方案看起来不错，就按 A 方案来吧")
+		if !handled || *calls != 1 || len(out.Replies) != 1 || out.Replies[0] != "循环结论" {
+			t.Fatalf("长输入应进循环: handled=%v calls=%d out=%+v", handled, *calls, out)
 		}
 	})
 }
