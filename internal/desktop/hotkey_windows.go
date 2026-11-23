@@ -211,6 +211,9 @@ func applyHotkeySpecs(hwnd uintptr, specs []HotkeySpec) {
 
 // hotkeyStatusSummary 把注册结果压成一行日志：动作[组合]=已注册 / 失败原因（细节）。
 func hotkeyStatusSummary(statuses []HotkeyStatus) string {
+	if len(statuses) == 0 {
+		return "（无待注册动作）"
+	}
 	parts := make([]string, 0, len(statuses))
 	for _, st := range statuses {
 		state := "已注册"

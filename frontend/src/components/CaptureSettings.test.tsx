@@ -5,6 +5,12 @@ import '../test/i18n';
 import { tt } from '../test/i18n';
 import type { CaptureSettingsView } from '../lib/api';
 
+function deferred<T = void>() {
+  let resolve!: (v: T) => void;
+  const promise = new Promise<T>((r) => { resolve = r; });
+  return { promise, resolve };
+}
+
 const api = vi.hoisted(() => ({
   getCaptureSettings: vi.fn(),
   setCaptureSettings: vi.fn(),
@@ -103,6 +109,42 @@ describe('CaptureSettings', () => {
     fireEvent.click(clears[0]);
     await waitFor(() => expect(api.setCaptureSettings).toHaveBeenCalledTimes(1));
     expect(api.setCaptureSettings.mock.calls[0][0].ScreenshotHotkey).toBe('Alt+A');
+  });
+
+  it('连续修改热键时只认最新一次提交的响应', async () => {
+    const p1 = deferred();
+    const p2 = deferred();
+    api.setCaptureSettings.mockReturnValueOnce(p1.promise).mockReturnValueOnce(p2.promise);
+    api.getCaptureSettings
+      .mockResolvedValueOnce(view()) // 首次载入
+      .mockResolvedValueOnce(view({ ScreenshotHotkey: 'Ctrl+Alt+B', GIFHotkey: 'Alt+Q' }));
+    render(<CaptureSettings />);
+    const shot = await screen.findByTestId('capture-hotkey-shot');
+    const gif = screen.getByTestId('capture-hotkey-gif');
+    fireEvent.keyDown(shot, { key: 'b', ctrlKey: true, altKey: true });
+    fireEvent.keyDown(gif, { key: 'q', altKey: true });
+    await waitFor(() => expect(api.setCaptureSettings).toHaveBeenCalledTimes(2));
+
+    // 后一次先返回：回写其回读结果。
+    p2.resolve();
+    await waitFor(() => expect(screen.getByTestId('capture-hotkey-gif')).toHaveValue('Alt+Q'));
+    // 前一次迟到：不得覆盖，也不得再发起回读。
+    p1.resolve();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.getByTestId('capture-hotkey-gif')).toHaveValue('Alt+Q');
+    expect(api.getCaptureSettings).toHaveBeenCalledTimes(2);
+  });
+
+  it('回读失败（不支持）时不隐藏设置分区、不丢用户输入', async () => {
+    api.getCaptureSettings
+      .mockResolvedValueOnce(view()) // 首次载入
+      .mockResolvedValueOnce({ ...view(), Supported: false }); // 回读失败哨兵
+    render(<CaptureSettings />);
+    const input = await screen.findByTestId('capture-hotkey-shot');
+    fireEvent.keyDown(input, { key: 'b', ctrlKey: true, altKey: true });
+    await waitFor(() => expect(api.getCaptureSettings).toHaveBeenCalledTimes(2));
+    expect(screen.getByText(tt('ui.settings.capture.title'))).toBeInTheDocument();
+    expect(screen.getByTestId('capture-hotkey-shot')).toHaveValue('Ctrl+Alt+B');
   });
 
   it('立即截图测试调用绑定并展示尺寸', async () => {

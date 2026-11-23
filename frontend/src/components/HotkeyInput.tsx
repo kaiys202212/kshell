@@ -38,9 +38,10 @@ interface Props {
   onChange: (combo: string) => void;
   ariaLabel: string;
   testId?: string;
+  disabled?: boolean;
 }
 
-export default function HotkeyInput({ value, onChange, ariaLabel, testId }: Props) {
+export default function HotkeyInput({ value, onChange, ariaLabel, testId, disabled }: Props) {
   const { t } = useTranslation();
   const [recording, setRecording] = useState(false);
 
@@ -50,6 +51,7 @@ export default function HotkeyInput({ value, onChange, ariaLabel, testId }: Prop
         data-testid={testId}
         aria-label={ariaLabel}
         readOnly
+        disabled={disabled}
         value={recording ? t('ui.settings.capture.hotkey_recording') : value}
         onFocus={() => setRecording(true)}
         onBlur={() => setRecording(false)}
@@ -75,7 +77,8 @@ export default function HotkeyInput({ value, onChange, ariaLabel, testId }: Prop
       />
       <button
         type="button"
-        className="text-xs text-muted-foreground hover:text-foreground"
+        className="text-xs text-muted-foreground hover:text-foreground disabled:opacity-50"
+        disabled={disabled}
         onClick={() => onChange('')}
       >
         {t('ui.settings.capture.hotkey_clear')}

@@ -1,6 +1,6 @@
 // CaptureSettings：设置页「屏幕抓取」分区。
 // Supported=false 时整块不渲染（非 Windows 构建不注入入口，见设计 13.1）。
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import * as api from '../lib/api';
 import type { CaptureSettingsView, HotkeyStatusView } from '../lib/api';
@@ -30,6 +30,8 @@ export default function CaptureSettings() {
   const [draft, setDraft] = useState<CaptureSettingsView | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
+  // 连续快速改键时只认最新一次提交的响应，避免前一次迟到的整表提交/回读回滚后一次。
+  const applySeq = useRef(0);
 
   useEffect(() => {
     let alive = true;
@@ -79,31 +81,32 @@ export default function CaptureSettings() {
     const next = { ...draft, ...patch };
     setDraft(next);
     if (typeof api.setCaptureSettings !== 'function') return;
+    const seq = ++applySeq.current;
     setBusy(true);
     setMessage('');
     try {
       await submit(next);
+      if (seq !== applySeq.current) return;
       setMessage(t('ui.settings.capture.saved'));
       if (typeof api.getCaptureSettings === 'function') {
-        try {
-          const v = await api.getCaptureSettings();
-          setView(v);
-          // 只回写热键相关字段，保留用户其它未保存的编辑。
-          setDraft((d) => (d ? {
-            ...d,
-            ScreenshotHotkey: v.ScreenshotHotkey,
-            GIFHotkey: v.GIFHotkey,
-            ToggleWindowHotkey: v.ToggleWindowHotkey,
-            HotkeyStatus: v.HotkeyStatus,
-          } : d));
-        } catch {
-          // 回读失败不影响「已保存」，草稿保持用户输入即可。
-        }
+        // 包装层失败时返回 Supported=false 而不是抛错：必须忽略，否则整块 UI 消失。
+        const v = await api.getCaptureSettings();
+        if (seq !== applySeq.current || !v.Supported) return;
+        setView(v);
+        // 只回写热键相关字段，保留用户其它未保存的编辑。
+        setDraft((d) => (d ? {
+          ...d,
+          ScreenshotHotkey: v.ScreenshotHotkey,
+          GIFHotkey: v.GIFHotkey,
+          ToggleWindowHotkey: v.ToggleWindowHotkey,
+          HotkeyStatus: v.HotkeyStatus,
+        } : d));
       }
     } catch (e) {
+      if (seq !== applySeq.current) return;
       setMessage(backendError(e));
     } finally {
-      setBusy(false);
+      if (seq === applySeq.current) setBusy(false);
     }
   };
 
@@ -161,6 +164,7 @@ export default function CaptureSettings() {
             ariaLabel={t('ui.settings.capture.hotkey_screenshot')}
             value={draft.ScreenshotHotkey}
             onChange={(v) => void applyHotkey({ ScreenshotHotkey: v })}
+            disabled={busy}
           />
           {hotkeyBadge(t, status('screenshot'))}
         </dd>
@@ -172,6 +176,7 @@ export default function CaptureSettings() {
             ariaLabel={t('ui.settings.capture.hotkey_gif')}
             value={draft.GIFHotkey}
             onChange={(v) => void applyHotkey({ GIFHotkey: v })}
+            disabled={busy}
           />
           {hotkeyBadge(t, status('gif'))}
         </dd>
@@ -183,6 +188,7 @@ export default function CaptureSettings() {
             ariaLabel={t('ui.settings.capture.hotkey_toggle')}
             value={draft.ToggleWindowHotkey}
             onChange={(v) => void applyHotkey({ ToggleWindowHotkey: v })}
+            disabled={busy}
           />
           {hotkeyBadge(t, status('toggle_window'))}
         </dd>

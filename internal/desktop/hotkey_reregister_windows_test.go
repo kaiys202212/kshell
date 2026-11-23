@@ -22,6 +22,8 @@ func TestApplyHotkeysReRegistersOnLiveThread(t *testing.T) {
 		hotkeyState.status = nil
 		hotkeyState.mu.Unlock()
 	})
+	// LIFO：先停线程再还原注入点，避免失败路径遗留线程去调真实 RegisterHotKey。
+	t.Cleanup(func() { stopHotkeyAndWait(t) })
 
 	hotkeyState.mu.Lock()
 	hotkeyState.specs = nil
@@ -54,7 +56,6 @@ func TestApplyHotkeysReRegistersOnLiveThread(t *testing.T) {
 		}
 		return false
 	}, "重注册未生效")
-	stopHotkeyAndWait(t)
 }
 
 // stopHotkeyAndWait 等到热键 goroutine 真正退出（threadID 清零）再返回：
@@ -83,6 +84,8 @@ func TestSetCaptureSettingsReregistersLiveHotkey(t *testing.T) {
 		hotkeyState.status = nil
 		hotkeyState.mu.Unlock()
 	})
+	// LIFO：先停线程再还原注入点，避免失败路径遗留线程去调真实 RegisterHotKey。
+	t.Cleanup(func() { stopHotkeyAndWait(t) })
 
 	hotkeyState.mu.Lock()
 	hotkeyState.specs = nil
@@ -127,7 +130,6 @@ func TestSetCaptureSettingsReregistersLiveHotkey(t *testing.T) {
 		}
 		return false
 	}, "SetCaptureSettings 后热键线程未重注册截图键")
-	stopHotkeyAndWait(t)
 }
 
 func waitFor(t *testing.T, d time.Duration, cond func() bool, msg string) {

@@ -269,7 +269,7 @@ func (a *App) startGifRecording(cfg config.CaptureConfig, region capture.Rect, m
 
 	// 常驻边框：选区外沿描边，录制全程可见；环带在选区之外，不会入镜。
 	// 创建失败只影响视觉提示，不阻断录制。
-	thickness := int(2 * scale)
+	thickness := int(4 * scale) // 100% 缩放约 4px，随 DPI 放大
 	if thickness < 2 {
 		thickness = 2
 	}

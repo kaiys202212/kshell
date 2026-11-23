@@ -13,19 +13,24 @@ import (
 )
 
 // 录制期间常驻边框：单窗口 + 颜色键透明，只画选区外沿的四条环带。
-// 环带全部位于选区之外，抓取选区时天然不入镜，无需 WDA 或掩码。
+// 双重保证不入镜：①环带全部位于选区之外（抓取矩形不含边框）；
+// ②SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE) 优先把窗口整个排除。
 
 const (
-	lwaColorKey    = 0x1
-	borderClass    = "KShellCaptureBorder"
-	borderColor    = 0x002020E0 // COLORREF(0x00BBGGRR)：红色描边
-	borderKeyColor = 0x00010101 // 颜色键（近黑罕见色，画到即透明）
+	lwaColorKey     = 0x1
+	borderClass     = "KShellCaptureBorder"
+	borderColor     = 0x002020E0 // COLORREF(0x00BBGGRR)：红色描边
+	borderKeyColor  = 0x00010101 // 颜色键（近黑罕见色，画到即透明）
+	wsExTransparent = 0x00000020 // 鼠标穿透：边框只做视觉提示，不吞选区外侧点击
 )
+
+var procUpdateWindow = modUser32.NewProc("UpdateWindow")
 
 type regionBorder struct {
 	outer     Rect
 	thickness int
 	hwnd      uintptr
+	closeOnce sync.Once
 	closed    chan struct{}
 }
 
@@ -52,9 +57,11 @@ func NewRegionBorder(opts RegionBorderOptions) (RegionBorder, error) {
 }
 
 func (b *regionBorder) Close() {
-	if b.hwnd != 0 {
-		procPostMessageW2.Call(b.hwnd, wmClose, 0, 0)
-	}
+	b.closeOnce.Do(func() {
+		if b.hwnd != 0 {
+			procPostMessageW2.Call(b.hwnd, wmClose, 0, 0)
+		}
+	})
 	<-b.closed
 }
 
@@ -86,7 +93,7 @@ func (b *regionBorder) loop(ready chan<- error) {
 	})
 
 	hwnd, _, err := procCreateWindowExW2.Call(
-		wsExTopmost|wsExToolwindow|wsExNoactivate|wsExLayered,
+		wsExTopmost|wsExToolwindow|wsExNoactivate|wsExLayered|wsExTransparent,
 		uintptr(unsafe.Pointer(className)), 0, wsPopup|wsVisible,
 		uintptr(b.outer.X), uintptr(b.outer.Y), uintptr(b.outer.W), uintptr(b.outer.H),
 		0, 0, 0, 0)
@@ -99,6 +106,12 @@ func (b *regionBorder) loop(ready chan<- error) {
 	borders[hwnd] = b
 	borderMu.Unlock()
 	procSetLayeredWindowAttrs.Call(hwnd, borderKeyColor, 0, lwaColorKey)
+	// 优先从抓屏中排除（Win10 2004+）；失败则由「环带在选区外」兜底。
+	procSetWindowDisplayAffinity.Call(hwnd, wdaExcludeCapture)
+	// 就绪前先同步画完首帧：分层窗口未绘制时可能以黑色合成，
+	// 若直接进入录制会闪一帧黑框。
+	procInvalidateRect2.Call(hwnd, 0, 0)
+	procUpdateWindow.Call(hwnd)
 	ready <- nil
 	runLoop2()
 	borderMu.Lock()
