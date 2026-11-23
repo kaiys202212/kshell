@@ -335,7 +335,11 @@ func (a *App) onScreenshotHotkey() {
 // reportCaptureError 统一失败出口：日志 + 状态事件 + 系统通知。
 func (a *App) reportCaptureError(kind string, err error) {
 	a.Emit("capture:error", map[string]any{"Key": err.Error(), "Kind": kind})
-	_ = captureToast(applang.T("toast.capture_failed"), err.Error())
+	title := applang.T("toast.capture_failed")
+	if kind == "gif" {
+		title = applang.T("toast.gif_failed")
+	}
+	_ = captureToast(title, err.Error())
 }
 
 // saveCapturePNG 原子落盘截图（临时文件 + rename），返回路径与字节数。

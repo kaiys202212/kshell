@@ -51,6 +51,9 @@ type gifRecording struct {
 
 	errMu sync.Mutex
 	err   error
+
+	// restoreWindow 恢复主窗（录制全程保持隐藏，收尾时调用；nil 表示无需恢复）。
+	restoreWindow func()
 }
 
 // fail 记录首个错误（并发安全；后续错误不覆盖首个）。
@@ -95,14 +98,18 @@ func (a *App) CancelGifRegion() error {
 
 // StopGifRecording 请求停止录制；收尾异步完成，结果经 capture:done 推送。
 func (a *App) StopGifRecording() error {
+	// 检查与转移必须同一个临界区：超时自动停与手动停并发时，若先解锁再置
+	// Finalizing，finishGif 可能已把状态复位成 idle，随后这里又写成 Finalizing
+	// 且无人再复位 → 此后所有抓取都 err.busy（只能重启恢复）。
 	a.captureMu.Lock()
 	rec := a.gif
-	state := a.captureState
-	a.captureMu.Unlock()
-	if rec == nil || state != CaptureStateRecording {
+	if rec == nil || a.captureState != CaptureStateRecording {
+		a.captureMu.Unlock()
 		return errCaptureNotRecording
 	}
-	a.setCaptureState(CaptureStateFinalizing)
+	a.captureState = CaptureStateFinalizing
+	a.captureMu.Unlock()
+	a.emitCaptureStatus()
 	rec.stopOnce.Do(func() { close(rec.stopCh) })
 	return nil
 }
@@ -147,9 +154,16 @@ func (a *App) onGifHotkey() {
 }
 
 // gifSelectFlow 隐藏主窗 → 框选 → 启动录制。
+// 主窗必须保持隐藏到录制收尾（设计决策 8「入口隐藏」）：恢复动作登记在
+// 录制会话上，由 finishGif / abortGif 统一调用，避免录进 kshell 自身。
 func (a *App) gifSelectFlow(cfg config.CaptureConfig) {
 	restore := a.hideForCapture(cfg)
-	defer restore()
+	finished := false
+	defer func() {
+		if !finished {
+			restore()
+		}
+	}()
 
 	if a.currentCaptureState() != CaptureStateSelecting {
 		return // 期间已被取消/退出
@@ -183,10 +197,11 @@ func (a *App) gifSelectFlow(cfg config.CaptureConfig) {
 		a.setCaptureState(CaptureStateIdle)
 		return
 	}
-	if err := a.startGifRecording(cfg, region, ms); err != nil {
+	if err := a.startGifRecording(cfg, region, ms, restore); err != nil {
 		a.abortGif(err)
 		return
 	}
+	finished = true // 隐藏状态转交给录制会话，由 finishGif 恢复
 }
 
 // abortGif 失败收口：回到 idle 并通知。
@@ -197,20 +212,23 @@ func (a *App) abortGif(err error) {
 }
 
 // startGifRecording 建立文件/编码器/停止条并启动采集循环。
-func (a *App) startGifRecording(cfg config.CaptureConfig, region capture.Rect, ms []capture.Monitor) error {
+// restore 移交录制会话负责（成功时由 finishGif 调用）；失败路径由
+// gifSelectFlow 的 defer 统一恢复，此处不回滚，避免重复恢复。
+func (a *App) startGifRecording(cfg config.CaptureConfig, region capture.Rect, ms []capture.Monitor, restore func()) error {
 	dir := a.captureDir(cfg)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("err.capture.output_dir_unwritable|%s", err.Error())
 	}
 	ts := captureNow()
 	rec := &gifRecording{
-		cfg:     cfg,
-		region:  region,
-		started: ts,
-		limit:   time.Duration(cfg.GIF.MaxSeconds) * time.Second,
-		stopCh:  make(chan struct{}),
-		done:    make(chan struct{}),
-		outPath: filepath.Join(dir, "rec-"+ts.Format("20060102-150405.000")+".gif"),
+		cfg:           cfg,
+		region:        region,
+		started:       ts,
+		limit:         time.Duration(cfg.GIF.MaxSeconds) * time.Second,
+		stopCh:        make(chan struct{}),
+		done:          make(chan struct{}),
+		outPath:       filepath.Join(dir, "rec-"+ts.Format("20060102-150405.000")+".gif"),
+		restoreWindow: restore,
 	}
 	rec.partPath = rec.outPath + ".part"
 
@@ -265,7 +283,12 @@ func (a *App) runGifLoop(rec *gifRecording, writer *capture.GifWriter) {
 		fps = config.DefaultGIFPS
 	}
 	interval := time.Second / time.Duration(fps)
-	delayCS := int((100.0/float64(fps) + 0.5))
+	// GIF 延迟以 1/100s 计；四舍五入会让 8fps 变成 13cs（实际 7.7fps，长录偏慢）。
+	// 取最近的低延时值（8fps→12cs），宁可略快也不累积拖慢。
+	delayCS := 100 / fps
+	if delayCS < 2 {
+		delayCS = 2
+	}
 
 	sys := captureSystem()
 	barRect := capture.Rect{}
@@ -300,9 +323,7 @@ loop:
 			consecutiveFail = 0
 			maskStopBar(frame.Image, rec.region, barRect)
 			img := frame.Image
-			if dw, dh := capture.FitSize(rec.region.W, rec.region.H, rec.cfg.GIF.MaxWidth); dw != rec.width || dh != rec.height {
-				img = capture.Downscale(img, dw, dh)
-			} else if rec.width != img.Bounds().Dx() || rec.height != img.Bounds().Dy() {
+			if img.Bounds().Dx() != rec.width || img.Bounds().Dy() != rec.height {
 				img = capture.Downscale(img, rec.width, rec.height)
 			}
 			if rec.first == nil {
@@ -364,6 +385,11 @@ func (a *App) finishGif(rec *gifRecording) {
 	a.captureMu.Lock()
 	a.gif = nil
 	a.captureMu.Unlock()
+	// 先恢复主窗再通报结果：用户在通知/剪贴板可用时即可看到界面。
+	if rec.restoreWindow != nil {
+		rec.restoreWindow()
+		rec.restoreWindow = nil
+	}
 	defer a.setCaptureState(CaptureStateIdle)
 
 	if rec.failure() != nil || rec.frames == 0 {
@@ -410,6 +436,6 @@ func (a *App) finishGif(rec *gifRecording) {
 
 	log.Printf("GIF 录制完成 %dx%d 帧=%d 丢帧=%d 耗时=%dms 字节=%d 已复制=%v 路径=%q",
 		res.Width, res.Height, res.Frames, res.Dropped, res.DurationMs, res.Bytes, res.Copied, res.Path)
-	_ = captureToast(applang.T("toast.capture_saved"), filepath.Base(res.Path))
+	_ = captureToast(applang.T("toast.gif_saved"), filepath.Base(res.Path))
 	a.Emit("capture:done", res)
 }

@@ -98,21 +98,9 @@ func TestGifRecordingStartStop(t *testing.T) {
 	}
 	waitState(t, a, CaptureStateRecording, 2*time.Second)
 
-	// 至少等一帧。
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		a.captureMu.Lock()
-		rec := a.gif
-		frames := 0
-		if rec != nil {
-			frames = rec.frames
-		}
-		a.captureMu.Unlock()
-		if frames > 0 {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	// 至少等一帧：不读 rec.frames（采集 goroutine 无锁写，读会构成数据竞争），
+	// 按采集间隔留足余量即可。
+	time.Sleep(200 * time.Millisecond)
 
 	if err := a.StopGifRecording(); err != nil {
 		t.Fatalf("StopGifRecording: %v", err)
