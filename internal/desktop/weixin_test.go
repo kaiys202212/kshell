@@ -730,7 +730,7 @@ func TestWeixinManagerRouterAnswerShortcut(t *testing.T) {
 			}
 		}
 		if !sent {
-			t.Fatal("捷径应经 Send 投递用户原文（hub store 无用户消息）")
+			t.Fatal("捷径应经 Send 投递用户原文（hub store 未见目标会话的用户消息）")
 		}
 	})
 

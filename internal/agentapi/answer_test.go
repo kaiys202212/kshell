@@ -75,6 +75,28 @@ func TestAnswerTargetLatestQuestionWins(t *testing.T) {
 	}
 }
 
+func TestAnswerTargetTsTieFallsBackToLastTs(t *testing.T) {
+	// 两个会话最后一条 agent 消息 Ts 相同：回退比 Session.LastTs。
+	b := &fakeBackend{
+		active: []Session{
+			{ID: "c1", Title: "旧会话", Workspace: "D:/ws/1", Status: StatusIdle, LastTs: 100},
+			{ID: "c2", Title: "新会话", Workspace: "D:/ws/2", Status: StatusIdle, LastTs: 500},
+		},
+		msgs: map[string][]Message{
+			"c1": {{ID: 1, Kind: "agent", Text: "方案定了吗？", Ts: 200}},
+			"c2": {{ID: 2, Kind: "agent", Text: "还要继续吗？", Ts: 200}},
+		},
+	}
+	api := New(b)
+	s, _, ok := api.AnswerTarget("A")
+	if !ok {
+		t.Fatal("Ts 平局应仍命中")
+	}
+	if s.ID != "c2" {
+		t.Fatalf("Ts 平局应取 LastTs 更新的 c2, got %s", s.ID)
+	}
+}
+
 func TestAnswerTargetMentionedSessionMisses(t *testing.T) {
 	b := &fakeBackend{
 		active: []Session{ansSession("c1", "屏幕抓取", "D:/ws/scr"), ansSession("c2", "登录修复", "D:/ws/login")},

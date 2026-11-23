@@ -161,22 +161,24 @@ func (a *App) HubSmartSend(reqID, text string) (HubPickView, error) {
 			return view, nil
 		}
 	}
+	// 逃生门（#/@/continue 及用户自定义词）不接管，交前端走命令路径。
+	if hub.IsDirectPass(text, a.agenthubDirectPatterns()) {
+		return HubPickView{Pending: true}, nil
+	}
 	// 短回答捷径：无指向短输入 + 最近一条对话在提问（问句结尾或字母选项题）
 	// → 直接投递原文给该会话，不经 LLM。用户口径（2026-11-23）：最近的一条
 	// 对话如果是问句，无明确指向、也不像新任务的短输入大概率就是回答——截图
-	// 事故里裸回「A」被管理者循环反问一轮。排在 continue 捷径之后（perm 等
-	// 待沿用既有口径）、IsDirectPass 之前（裸字母不是逃生门词，无冲突）；
-	// 挂起反问语境不进（续跑优先）。多会话在问时 AnswerTarget 取最近提问者。
+	// 事故里裸回「A」被管理者循环反问一轮。排在 continue 捷径（perm 等待沿
+	// 用既有口径）与逃生门（#/@/自定义词不接管，与微信侧顺序对齐，评审 I-1）
+	// 之后；挂起反问语境不进（续跑优先）。多会话在问时取最近提问者。
+	// 「A」/「用B吧」等选项答案不命中任何逃生门 pattern，挪到逃生门之后行为
+	// 不变；而「@未知目标」等命令意图得以回落待选，不被字面投给提问会话。
 	if !suspend {
 		if s, _, ok := a.AgentAPI().AnswerTarget(text); ok {
 			if view, handled := a.answerShortcutSend(text, s); handled {
 				return view, nil
 			}
 		}
-	}
-	// 逃生门（#/@/continue 及用户自定义词）不接管，交前端走命令路径。
-	if hub.IsDirectPass(text, a.agenthubDirectPatterns()) {
-		return HubPickView{Pending: true}, nil
 	}
 	// 用户原话落盘（问题 1）：进入管理者循环前把原文写进 hub 历史——循环内
 	// send 工具投递的是模型改写文本，落盘的是那份；只查状态/反问时此前完全不落。
@@ -283,11 +285,18 @@ func (a *App) shortcutSend(text string) (HubPickView, bool) {
 		log.Printf("hub 捷径直投失败（chat=%s）: %v", waiting.ChatID, err)
 		return HubPickView{Pending: true}, true
 	}
+	reply := a.shortcutReply(text, waiting.Title)
+	return HubPickView{Replies: []hub.Reply{{Text: reply}}, Pending: false}, true
+}
+
+// shortcutReply 渲染捷径直投回执并落盘（hub_manager_reply）：continue 捷径与
+// 短回答直投共用，改回执口径只动一处。lang 实时读配置。
+func (a *App) shortcutReply(text, title string) string {
 	lang := normalizeLanguage(a.snapshot().Config.Language)
-	reply := fmt.Sprintf(hub.CmdText(lang, "shortcut_sent"), text, waiting.Title)
+	reply := fmt.Sprintf(hub.CmdText(lang, "shortcut_sent"), text, title)
 	// 捷径回执同样落盘（hub_manager_reply）：重启后历史仍可读。
 	a.recordHubMessage(hub.Message{Kind: "agent", Event: "hub_manager_reply", Text: reply})
-	return HubPickView{Replies: []hub.Reply{{Text: reply}}, Pending: false}, true
+	return reply
 }
 
 // answerShortcutSend 是「短回答直投」的执行端：把用户原文经既有发送链投给
@@ -301,10 +310,7 @@ func (a *App) answerShortcutSend(text string, s agentapi.Session) (HubPickView, 
 		log.Printf("hub 短回答直投失败（chat=%s）: %v", s.ID, err)
 		return HubPickView{}, false
 	}
-	lang := normalizeLanguage(a.snapshot().Config.Language)
-	reply := fmt.Sprintf(hub.CmdText(lang, "shortcut_sent"), text, s.Title)
-	// 捷径回执同样落盘（hub_manager_reply）：重启后历史仍可读。
-	a.recordHubMessage(hub.Message{Kind: "agent", Event: "hub_manager_reply", Text: reply})
+	reply := a.shortcutReply(text, s.Title)
 	return HubPickView{Replies: []hub.Reply{{Text: reply}}, Pending: false}, true
 }
 

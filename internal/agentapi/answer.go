@@ -64,6 +64,10 @@ func mentionsAnySession(input string, sessions []Session) bool {
 //  4. 存在「在提问」的会话——最后一条可见消息是 agent 消息，且以 ？/? 结尾
 //     或含 ≥2 个行首字母选项；末条是 user 说明问题已被回答过，不重复直投。
 //
+// 有意取舍（勿当缺陷修）：不做「新鲜度」时间门——会话几天前的问句也会命中
+// 直投。这是用户口径（大概率是回答）明确接受的宽松判定，且直投成功后 send
+// 链落 user 消息、末条不再指向 agent，天然自限不会对同一问题反复触发。
+//
 // 多会话同时在问时取最后一条 agent 消息 Ts 最大者（用户口径：最近一条对话；
 // 平局看 Session.LastTs）。无命中返回 ok=false，调用方落回既有分流。
 func (a *API) AnswerTarget(input string) (Session, string, bool) {

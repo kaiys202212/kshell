@@ -977,6 +977,70 @@ func TestHubSmartSendAnswerShortcut(t *testing.T) {
 			t.Fatalf("无提问会话应进循环: pending=%v calls=%d", view.Pending, *calls)
 		}
 	})
+
+	t.Run("逃生门词不进捷径回落待选", func(t *testing.T) {
+		// @ 未命中目标（原样保留进智能入口）是命令意图：不得被字面投给提问
+		// 会话，应经 IsDirectPass 回落待选（评审 I-1）。
+		fx := newRouteFixture(t)
+		appendQuestion(t, fx, fx.refs[0], "方案定了吗？")
+		calls := injectHubRunner(fx, func(context.Context, string, agentapi.RunOpts) (agentapi.RunResult, error) {
+			return agentapi.RunResult{Replies: []string{"不应进循环"}}, nil
+		})
+		view, err := fx.app.HubSmartSend("req", "@未知")
+		if err != nil {
+			t.Fatalf("HubSmartSend: %v", err)
+		}
+		if !view.Pending {
+			t.Fatalf("逃生门词应回落待选: %+v", view)
+		}
+		if *calls != 0 {
+			t.Fatalf("逃生门词不应进循环, calls=%d", *calls)
+		}
+		if _, ok := lastUserMessage(t, fx, fx.refs[0].ChatID); ok {
+			t.Fatal("逃生门词不得直投给提问会话")
+		}
+	})
+
+	t.Run("Send 失败回落管理者循环", func(t *testing.T) {
+		// 会话已退出（ensureChatAlive 重建必败）：捷径 Send 失败 handled=false
+		// → 落回既有降级路径（进循环），不静默丢正文。
+		fx := newRouteFixture(t)
+		m2 := newChatManagerWith(func(string, ...any) {}, exitSoonBackend{}, nil, nil, nil, nil, nil)
+		t.Cleanup(m2.CloseAll)
+		if _, err := m2.Open("session:gone", chat.Info{
+			Kind: chat.KindSession, SessionID: "gone", Workspace: "D:/wx", Title: "丁", ToolID: "claude",
+		}, chat.Spec{Path: "x"}, "gone"); err != nil {
+			t.Fatalf("open gone: %v", err)
+		}
+		fx.app.mu.Lock()
+		fx.app.opts.Chats = m2
+		fx.app.mu.Unlock()
+		refs := newWXExecutor(fx.app).ListSessions()
+		if len(refs) != 1 {
+			t.Fatalf("应有 1 个会话, got %d: %+v", len(refs), refs)
+		}
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			if info, ok := m2.Get(refs[0].ChatID); ok && info.Status == chat.StatusExited {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("会话未按预期退出")
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		appendQuestion(t, fx, refs[0], "方案定了吗？")
+		calls := injectHubRunner(fx, func(context.Context, string, agentapi.RunOpts) (agentapi.RunResult, error) {
+			return agentapi.RunResult{Replies: []string{"循环结论"}}, nil
+		})
+		view, err := fx.app.HubSmartSend("req", "A")
+		if err != nil {
+			t.Fatalf("HubSmartSend: %v", err)
+		}
+		if view.Pending || *calls != 1 {
+			t.Fatalf("Send 失败应回落循环: pending=%v calls=%d", view.Pending, *calls)
+		}
+	})
 }
 
 // TestHubSmartSendProgressAndCancel 覆盖「思考态」后端契约：
