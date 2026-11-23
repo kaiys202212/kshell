@@ -1,0 +1,507 @@
+//go:build windows
+
+package capture
+
+import (
+	"fmt"
+	"log"
+	"runtime"
+	"sync"
+	"time"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
+)
+
+// 原生框选覆盖层与悬浮停止条：独立窗口 + 独立消息循环线程。
+// 不依赖 Wails 窗口，避免跨屏负坐标/焦点/DirectComposition 的坑；
+// 线程各自 LockOSThread，与热键/托盘线程互不阻塞。
+
+const (
+	wsPopup        = 0x80000000
+	wsVisible      = 0x10000000
+	wsExTopmost    = 0x00000008
+	wsExToolwindow = 0x00000080
+	wsExLayered    = 0x00080000
+	wsExNoactivate = 0x08000000
+
+	lwaAlpha      = 0x2
+	swShow        = 5
+	idcArrow      = 32512
+	idcHand       = 32649
+	blackBrushIdx = 4
+	whitePenIdx   = 6
+	transparentBk = 1
+	dtCenter      = 0x1
+	dtVCenter     = 0x4
+	dtSingleLine  = 0x20
+
+	wmDestroy         = 0x0002
+	wmClose           = 0x0010
+	wmPaint           = 0x000F
+	wmEraseBkgnd      = 0x0014
+	wmTimer           = 0x0113
+	wmKeyDown         = 0x0100
+	wmMouseMove       = 0x0200
+	wmLButtonDown     = 0x0201
+	wmLButtonUp       = 0x0202
+	wmRButtonUp       = 0x0205
+	wmDisplayChange   = 0x007E
+	vkEscape          = 0x1B
+	stopBarTimerID    = 1
+	overlayHintPad    = 6
+	wdaExcludeCapture = 0x11
+)
+
+var (
+	procCreateWindowExW2         = modUser32.NewProc("CreateWindowExW")
+	procDefWindowProcW2          = modUser32.NewProc("DefWindowProcW")
+	procRegisterClassExW2        = modUser32.NewProc("RegisterClassExW")
+	procDestroyWindow2           = modUser32.NewProc("DestroyWindow")
+	procShowWindow2              = modUser32.NewProc("ShowWindow")
+	procSetForegroundWindow2     = modUser32.NewProc("SetForegroundWindow")
+	procSetFocus2                = modUser32.NewProc("SetFocus")
+	procTranslateMessage2        = modUser32.NewProc("TranslateMessage")
+	procDispatchMessageW2        = modUser32.NewProc("DispatchMessageW")
+	procPostQuitMessage2         = modUser32.NewProc("PostQuitMessage")
+	procPostMessageW2            = modUser32.NewProc("PostMessageW")
+	procLoadCursorW2             = modUser32.NewProc("LoadCursorW")
+	procSetCapture2              = modUser32.NewProc("SetCapture")
+	procReleaseCapture2          = modUser32.NewProc("ReleaseCapture")
+	procInvalidateRect2          = modUser32.NewProc("InvalidateRect")
+	procSetTimer2                = modUser32.NewProc("SetTimer")
+	procKillTimer2               = modUser32.NewProc("KillTimer")
+	procSetLayeredWindowAttrs    = modUser32.NewProc("SetLayeredWindowAttributes")
+	procSetWindowDisplayAffinity = modUser32.NewProc("SetWindowDisplayAffinity")
+	procBeginPaint2              = modUser32.NewProc("BeginPaint")
+	procEndPaint2                = modUser32.NewProc("EndPaint")
+	procDrawTextW2               = modUser32.NewProc("DrawTextW")
+	procFillRect2                = modGdi32.NewProc("FillRect")
+	procFrameRect2               = modGdi32.NewProc("FrameRect")
+	procCreateSolidBrush2        = modGdi32.NewProc("CreateSolidBrush")
+	procGetStockObject2          = modGdi32.NewProc("GetStockObject")
+	procSetBkMode2               = modGdi32.NewProc("SetBkMode")
+	procSetTextColor2            = modGdi32.NewProc("SetTextColor")
+	procDeleteObject2            = modGdi32.NewProc("DeleteObject")
+)
+
+type paintStruct2 struct {
+	hdc       uintptr
+	erase     int32
+	rcPaint   rect32
+	restore   int32
+	incUpdate int32
+	reserved  [32]byte
+}
+
+type wndClassEx2 struct {
+	size       uint32
+	style      uint32
+	wndProc    uintptr
+	clsExtra   int32
+	wndExtra   int32
+	instance   uintptr
+	icon       uintptr
+	cursor     uintptr
+	background uintptr
+	menuName   *uint16
+	className  *uint16
+	iconSm     uintptr
+}
+
+// overlayState 是覆盖层的单例状态（同一时刻只允许一个框选会话）。
+var overlayState struct {
+	mu       sync.Mutex
+	originX  int32
+	originY  int32
+	start    point32
+	cur      point32
+	dragging bool
+	initial  Rect
+	hint     string
+	region   Rect
+	ok       bool
+	finished bool
+}
+
+var overlayClassOnce sync.Once
+
+// SelectRegion 弹出覆盖虚拟桌面的框选层，阻塞至确认/取消/Esc。
+func SelectRegion(initial Rect, hint string) (Rect, bool, error) {
+	if initial.Empty() {
+		return Rect{}, false, fmt.Errorf("%w|初始选区为空", ErrInvalidRegion)
+	}
+	ms, err := enumMonitors()
+	if err != nil || len(ms) == 0 {
+		return Rect{}, false, fmt.Errorf("%w|无法枚举显示器", ErrNoMonitor)
+	}
+	virtual := UnionMonitors(ms)
+	if virtual.Empty() {
+		virtual = initial
+	}
+
+	overlayState.mu.Lock()
+	overlayState.originX, overlayState.originY = int32(virtual.X), int32(virtual.Y)
+	overlayState.start, overlayState.cur = point32{}, point32{}
+	overlayState.dragging = false
+	overlayState.initial = initial
+	overlayState.hint = hint
+	overlayState.region = Rect{}
+	overlayState.ok = false
+	overlayState.finished = false
+	overlayState.mu.Unlock()
+
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	hwnd, err := createOverlayWindow(virtual)
+	if err != nil {
+		return Rect{}, false, err
+	}
+	procShowWindow2.Call(hwnd, swShow)
+	procSetForegroundWindow2.Call(hwnd)
+	procSetFocus2.Call(hwnd)
+	runLoop2()
+
+	overlayState.mu.Lock()
+	defer overlayState.mu.Unlock()
+	return overlayState.region, overlayState.ok, nil
+}
+
+func createOverlayWindow(virtual Rect) (uintptr, error) {
+	className, _ := windows.UTF16PtrFromString("KShellCaptureOverlay")
+	overlayClassOnce.Do(func() {
+		cursor, _, _ := procLoadCursorW2.Call(0, idcArrow)
+		wc := wndClassEx2{
+			size:      uint32(unsafe.Sizeof(wndClassEx2{})),
+			wndProc:   windows.NewCallback(overlayWndProc),
+			cursor:    cursor,
+			className: className,
+		}
+		if r, _, err := procRegisterClassExW2.Call(uintptr(unsafe.Pointer(&wc))); r == 0 {
+			log.Printf("candidate 框选窗口类注册失败: %v", err)
+		}
+	})
+	hwnd, _, err := procCreateWindowExW2.Call(
+		wsExTopmost|wsExToolwindow|wsExLayered,
+		uintptr(unsafe.Pointer(className)), 0, wsPopup,
+		uintptr(virtual.X), uintptr(virtual.Y), uintptr(virtual.W), uintptr(virtual.H),
+		0, 0, 0, 0)
+	if hwnd == 0 {
+		return 0, fmt.Errorf("%w|创建框选窗口失败: %v", ErrCaptureFailed, err)
+	}
+	procSetLayeredWindowAttrs.Call(hwnd, 0, 110, lwaAlpha)
+	return hwnd, nil
+}
+
+func overlayScreenPoint(lParam uintptr) point32 {
+	x := int32(int16(lParam & 0xFFFF))
+	y := int32(int16((lParam >> 16) & 0xFFFF))
+	overlayState.mu.Lock()
+	ox, oy := overlayState.originX, overlayState.originY
+	overlayState.mu.Unlock()
+	return point32{X: ox + x, Y: oy + y}
+}
+
+func overlayWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
+	switch msg {
+	case wmEraseBkgnd:
+		return 1
+	case wmPaint:
+		paintOverlay(hwnd)
+		return 0
+	case wmLButtonDown:
+		overlayState.mu.Lock()
+		overlayState.start = overlayScreenPoint(lParam)
+		overlayState.cur = overlayState.start
+		overlayState.dragging = true
+		overlayState.mu.Unlock()
+		procSetCapture2.Call(hwnd)
+		return 0
+	case wmMouseMove:
+		overlayState.mu.Lock()
+		dragging := overlayState.dragging
+		overlayState.mu.Unlock()
+		if dragging {
+			p := overlayScreenPoint(lParam)
+			overlayState.mu.Lock()
+			overlayState.cur = p
+			overlayState.mu.Unlock()
+			procInvalidateRect2.Call(hwnd, 0, 0)
+		}
+		return 0
+	case wmLButtonUp:
+		procReleaseCapture2.Call()
+		finishOverlay(hwnd, true)
+		return 0
+	case wmRButtonUp:
+		finishOverlay(hwnd, false)
+		return 0
+	case wmKeyDown:
+		if wParam == vkEscape {
+			finishOverlay(hwnd, false)
+		}
+		return 0
+	case wmDisplayChange:
+		// 显示器拓扑变化：放弃本次框选，由上层按取消处理。
+		finishOverlay(hwnd, false)
+		return 0
+	case wmClose:
+		procDestroyWindow2.Call(hwnd)
+		return 0
+	case wmDestroy:
+		procPostQuitMessage2.Call(0)
+		return 0
+	}
+	r, _, _ := procDefWindowProcW2.Call(hwnd, uintptr(msg), wParam, lParam)
+	return r
+}
+
+// finishOverlay 结算选区：拖拽距离不足视为「单击」，回落 initial（光标所在屏）。
+func finishOverlay(hwnd uintptr, confirm bool) {
+	overlayState.mu.Lock()
+	if overlayState.finished {
+		overlayState.mu.Unlock()
+		return
+	}
+	overlayState.finished = true
+	region := Rect{}
+	ok := false
+	if confirm {
+		s, c := overlayState.start, overlayState.cur
+		if absInt(int(c.X-s.X)) >= 8 || absInt(int(c.Y-s.Y)) >= 8 {
+			region = Normalize(int(s.X), int(s.Y), int(c.X), int(c.Y))
+			ok = true
+		} else {
+			region = overlayState.initial
+			ok = true
+		}
+	}
+	overlayState.region = region
+	overlayState.ok = ok
+	overlayState.mu.Unlock()
+	procDestroyWindow2.Call(hwnd)
+}
+
+func paintOverlay(hwnd uintptr) {
+	var ps paintStruct2
+	hdc, _, _ := procBeginPaint2.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
+	if hdc == 0 {
+		return
+	}
+	defer procEndPaint2.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
+
+	overlayState.mu.Lock()
+	w, h := int32(overlayState.initial.W), int32(overlayState.initial.H)
+	ox, oy := overlayState.originX, overlayState.originY
+	dragging := overlayState.dragging
+	start, cur := overlayState.start, overlayState.cur
+	hint := overlayState.hint
+	overlayState.mu.Unlock()
+	// 覆盖层尺寸 = 虚拟桌面外接矩形；从显示器并集再算一次（创建时已按它）。
+	ms, _ := enumMonitors()
+	vd := UnionMonitors(ms)
+	if !vd.Empty() {
+		w, h = int32(vd.W), int32(vd.H)
+	}
+
+	full := rect32{Left: 0, Top: 0, Right: w, Bottom: h}
+	brush, _, _ := procGetStockObject2.Call(blackBrushIdx)
+	procFillRect2.Call(hdc, uintptr(unsafe.Pointer(&full)), brush)
+
+	if dragging {
+		r := rect32{
+			Left: min32(start.X-ox, cur.X-ox), Top: min32(start.Y-oy, cur.Y-oy),
+			Right: max32(start.X-ox, cur.X-ox), Bottom: max32(start.Y-oy, cur.Y-oy),
+		}
+		white, _, _ := procCreateSolidBrush2.Call(0x00FFFFFF)
+		procFrameRect2.Call(hdc, uintptr(unsafe.Pointer(&r)), white)
+		procDeleteObject2.Call(white)
+		procSetBkMode2.Call(hdc, transparentBk)
+		procSetTextColor2.Call(hdc, 0x00FFFFFF)
+		wpx, hpx := int(r.Right-r.Left), int(r.Bottom-r.Top)
+		label := fmt.Sprintf("%d × %d", wpx, hpx)
+		txt, _ := windows.UTF16PtrFromString(label)
+		box := rect32{Left: r.Left, Top: r.Bottom + overlayHintPad, Right: r.Right, Bottom: r.Bottom + 28}
+		procDrawTextW2.Call(hdc, uintptr(unsafe.Pointer(txt)), ^uintptr(0), uintptr(unsafe.Pointer(&box)), dtCenter)
+	}
+
+	if hint != "" {
+		procSetBkMode2.Call(hdc, transparentBk)
+		procSetTextColor2.Call(hdc, 0x00D0D0D0)
+		txt, _ := windows.UTF16PtrFromString(hint)
+		box := rect32{Left: 0, Top: h/2 - 16, Right: w, Bottom: h/2 + 16}
+		procDrawTextW2.Call(hdc, uintptr(unsafe.Pointer(txt)), ^uintptr(0), uintptr(unsafe.Pointer(&box)), dtCenter|dtVCenter|dtSingleLine)
+	}
+}
+
+// stopBar 是录制期间的悬浮停止条实现：独立置顶窗口，点击任意处停止。
+type stopBar struct {
+	hwnd    uintptr
+	rect    Rect
+	started time.Time
+	limit   time.Duration
+	onStop  func()
+	closed  chan struct{}
+}
+
+// NewStopBar 创建停止条并启动其消息循环（后台 goroutine）。
+func NewStopBar(opts StopBarOptions) (StopBar, error) {
+	if opts.Rect.Empty() {
+		return nil, fmt.Errorf("%w|停止条位置为空", ErrInvalidRegion)
+	}
+	bar := &stopBar{
+		rect:    opts.Rect,
+		started: opts.StartedAt,
+		limit:   opts.Limit,
+		onStop:  opts.OnStop,
+		closed:  make(chan struct{}),
+	}
+	ready := make(chan error, 1)
+	go bar.loop(ready)
+	if err := <-ready; err != nil {
+		return nil, err
+	}
+	return bar, nil
+}
+
+func (b *stopBar) Rect() Rect { return b.rect }
+
+func (b *stopBar) Close() {
+	if b.hwnd != 0 {
+		procPostMessageW2.Call(b.hwnd, wmClose, 0, 0)
+	}
+	<-b.closed
+}
+
+func (b *stopBar) loop(ready chan<- error) {
+	runtime.LockOSThread()
+	defer close(b.closed)
+
+	className, _ := windows.UTF16PtrFromString("KShellCaptureStopBar")
+	cursor, _, _ := procLoadCursorW2.Call(0, idcHand)
+	wc := wndClassEx2{
+		size:      uint32(unsafe.Sizeof(wndClassEx2{})),
+		wndProc:   windows.NewCallback(b.wndProc),
+		cursor:    cursor,
+		className: className,
+	}
+	procRegisterClassExW2.Call(uintptr(unsafe.Pointer(&wc)))
+
+	hwnd, _, err := procCreateWindowExW2.Call(
+		wsExTopmost|wsExToolwindow|wsExNoactivate,
+		uintptr(unsafe.Pointer(className)), 0, wsPopup|wsVisible,
+		uintptr(b.rect.X), uintptr(b.rect.Y), uintptr(b.rect.W), uintptr(b.rect.H),
+		0, 0, 0, 0)
+	if hwnd == 0 {
+		ready <- fmt.Errorf("%w|创建停止条失败: %v", ErrCaptureFailed, err)
+		return
+	}
+	b.hwnd = hwnd
+	// 优先从抓屏中排除（Win10 2004+）；失败则依赖位置/掩码兜底。
+	procSetWindowDisplayAffinity.Call(hwnd, wdaExcludeCapture)
+	procSetTimer2.Call(hwnd, stopBarTimerID, 250, 0)
+	ready <- nil
+	runLoop2()
+}
+
+func (b *stopBar) wndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
+	switch msg {
+	case wmEraseBkgnd:
+		return 1
+	case wmPaint:
+		b.paint(hwnd)
+		return 0
+	case wmTimer:
+		procInvalidateRect2.Call(hwnd, 0, 0)
+		return 0
+	case wmLButtonUp:
+		if b.onStop != nil {
+			go b.onStop()
+		}
+		procDestroyWindow2.Call(hwnd)
+		return 0
+	case wmClose:
+		procDestroyWindow2.Call(hwnd)
+		return 0
+	case wmDestroy:
+		procKillTimer2.Call(hwnd, stopBarTimerID)
+		procPostQuitMessage2.Call(0)
+		return 0
+	}
+	r, _, _ := procDefWindowProcW2.Call(hwnd, uintptr(msg), wParam, lParam)
+	return r
+}
+
+func (b *stopBar) paint(hwnd uintptr) {
+	var ps paintStruct2
+	hdc, _, _ := procBeginPaint2.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
+	if hdc == 0 {
+		return
+	}
+	defer procEndPaint2.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
+
+	full := rect32{Left: 0, Top: 0, Right: int32(b.rect.W), Bottom: int32(b.rect.H)}
+	brush, _, _ := procCreateSolidBrush2.Call(0x00202020) // 深灰底
+	procFillRect2.Call(hdc, uintptr(unsafe.Pointer(&full)), brush)
+	procDeleteObject2.Call(brush)
+
+	elapsed := time.Since(b.started)
+	if elapsed < 0 {
+		elapsed = 0
+	}
+	label := fmt.Sprintf("●  %s / %s", clockText(elapsed), clockText(b.limit))
+	txt, _ := windows.UTF16PtrFromString(label)
+	procSetBkMode2.Call(hdc, transparentBk)
+	procSetTextColor2.Call(hdc, 0x00FFFFFF)
+	procDrawTextW2.Call(hdc, uintptr(unsafe.Pointer(txt)), ^uintptr(0),
+		uintptr(unsafe.Pointer(&full)), dtCenter|dtVCenter|dtSingleLine)
+}
+
+// clockText 把时长格式化为 mm:ss。
+func clockText(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
+	s := int(d.Seconds())
+	return fmt.Sprintf("%02d:%02d", s/60, s%60)
+}
+
+// runLoop2 是标准 Win32 消息泵（与热键/托盘同范式），阻塞至 WM_QUIT。
+func runLoop2() {
+	var m msgStruct2
+	for {
+		ret, _, _ := procGetMessageW2.Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0)
+		switch int32(ret) {
+		case -1, 0:
+			return
+		}
+		procTranslateMessage2.Call(uintptr(unsafe.Pointer(&m)))
+		procDispatchMessageW2.Call(uintptr(unsafe.Pointer(&m)))
+	}
+}
+
+type msgStruct2 struct {
+	hwnd    uintptr
+	message uint32
+	wParam  uintptr
+	lParam  uintptr
+	time    uint32
+	pt      point32
+}
+
+var procGetMessageW2 = modUser32.NewProc("GetMessageW")
+
+func min32(a, b int32) int32 {
+	if a < b {
+		return a
+	}
+	return b
+}
+
+func max32(a, b int32) int32 {
+	if a > b {
+		return a
+	}
+	return b
+}

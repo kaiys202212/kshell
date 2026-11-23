@@ -92,3 +92,39 @@ func absInt(v int) int {
 	}
 	return v
 }
+
+// PlaceStopBar 计算悬浮停止条的位置：优先选区下方外沿，其次上方，
+// 都放不下时内嵌到选区右上角；结果始终夹在 virtual 范围内。
+// region 为选区（物理像素），virtual 为所有显示器外接矩形，size 为停止条尺寸。
+func PlaceStopBar(region, virtual, size Rect) Rect {
+	if size.Empty() {
+		return Rect{}
+	}
+	gap := 8
+	clamp := func(r Rect) Rect {
+		if r.X+size.W > virtual.Right() {
+			r.X = virtual.Right() - size.W
+		}
+		if r.X < virtual.X {
+			r.X = virtual.X
+		}
+		if r.Y+size.H > virtual.Bottom() {
+			r.Y = virtual.Bottom() - size.H
+		}
+		if r.Y < virtual.Y {
+			r.Y = virtual.Y
+		}
+		return r
+	}
+	bar := Rect{X: region.X, Y: region.Bottom() + gap, W: size.W, H: size.H}
+	if bar.Bottom() <= virtual.Bottom() {
+		return clamp(bar)
+	}
+	bar.Y = region.Y - size.H - gap
+	if bar.Y >= virtual.Y {
+		return clamp(bar)
+	}
+	// 上下都不可用：内嵌选区右上角（配合 WDA 排除或掩码，避免入镜）。
+	bar = Rect{X: region.Right() - size.W - gap, Y: region.Y + gap, W: size.W, H: size.H}
+	return clamp(bar)
+}

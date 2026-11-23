@@ -73,3 +73,39 @@ func TestMonitorAt(t *testing.T) {
 		t.Fatal("右开区间外不应命中")
 	}
 }
+
+func TestPlaceStopBarPrefersBelow(t *testing.T) {
+	virtual := Rect{X: 0, Y: 0, W: 1920, H: 1080}
+	region := Rect{X: 100, Y: 100, W: 400, H: 300}
+	bar := PlaceStopBar(region, virtual, Rect{W: 200, H: 40})
+	if bar.Y != 408 || bar.X != 100 {
+		t.Fatalf("应贴选区下方: %+v", bar)
+	}
+}
+
+func TestPlaceStopBarFlipsAboveNearBottom(t *testing.T) {
+	virtual := Rect{X: 0, Y: 0, W: 1920, H: 1080}
+	region := Rect{X: 100, Y: 800, W: 400, H: 250} // 底边 1050
+	bar := PlaceStopBar(region, virtual, Rect{W: 200, H: 40})
+	if bar.Bottom() != region.Y-8 {
+		t.Fatalf("下方放不下时应翻到上方: %+v", bar)
+	}
+}
+
+func TestPlaceStopBarInsideWhenFullHeight(t *testing.T) {
+	virtual := Rect{X: 0, Y: 0, W: 1920, H: 1080}
+	region := Rect{X: 0, Y: 0, W: 1920, H: 1080}
+	bar := PlaceStopBar(region, virtual, Rect{W: 200, H: 40})
+	if bar.X != region.Right()-208 || bar.Y != 8 {
+		t.Fatalf("整屏选区应内嵌右上角: %+v", bar)
+	}
+}
+
+func TestPlaceStopBarClampsNegativeVirtual(t *testing.T) {
+	virtual := Rect{X: -1280, Y: 0, W: 3200, H: 1080}
+	region := Rect{X: -1280, Y: 900, W: 400, H: 180}
+	bar := PlaceStopBar(region, virtual, Rect{W: 200, H: 40})
+	if bar.X < virtual.X || bar.Right() > virtual.Right() || bar.Bottom() > virtual.Bottom() {
+		t.Fatalf("停止条越界: %+v", bar)
+	}
+}
