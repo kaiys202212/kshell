@@ -44,21 +44,24 @@ func (f fakeCapturer) Capture(r capture.Rect, _ bool) (*capture.Frame, error) {
 	return &capture.Frame{Image: img, Bounds: r}, nil
 }
 
+// stubCapture 必须无条件替换 clipboardWrite 与 captureToast：
+// 测试进程真调系统剪贴板/Windows toast 会在原生层偶发崩溃（曾表现为
+// 与其他测试交错时 SIGSEGV，且日志无 Go 栈）。bundle/toasts 仅用于记录。
 func stubCapture(t *testing.T, fake fakeCapturer, bundle *ClipboardBundle, toasts *[]string) {
 	t.Helper()
 	origSys, origClip, origToast := captureSystem, clipboardWrite, captureToast
 	captureSystem = func() capture.Capturer { return fake }
-	if bundle != nil {
-		clipboardWrite = func(b ClipboardBundle) error {
+	clipboardWrite = func(b ClipboardBundle) error {
+		if bundle != nil {
 			*bundle = b
-			return nil
 		}
+		return nil
 	}
-	if toasts != nil {
-		captureToast = func(title, body string) error {
+	captureToast = func(title, body string) error {
+		if toasts != nil {
 			*toasts = append(*toasts, title+"|"+body)
-			return nil
 		}
+		return nil
 	}
 	t.Cleanup(func() { captureSystem, clipboardWrite, captureToast = origSys, origClip, origToast })
 }
