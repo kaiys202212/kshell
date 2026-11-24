@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"errors"
+	"log"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -423,9 +424,10 @@ func (a *App) openWorkspaceACP(wsID, toolID, modelID string, allowFallback bool)
 			if err == nil {
 				// 先让前端登记会话再落欢迎词：欢迎卡一旦可见，快捷操作就能解析到目标。
 				a.emitChatMeta(info)
-				// opencode 建后落模型：否则 ACP 会话停在 agent 默认 big-pickle。
-				// 失败静默（不得挡用户继续对话）。
-				a.applyOpenCodeCreateModel(info.ID, createModel)
+				// 建后落模型（所有 ACP 工具通用）：否则停在 agent 自身默认
+				//（如 codebuddy 的 settings.json 内置模型）。失败降级静默，
+				// 不得挡用户继续对话。
+				a.applyCreateModel(info.ID, toolID, createModel)
 				a.recordHubWelcome(info)
 				return OpenedSession{Kind: "chat", Chat: &info}, nil
 			}
@@ -498,6 +500,79 @@ func (a *App) applyOpenCodeCreateModel(chatID, modelID string) {
 	if view, err := a.modelsView(chatID); err == nil {
 		a.emitChatOut("chat:models", map[string]any{"id": chatID, "models": view})
 	}
+}
+
+// applyCreateModel 新建会话后把创建模型落到 agent（对所有 ACP 工具通用）：
+//   - opencode：沿用 applyOpenCodeCreateModel（原生 ID 解析 + state 记忆 +
+//     chat:models 推送），行为不变；
+//   - 其他工具：在 agent 自报可用列表中解析目标（createModelTarget）。未命中
+//     （平台/模型配置已改不存在）或 SetModel 失败一律降级——记日志后跳过，
+//     会话保持 agent 自身默认，不挡用户继续对话；成功后推 chat:models 对齐
+//     前端 Current。
+func (a *App) applyCreateModel(chatID, toolID, modelID string) {
+	modelID = strings.TrimSpace(modelID)
+	if modelID == "" {
+		return
+	}
+	if toolID == "opencode" {
+		a.applyOpenCodeCreateModel(chatID, modelID)
+		return
+	}
+	m := a.chats()
+	if m == nil {
+		return
+	}
+	resolved, _ := a.resolveChatID(chatID)
+	av, ok := m.Models(resolved)
+	if !ok {
+		av = chat.ModelsView{Models: []chat.ModelView{}}
+	}
+	if modelresolve.ModelIDLooseEqual(modelID, av.Current) {
+		return // 已在目标模型上，无需切换
+	}
+	target := createModelTarget(modelID, av.Models, av.Current)
+	if target == "" {
+		log.Printf("agenthub 创建模型 %q 不在 %s 可用列表，降级为 agent 默认", modelID, toolID)
+		return
+	}
+	if err := m.SetModel(resolved, target); err != nil {
+		log.Printf("agenthub 创建模型 %q 对齐失败，降级为 agent 默认: %v", target, err)
+		return
+	}
+	if view, err := a.modelsView(resolved); err == nil {
+		a.emitChatOut("chat:models", map[string]any{"id": chatID, "models": view})
+	}
+}
+
+// createModelTarget 在 agent 自报可用列表中解析创建模型的可下发 ID：
+// 先走 resolveRestoreModelID（kshell 前缀剥名 + 点号连字符宽松），未中再按
+// 尾段裸名匹配——agent 侧注入条目常带命名空间前缀（如 codebuddy 的
+// "custom-local:<m>"），配置侧存裸名。命中返回 agent 上报的完整 ID（canonical
+// 形态，Current 回报才能精确对齐）；都不中返回 ""（调用方降级）。
+func createModelTarget(modelID string, models []chat.ModelView, current string) string {
+	if target := resolveRestoreModelID(modelID, models, current); target != "" {
+		return target
+	}
+	for _, mo := range models {
+		tail := tailBareID(mo.ID)
+		if tail == "" || !modelresolve.ModelIDLooseEqual(tail, modelID) {
+			continue
+		}
+		if modelresolve.ModelIDLooseEqual(mo.ID, current) || modelresolve.ModelIDLooseEqual(tail, current) {
+			return "" // 已是当前模型，无需切换
+		}
+		return mo.ID
+	}
+	return ""
+}
+
+// tailBareID 取 id 最后一个 ':' 或 '/' 之后的裸名；无分隔（纯裸名）返回 ""。
+func tailBareID(id string) string {
+	i := strings.LastIndexAny(id, ":/")
+	if i < 0 || i+1 >= len(id) {
+		return ""
+	}
+	return id[i+1:]
 }
 
 func openChat(m *chat.Manager, key string, info chat.Info, l providers.Launch, sessionID string) (chat.Info, error) {
