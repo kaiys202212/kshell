@@ -80,6 +80,19 @@ function toGraph(commits: GitLogCommit[]): GraphCommit[] {
   }));
 }
 
+// 选中的嵌套仓库（常见是 agent 建了又清理的 worktree）被回收后，git -C <不存在目录> 一律退出 128，
+// 而 fatal 文案走 stderr 被后端丢弃，只剩裸 `exit status 128` 弹给用户。这里重取一次仓库列表判定：
+// 已消失则让调用方降级回主工作区。查询失败按「未消失」处理，避免后端抖动时误降级。
+async function repoReclaimed(wsPath: string, repoRel: string): Promise<boolean> {
+  if (!repoRel) return false;
+  try {
+    const s = await gitSCM(wsPath, '', '');
+    return !(s.Repos ?? []).some((r) => r.Rel === repoRel);
+  } catch {
+    return false;
+  }
+}
+
 /** 原生 select 长路径前省略：rtl 显示 + option 仍 ltr。 */
 const selectEllipsis =
   'w-full min-w-0 max-w-full truncate rounded-md border border-border bg-card px-1 text-left [direction:rtl] [text-align:left] [&_option]:[direction:ltr]';
@@ -130,8 +143,16 @@ export default function GitPanel({
       const s = await gitSCM(wsPath, repoRel, loadSyncRemote(wsPath, repoRel));
       if (seq !== loadReq.current) return;
       setSnap(s);
-      if (!repoRel && s.Repos && s.Repos.length > 0 && !s.IsRepo) {
-        const first = s.Repos[0];
+      const list = s.Repos ?? [];
+      if (repoRel && list.length > 0 && !list.some((r) => r.Rel === repoRel)) {
+        // 选中的嵌套仓库已被回收（典型是 agent 建了又清理的 worktree）：降级回主工作区。
+        // 不降级的话 git log / refs 会一直打不存在的目录，只回裸 exit status 128。
+        // 列表为空时不判定：远端短暂不可达也会得到空列表，误降级会丢用户选择。
+        setRepoRel('');
+        return;
+      }
+      if (!repoRel && list.length > 0 && !s.IsRepo) {
+        const first = list[0];
         if (first.Rel) setRepoRel(first.Rel);
       }
     } catch (e) {
@@ -160,6 +181,13 @@ export default function GitPanel({
       hasMoreRef.current = more;
       setHasMore(more);
     } catch (e) {
+      // 选中的嵌套仓库已消失时 load()/loadLog() 可能并发跑到，两个响应都会撞 128；
+      // loadLog 先失败也不能弹裸 128，改为降级回主工作区由 effect 重拉。
+      if (await repoReclaimed(wsPath, repoRel)) {
+        if (seq !== logReq.current) return;
+        setRepoRel('');
+        return;
+      }
       if (seq !== logReq.current) return;
       // 失败不再静默空白：与状态区 load() 一致给出 toast，便于远端排查（如 git 不在 PATH）
       notify(t('ui.git.log_read_failed', { err: backendError(e) }), 'error');

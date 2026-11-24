@@ -336,6 +336,81 @@ describe('GitPanel', () => {
     expect(screen.getByLabelText(tt('ui.git.log_filter_aria'))).toBeInTheDocument();
   });
 
+  it('选中的嵌套仓库被回收后降级回主工作区，且不弹日志读取错误', async () => {
+    const ws = 'D:/proj';
+    const wt = '.claude/worktrees/gone';
+    let reclaimed = false;
+    // 与后端一致：选中已被回收的目录时 rev-parse 失败 → IsRepo=false，Repos 不再列出它。
+    mocks.gitSCM.mockImplementation((_ws: string, rel: string) => {
+      const list = reclaimed
+        ? [{ Rel: '', Path: 'D:/proj', Branch: 'main' }]
+        : [
+            { Rel: '', Path: 'D:/proj', Branch: 'main' },
+            { Rel: wt, Path: `D:/proj/${wt}`, Branch: 'feat' },
+          ];
+      const gone = Boolean(rel) && !list.some((r) => r.Rel === rel);
+      return Promise.resolve(snap({ IsRepo: !gone, Repos: list }));
+    });
+
+    const gitCbs: Array<(path: string) => void> = [];
+    mocks.onGitChanged.mockImplementation((cb) => {
+      gitCbs.push(cb);
+      return () => {};
+    });
+
+    render(<GitPanel wsPath={ws} visible onOpenDiff={() => {}} />);
+    const sel = await screen.findByLabelText(tt('ui.git.select_repo'));
+    fireEvent.change(sel, { target: { value: wt } });
+    await waitFor(() => expect(mocks.gitLog).toHaveBeenCalledWith(ws, wt, 'current', '', 100, 0));
+
+    // worktree 被 agent 清理：目录不存在，git log 只把 fatal 写进 stderr（被丢弃），只剩 128。
+    reclaimed = true;
+    mocks.gitLog.mockImplementation((_ws: string, rel: string) =>
+      rel ? Promise.reject(new Error('exit status 128')) : Promise.resolve(DEFAULT_LOG),
+    );
+    await act(async () => {
+      gitCbs.forEach((cb) => cb('D:/proj'));
+    });
+
+    await waitFor(() => expect(mocks.gitLog).toHaveBeenCalledWith(ws, '', 'current', '', 100, 0));
+    expect(useAppStore.getState().toasts.filter((x) => x.tone === 'error')).toHaveLength(0);
+  });
+
+  it('仅刷新状态时若选中的嵌套仓库已消失，也静默降级回主工作区', async () => {
+    const ws = 'D:/proj';
+    const wt = '.claude/worktrees/gone';
+    let reclaimed = false;
+    mocks.gitSCM.mockImplementation((_ws: string, rel: string) => {
+      const list = reclaimed
+        ? [{ Rel: '', Path: 'D:/proj', Branch: 'main' }]
+        : [
+            { Rel: '', Path: 'D:/proj', Branch: 'main' },
+            { Rel: wt, Path: `D:/proj/${wt}`, Branch: 'feat' },
+          ];
+      const gone = Boolean(rel) && !list.some((r) => r.Rel === rel);
+      return Promise.resolve(snap({ IsRepo: !gone, Repos: list }));
+    });
+
+    const fileCbs: Array<(path: string) => void> = [];
+    mocks.onFilesChanged.mockImplementation((cb) => {
+      fileCbs.push(cb);
+      return () => {};
+    });
+
+    render(<GitPanel wsPath={ws} visible onOpenDiff={() => {}} />);
+    fireEvent.change(await screen.findByLabelText(tt('ui.git.select_repo')), { target: { value: wt } });
+    await waitFor(() => expect(mocks.gitLog).toHaveBeenCalledWith(ws, wt, 'current', '', 100, 0));
+
+    reclaimed = true;
+    await act(async () => {
+      fileCbs.forEach((cb) => cb('D:/proj'));
+    });
+
+    await waitFor(() => expect(mocks.gitSCM).toHaveBeenLastCalledWith(ws, '', ''));
+    await waitFor(() => expect(mocks.gitLog).toHaveBeenLastCalledWith(ws, '', 'current', '', 100, 0));
+    expect(useAppStore.getState().toasts.filter((x) => x.tone === 'error')).toHaveLength(0);
+  });
+
   it('同步源选择器：显示生效源，切换后按新源重新加载并记忆', async () => {
     const ws = 'D:\\proj';
     render(<GitPanel wsPath={ws} visible onOpenDiff={() => {}} />);
