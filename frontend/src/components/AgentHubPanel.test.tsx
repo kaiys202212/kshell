@@ -1456,7 +1456,7 @@ describe('AgentHubPanel', () => {
     await waitFor(() => expect(api.listChatModels).toHaveBeenCalledWith('n-gone'));
     // 降级：不切模型、无错误提示
     expect(api.setChatModel).not.toHaveBeenCalled();
-    expect(useAppStore.getState().toasts.some((t) => t.type === 'error')).toBe(false);
+    expect(useAppStore.getState().toasts.some((t) => t.tone === 'error')).toBe(false);
     expect(useAppStore.getState().chats.some((c) => c.ID === 'n-gone')).toBe(true);
   });
 
