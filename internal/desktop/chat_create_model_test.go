@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/yangk/kshell/internal/acp"
@@ -85,6 +86,24 @@ func TestOpenWorkspaceACPCodeBuddyAppliesModel(t *testing.T) {
 	if len(conn.modelCalls) != 1 || conn.modelCalls[0] != "custom-local:deepseek-v4.1-flash-1017" {
 		t.Fatalf("modelCalls = %v, want [custom-local:deepseek-v4.1-flash-1017]", conn.modelCalls)
 	}
+}
+
+// SetModel 失败 → 降级：吞错不外抛，不挡会话继续。
+func TestApplyCreateModelSetModelFailureDegrades(t *testing.T) {
+	app, conn, _, id := setModelAppTool(t, config.ModelConfig{}, "codebuddy", acp.SessionStart{
+		Models: &acp.SessionModelState{
+			AvailableModels: []acp.ModelInfo{
+				{ModelID: "custom-local:deepseek-v4.1-flash-1017", Name: "minekuai: deepseek-v4.1-flash-1017"},
+			},
+			CurrentModelID: "glm-5.3-flash",
+		},
+	})
+	conn.modelErr = errors.New("set_model boom")
+	app.applyCreateModel(id, "codebuddy", "deepseek-v4.1-flash-1017")
+	if len(conn.modelCalls) != 1 {
+		t.Fatalf("modelCalls = %v, want 1（已尝试切换）", conn.modelCalls)
+	}
+	// 错误被吞掉（applyCreateModel 无返回值，跑到这里即未 panic）
 }
 
 // opencode 分支保持既有行为：applyCreateModel 仍走 applyOpenCodeCreateModel。

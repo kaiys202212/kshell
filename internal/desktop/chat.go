@@ -518,6 +518,11 @@ func (a *App) applyCreateModel(chatID, toolID, modelID string) {
 		a.applyOpenCodeCreateModel(chatID, modelID)
 		return
 	}
+	// claude 内置别名（default/sonnet/…）不是具体模型：下发会被字面透传网关
+	//（400）。防御性拦截——配置侧已归一，这里兜底非配置来源的漏网。
+	if toolID == "claude" && providers.IsClaudeUnpinnableModel(modelID) {
+		return
+	}
 	m := a.chats()
 	if m == nil {
 		return
@@ -545,10 +550,11 @@ func (a *App) applyCreateModel(chatID, toolID, modelID string) {
 }
 
 // createModelTarget 在 agent 自报可用列表中解析创建模型的可下发 ID：
-// 先走 resolveRestoreModelID（kshell 前缀剥名 + 点号连字符宽松），未中再按
-// 尾段裸名匹配——agent 侧注入条目常带命名空间前缀（如 codebuddy 的
-// "custom-local:<m>"），配置侧存裸名。命中返回 agent 上报的完整 ID（canonical
-// 形态，Current 回报才能精确对齐）；都不中返回 ""（调用方降级）。
+// 先走 resolveRestoreModelID（kshell 前缀剥名 + 点号连字符宽松，命中返回
+// 剥名后的可下发 ID），未中再按尾段裸名匹配——agent 侧注入条目常带命名空间
+// 前缀（如 codebuddy 的 "custom-local:<m>"），配置侧存裸名，命中返回 agent
+// 上报的完整 ID（canonical 形态，Current 回报才能精确对齐）。都不中返回 ""
+//（调用方降级）。
 func createModelTarget(modelID string, models []chat.ModelView, current string) string {
 	if target := resolveRestoreModelID(modelID, models, current); target != "" {
 		return target
