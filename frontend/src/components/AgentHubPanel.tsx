@@ -49,6 +49,7 @@ import { toolDisplayName } from '../lib/agentNotify';
 import { forgetPerToolLastModel, isClaudeDefaultModel, loadDefaultCreate, loadLastCreate, loadToolModelOptions, loadToolModels, loadHubRouteMode, mergeHubModelOptions, mostRecentCreatedWorkspace, normalizeCreateModel, rememberLastModel, rememberPerToolLastModel, saveDefaultCreate, saveHubRouteMode as persistRouteModeLocal, saveLastCreate, saveToolModels, type HubRouteMode, type ToolModelOption } from '../lib/agenthubDefaults';
 import { saveHubDefaultCreate } from '../lib/api';
 import { quotePathForShell } from '../lib/dragPath';
+import { modelAvailableIn } from '../lib/modelMatch';
 import { decodePercentText } from '../lib/displayText';
 import { backendError, translateBackend } from '../lib/errors';
 import { isHubNumber, isNewHubCommand, normalizeHubProbe } from '../lib/hubCommands';
@@ -152,18 +153,23 @@ export async function runAgentCreate(
       // 用户选了模型且与 agent 当前模型不同：建后再 SetModel。
       // view 拉取失败（null）也要切——否则握手竞态会让 easynew 永远停在 default。
       if (createModel && (!view || view.Current !== createModel)) {
-        try {
-          await setChatModel(chat.ID, createModel);
-          // 乐观更新 store：后端会推 chat:models，这里立刻反映，避免下拉卡在 default
-          if (view) {
-            useAppStore.getState().setChatModels(chat.ID, { ...view, Current: createModel });
-          } else {
-            const refreshed = await listChatModels(chat.ID).catch(() => null);
-            if (refreshed) useAppStore.getState().setChatModels(chat.ID, refreshed);
+        // 校验降级：view 可用且列表非空但模型已不在列表（平台/模型配置已改）
+        // → 跳过切换，会话保持 agent 默认；创建本身已成功，不报错。
+        const listed = view && view.Models.length > 0 ? modelAvailableIn(createModel, view.Models.map((m) => m.ID)) : true;
+        if (listed) {
+          try {
+            await setChatModel(chat.ID, createModel);
+            // 乐观更新 store：后端会推 chat:models，这里立刻反映，避免下拉卡在 default
+            if (view) {
+              useAppStore.getState().setChatModels(chat.ID, { ...view, Current: createModel });
+            } else {
+              const refreshed = await listChatModels(chat.ID).catch(() => null);
+              if (refreshed) useAppStore.getState().setChatModels(chat.ID, refreshed);
+            }
+          } catch (e: unknown) {
+            // 会话已建成，切模型失败只提示，不回滚
+            useAppStore.getState().notify(t('ui.hub.model_switch_failed', { err: backendError(e) }), 'error');
           }
-        } catch (e: unknown) {
-          // 会话已建成，切模型失败只提示，不回滚
-          useAppStore.getState().notify(t('ui.hub.model_switch_failed', { err: backendError(e) }), 'error');
         }
       }
       return true;

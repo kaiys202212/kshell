@@ -1432,6 +1432,51 @@ describe('AgentHubPanel', () => {
     expect(useAppStore.getState().chats.some((c) => c.ID === 'n4')).toBe(true);
   });
 
+  it('新建 agent：创建模型已不在可用列表时降级跳过切换，不报错', async () => {
+    // 平台/模型配置已改：⚙ 默认模型在 agent 上报列表中已不存在。
+    // 降级 = 会话保持 agent 默认模型，静默不切、不弹「模型切换失败」。
+    api.getTools.mockResolvedValue([acpTool()]);
+    api.openWorkspaceACP.mockResolvedValue({
+      Kind: 'chat',
+      Chat: chat({ ID: 'n-gone', Workspace: 'D:\\ws\\a', ToolID: 'claude' }),
+    });
+    api.listChatModels.mockResolvedValue({
+      Current: 'm1',
+      Models: [{ ID: 'm1', Name: 'Model One' }],
+    });
+    saveDefaultCreate({ toolId: 'claude', modelId: 'gone-model' });
+    useAppStore.setState({ workspaces: [workspaceA] });
+    render(<AgentHubPanel />);
+    fireEvent.click(screen.getByRole('button', { name: tt('ui.hub.new_agent') }));
+    // 等预填 effect 完成（gone-model 不在下拉选项里，DOM select 无法表示，
+    // 只能通过 create 提交参数断言）
+    await waitFor(() => expect((screen.getByLabelText(tt('ui.hub.field_tool')) as HTMLSelectElement).value).toBe('claude'));
+    fireEvent.click(screen.getByRole('button', { name: tt('ui.hub.create') }));
+    await waitFor(() => expect(api.openWorkspaceACP).toHaveBeenCalledWith('D:\\ws\\a', 'claude', 'gone-model'));
+    await waitFor(() => expect(api.listChatModels).toHaveBeenCalledWith('n-gone'));
+    // 降级：不切模型、无错误提示
+    expect(api.setChatModel).not.toHaveBeenCalled();
+    expect(useAppStore.getState().toasts.some((t) => t.tone === 'error')).toBe(false);
+    expect(useAppStore.getState().chats.some((c) => c.ID === 'n-gone')).toBe(true);
+  });
+
+  it('新建 agent：listChatModels 失败（null）时仍照切创建模型', async () => {
+    // view 拉取失败无法校验：维持握手竞态兜底口径，照切不降级。
+    api.getTools.mockResolvedValue([acpTool()]);
+    api.openWorkspaceACP.mockResolvedValue({
+      Kind: 'chat',
+      Chat: chat({ ID: 'n-null', Workspace: 'D:\\ws\\a', ToolID: 'claude' }),
+    });
+    api.listChatModels.mockRejectedValue(new Error('boom'));
+    saveDefaultCreate({ toolId: 'claude', modelId: 'm2' });
+    useAppStore.setState({ workspaces: [workspaceA] });
+    render(<AgentHubPanel />);
+    fireEvent.click(screen.getByRole('button', { name: tt('ui.hub.new_agent') }));
+    await waitFor(() => expect((screen.getByLabelText(tt('ui.hub.field_tool')) as HTMLSelectElement).value).toBe('claude'));
+    fireEvent.click(screen.getByRole('button', { name: tt('ui.hub.create') }));
+    await waitFor(() => expect(api.setChatModel).toHaveBeenCalledWith('n-null', 'm2'));
+  });
+
   it('新建 agent：claude 历史记忆里的 default 不注入模型，且不留显式记忆', async () => {
     // 事故回归：Claude ACP 自报的 "default" 被记成「上次模型」后，新建时作为
     // 显式 ANTHROPIC_MODEL 下发，OpenCode Go 网关 400。归一后必须传 null。
