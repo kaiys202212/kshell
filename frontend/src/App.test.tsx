@@ -23,6 +23,7 @@ const mocks = vi.hoisted(() => ({
   onScanDone: vi.fn(),
   // Home 拉取 AgentHub 启用状态（App 渲染 Home），默认启用
   getAgentHubSettings: vi.fn().mockResolvedValue({ enabled: true, heartbeat_minutes: 5, direct_patterns: null, default_tool: '', default_model: '', route_mode: '' }),
+  saveHubDefaultCreate: vi.fn().mockResolvedValue(undefined),
   onToolsUpdated: vi.fn(),
   onHubBusy: vi.fn(() => () => {}),
   onHubProgress: vi.fn(() => () => {}),
@@ -354,6 +355,58 @@ describe('App', () => {
       expect(useAppStore.getState().terminals).toEqual([term]);
     });
     expect(mocks.listTerminals).toHaveBeenCalledTimes(1);
+  });
+
+  // ⚙ 默认设置单一事实源：localStorage defaultCreate 缓存退役，启动时迁移+清键。
+  const DEFAULT_CREATE_KEY = 'kshell.agenthub.defaultCreate';
+
+  it('启动同步：后端有值时清除本地残留键，不写穿', async () => {
+    mocks.getAgentHubSettings.mockResolvedValue({
+      enabled: true, heartbeat_minutes: 5, direct_patterns: null,
+      default_tool: 'codebuddy', default_model: 'm1', route_mode: 'auto',
+    });
+    localStorage.setItem(DEFAULT_CREATE_KEY, JSON.stringify({ toolId: 'claude', modelId: 'm-local' }));
+    render(<App />);
+    await waitFor(() => expect(localStorage.getItem(DEFAULT_CREATE_KEY)).toBeNull());
+    expect(mocks.saveHubDefaultCreate).not.toHaveBeenCalled();
+  });
+
+  it('启动同步：后端空且本地有旧值时迁移写穿并清键', async () => {
+    mocks.getAgentHubSettings.mockResolvedValue({
+      enabled: true, heartbeat_minutes: 5, direct_patterns: null,
+      default_tool: '', default_model: '', route_mode: 'auto',
+    });
+    localStorage.setItem(DEFAULT_CREATE_KEY, JSON.stringify({ toolId: 'claude', modelId: 'm-local' }));
+    render(<App />);
+    await waitFor(() => expect(mocks.saveHubDefaultCreate).toHaveBeenCalledWith('claude', 'm-local'));
+    await waitFor(() => expect(localStorage.getItem(DEFAULT_CREATE_KEY)).toBeNull());
+  });
+
+  it('启动同步：迁移写穿失败时本地键保留待下次重试', async () => {
+    mocks.getAgentHubSettings.mockResolvedValue({
+      enabled: true, heartbeat_minutes: 5, direct_patterns: null,
+      default_tool: '', default_model: '', route_mode: 'auto',
+    });
+    mocks.saveHubDefaultCreate.mockRejectedValueOnce(new Error('boom'));
+    localStorage.setItem(DEFAULT_CREATE_KEY, JSON.stringify({ toolId: 'claude', modelId: 'm-local' }));
+    render(<App />);
+    await waitFor(() => expect(mocks.saveHubDefaultCreate).toHaveBeenCalled());
+    // 让 reject 的 .then(clear) 不执行、.catch 吞掉：键应保留
+    await act(async () => {});
+    expect(localStorage.getItem(DEFAULT_CREATE_KEY)).not.toBeNull();
+  });
+
+  it('启动同步：后端空且本地无残留时无写穿', async () => {
+    // 前序用例（迁移失败保留键）可能残留：显式清场
+    localStorage.clear();
+    mocks.getAgentHubSettings.mockResolvedValue({
+      enabled: true, heartbeat_minutes: 5, direct_patterns: null,
+      default_tool: '', default_model: '', route_mode: 'auto',
+    });
+    render(<App />);
+    await waitFor(() => expect(mocks.getAgentHubSettings).toHaveBeenCalled());
+    expect(mocks.saveHubDefaultCreate).not.toHaveBeenCalled();
+    expect(localStorage.getItem(DEFAULT_CREATE_KEY)).toBeNull();
   });
 
   it('标题栏有固定的「设置」页签，点击切换到设置页，再点「首页」切回', async () => {

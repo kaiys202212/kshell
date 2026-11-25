@@ -58,10 +58,9 @@ import { OnFileDrop, OnFileDropOff } from '../wailsjs/runtime/runtime';
 import { handleAnchorClick } from './lib/openHref';
 import { eventLabel } from './lib/agentNotify';
 import {
+  clearDefaultCreate,
   loadDefaultCreate,
-  reconcileDefaultCreate,
   rememberChatModels,
-  saveDefaultCreate,
 } from './lib/agenthubDefaults';
 import { playNotifySound } from './lib/notifySound';
 import { backendError, translateBackend } from './lib/errors';
@@ -113,16 +112,21 @@ function App() {
   }, []);
 
   useEffect(() => {
-    // AgentHub ⚙ 默认设置的唯一权威是后端 config.yaml（微信链路也读它）：
-    // 启动时回填 localStorage 缓存；老版本只写过 localStorage 的用户，
-    // 首次升级后迁移写穿到 config，避免两端默认值分叉。
+    // ⚙ 默认设置唯一事实源是 config.yaml（微信桥也读它）。localStorage 的
+    // defaultCreate 缓存已退役：老用户本地残留做一次性迁移写穿，之后一律清
+    // 键——本地不再承载该数据，分叉在结构上不可能再产生。迁移失败保留键，
+    // 下次启动重试。
     getAgentHubSettings()
       .then((s) => {
-        const plan = reconcileDefaultCreate(s, loadDefaultCreate());
-        if (plan.mirror) saveDefaultCreate(plan.mirror);
-        if (plan.writeThrough) {
-          void saveHubDefaultCreate(plan.writeThrough.toolId, plan.writeThrough.modelId).catch(() => {});
+        const local = loadDefaultCreate();
+        const backendTool = (s.default_tool ?? '').trim();
+        if (backendTool || !local?.toolId) {
+          clearDefaultCreate();
+          return;
         }
+        saveHubDefaultCreate(local.toolId, local.modelId)
+          .then(clearDefaultCreate)
+          .catch(() => {});
       })
       .catch(() => {});
   }, []);
