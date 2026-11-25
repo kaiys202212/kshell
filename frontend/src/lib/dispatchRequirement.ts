@@ -12,7 +12,7 @@
 // store.ts 对 lib/* 只有 import type（值链 api→terminalBusy→store 不经过本文件，
 // 且 store 不 import 本文件），因此无循环依赖。
 import i18n from 'i18next';
-import { getTools, markRequirementDispatched, openWorkspaceACP, sendChatPromptDirect, setChatModel, type OpenedSession, type Requirement } from './api';
+import { getAgentHubSettings, getTools, markRequirementDispatched, openWorkspaceACP, sendChatPromptDirect, setChatModel, type OpenedSession, type Requirement } from './api';
 import { backendError } from './errors';
 import { normalizeCreateModel } from './agenthubDefaults';
 import { usableForACP } from './toolUsable';
@@ -30,12 +30,26 @@ export async function resolveToolID(): Promise<string | null> {
   return acp?.ID ?? null;
 }
 
-// DispatchDefaults 是用户显式设置的默认派发配置（来自 loadDefaultCreate）：
-// toolId 经 ACP 可用性校验后优先于自动选择；modelId 在发需求文本前切换，
+// DispatchDefaults 是用户显式设置的默认派发配置（⚙ 默认设置）：toolId 经
+// ACP 可用性校验后优先于自动选择；modelId 在发需求文本前切换，
 // 确保首轮回复就用对模型。
 export interface DispatchDefaults {
   toolId: string;
   modelId: string | null;
+}
+
+// loadDispatchDefaults 从后端取默认派发配置（config.yaml 唯一事实源，经
+// getAgentHubSettings；localStorage 缓存已退役）。后端未配置或未就绪时返回
+// undefined，派发回落 resolveToolID 自动选择。
+async function loadDispatchDefaults(): Promise<DispatchDefaults | undefined> {
+  try {
+    const s = await getAgentHubSettings();
+    const toolId = (s.default_tool ?? '').trim();
+    if (!toolId) return undefined;
+    return { toolId, modelId: (s.default_model ?? '').trim() || null };
+  } catch {
+    return undefined;
+  }
 }
 
 // notifyFallbackTool 默认工具不可用时的提示；lib 层无 useTranslation，
@@ -55,7 +69,8 @@ export type DispatchResult = 'ok' | 'busy';
 // dispatchRequirement 执行完整派发流程；失败向上抛，由调用方统一呈现。
 // defaults 提供时：toolId 经 getTools 校验 ACP 可用则替代自动选择，
 // 不可用则提示并回落 resolveToolID；modelId 有值在建会话后、发文本前切换，
-// 切换失败不阻断派发（首轮可能落到工具默认模型）。
+// 切换失败不阻断派发（首轮可能落到工具默认模型）。未提供时从后端 ⚙ 默认
+// 设置取（单一事实源），后端未配置回落自动选择。
 export async function dispatchRequirement(
   id: string,
   text: string,
@@ -65,12 +80,13 @@ export async function dispatchRequirement(
   if (dispatchingIds.has(id)) return 'busy';
   dispatchingIds.add(id);
   try {
+    const d = defaults ?? (await loadDispatchDefaults());
     let toolID: string | null = null;
-    if (defaults?.toolId) {
+    if (d?.toolId) {
       const tools = await getTools();
-      const ok = tools.some((x) => x.ID === defaults.toolId && usableForACP(x));
+      const ok = tools.some((x) => x.ID === d.toolId && usableForACP(x));
       if (ok) {
-        toolID = defaults.toolId;
+        toolID = d.toolId;
       } else {
         notifyFallbackTool();
       }
@@ -80,7 +96,7 @@ export async function dispatchRequirement(
     // 建会话模型只认 ⚙ 默认模型（与默认工具成对）：工具回落到别的工具时
     // 不跨工具套用；null = 工具默认模型。
     const modelId =
-      defaults?.toolId === toolID ? normalizeCreateModel(toolID, defaults?.modelId ?? null) : null;
+      d?.toolId === toolID ? normalizeCreateModel(toolID, d?.modelId ?? null) : null;
     const result = await openWorkspaceACP(wsPath, toolID, modelId);
     if (!result.Chat) throw new Error('no_chat');
     const chat = result.Chat;

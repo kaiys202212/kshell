@@ -1297,6 +1297,7 @@
       "default_settings": "Defaults",
       "default_settings_title": "Default Agent Settings",
       "default_settings_desc": "Used by Easy New and requirement dispatch",
+      "default_save_failed": "Failed to save default settings: {{err}}",
       "default_tool_unavailable": "Default tool unavailable, falling back to auto selection",
       "cmd_aria": "Commands",
       "cmd_new_desc": "New agent",

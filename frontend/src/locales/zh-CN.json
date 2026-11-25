@@ -1297,6 +1297,7 @@
       "default_settings": "默认设置",
       "default_settings_title": "默认 Agent 设置",
       "default_settings_desc": "供快速新建与需求派发使用",
+      "default_save_failed": "保存默认设置失败: {{err}}",
       "default_tool_unavailable": "默认工具不可用，已回退自动选择",
       "cmd_aria": "命令",
       "cmd_new_desc": "新建 agent",

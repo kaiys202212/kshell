@@ -24,7 +24,6 @@ import { quotePathForShell } from '../lib/dragPath';
 import { baseName } from '../lib/hubAttribution';
 import { formatRelativeTime } from '../lib/format';
 import { reopenRequirementSession, dispatchRequirement } from '../lib/dispatchRequirement';
-import { loadDefaultCreate } from '../lib/agenthubDefaults';
 import { sameWorkspacePath } from '../lib/workspacePath';
 import { focusNoticeTarget } from './NotificationBubble';
 import { cn } from '../lib/cn';
@@ -460,7 +459,7 @@ export default function RequirementList({ className }: { className?: string }) {
     const wsPath = r.project;
     if (!wsPath) return;
     setStartingIds((prev) => new Set(prev).add(r.id));
-    void dispatchRequirement(r.id, r.text, wsPath, loadDefaultCreate() ?? undefined)
+    void dispatchRequirement(r.id, r.text, wsPath)
       .then((res) => {
         if (res === 'busy') {
           useAppStore.getState().notify(t('ui.requirements.dispatch_busy'), 'error');

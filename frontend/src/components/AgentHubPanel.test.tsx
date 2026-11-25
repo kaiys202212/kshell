@@ -9,11 +9,9 @@ import { useAppStore } from '../state/store';
 import '../test/i18n';
 import { tt } from '../test/i18n';
 import {
-  loadDefaultCreate,
   loadLastCreate,
   loadPerToolLastModel,
   loadToolModelOptions,
-  saveDefaultCreate,
   saveLastCreate,
   saveToolModels,
 } from '../lib/agenthubDefaults';
@@ -45,6 +43,7 @@ const api = vi.hoisted(() => ({
   hubSmartSend: vi.fn(),
   hubAskAnswer: vi.fn(),
   saveHubDefaultCreate: vi.fn().mockResolvedValue(undefined),
+  getAgentHubSettings: vi.fn().mockResolvedValue({ enabled: true, heartbeat_minutes: 5, direct_patterns: null, default_tool: '', default_model: '', route_mode: 'auto' }),
   saveHubRouteMode: vi.fn().mockResolvedValue(undefined),
   cancelHubSmartSend: vi.fn().mockResolvedValue(undefined),
   onHubProgress: vi.fn((_cb: (p: { id: string; step: string; tool?: string; round?: number }) => void) => () => {}),
@@ -96,6 +95,8 @@ beforeEach(() => {
     { ...acpTool('cursor'), Name: 'Cursor' },
     { ...acpTool('codex'), Name: 'Codex' },
   ]);
+  // ⚙ 默认设置默认为空：需要已存默认值的用例用 seedBackendDefaults 覆盖
+  api.getAgentHubSettings.mockResolvedValue({ enabled: true, heartbeat_minutes: 5, direct_patterns: null, default_tool: '', default_model: '', route_mode: 'auto' });
   api.onToolsUpdated.mockImplementation(() => () => {});
   // 平台注入模型默认为空：需要注入模型的用例自行覆盖
   api.listToolPlatformModels.mockResolvedValue([]);
@@ -141,6 +142,18 @@ afterEach(() => {
   // 清掉用例写入的 lastCreate/模型缓存等 localStorage，消除用例间的默认值泄漏耦合
   localStorage.clear();
 });
+
+// seedBackendDefaults 种后端 ⚙ 默认设置（单一事实源：弹窗/easynew/派发读 getAgentHubSettings）。
+function seedBackendDefaults(toolId: string, modelId: string | null) {
+  api.getAgentHubSettings.mockResolvedValue({
+    enabled: true,
+    heartbeat_minutes: 5,
+    direct_patterns: null,
+    default_tool: toolId,
+    default_model: modelId ?? '',
+    route_mode: 'auto',
+  });
+}
 
 const acpTool = (id = 'claude'): ToolInfo => ({
   ID: id,
@@ -1432,7 +1445,7 @@ describe('AgentHubPanel', () => {
     expect(useAppStore.getState().chats.some((c) => c.ID === 'n4')).toBe(true);
   });
 
-  it('新建 agent：创建模型已不在可用列表时降级跳过切换，不报错', async () => {
+  it('新建 agent：⚙ 默认模型不在任何清单时预填回落「默认模型」，不提交失效模型', async () => {
     // 平台/模型配置已改：⚙ 默认模型在 agent 上报列表中已不存在。
     // 降级 = 会话保持 agent 默认模型，静默不切、不弹「模型切换失败」。
     api.getTools.mockResolvedValue([acpTool()]);
@@ -1444,17 +1457,15 @@ describe('AgentHubPanel', () => {
       Current: 'm1',
       Models: [{ ID: 'm1', Name: 'Model One' }],
     });
-    saveDefaultCreate({ toolId: 'claude', modelId: 'gone-model' });
+    seedBackendDefaults('claude', 'gone-model');
     useAppStore.setState({ workspaces: [workspaceA] });
     render(<AgentHubPanel />);
     fireEvent.click(screen.getByRole('button', { name: tt('ui.hub.new_agent') }));
-    // 等预填 effect 完成（gone-model 不在下拉选项里，DOM select 无法表示，
-    // 只能通过 create 提交参数断言）
     await waitFor(() => expect((screen.getByLabelText(tt('ui.hub.field_tool')) as HTMLSelectElement).value).toBe('claude'));
     fireEvent.click(screen.getByRole('button', { name: tt('ui.hub.create') }));
-    await waitFor(() => expect(api.openWorkspaceACP).toHaveBeenCalledWith('D:\\ws\\a', 'claude', 'gone-model'));
-    await waitFor(() => expect(api.listChatModels).toHaveBeenCalledWith('n-gone'));
-    // 降级：不切模型、无错误提示
+    // 新口径：清单外模型不被预填（回落「默认模型」），create 提交 null——
+    // 降级在提交前完成，比旧口径（提交后靠 SetModel 失败降级）更干净。
+    await waitFor(() => expect(api.openWorkspaceACP).toHaveBeenCalledWith('D:\\ws\\a', 'claude', null));
     expect(api.setChatModel).not.toHaveBeenCalled();
     expect(useAppStore.getState().toasts.some((t) => t.tone === 'error')).toBe(false);
     expect(useAppStore.getState().chats.some((c) => c.ID === 'n-gone')).toBe(true);
@@ -1468,7 +1479,8 @@ describe('AgentHubPanel', () => {
       Chat: chat({ ID: 'n-null', Workspace: 'D:\\ws\\a', ToolID: 'claude' }),
     });
     api.listChatModels.mockRejectedValue(new Error('boom'));
-    saveDefaultCreate({ toolId: 'claude', modelId: 'm2' });
+    seedBackendDefaults('claude', 'm2');
+    saveToolModels('claude', ['m1', 'm2']); // 预填校验需模型在缓存清单中
     useAppStore.setState({ workspaces: [workspaceA] });
     render(<AgentHubPanel />);
     fireEvent.click(screen.getByRole('button', { name: tt('ui.hub.new_agent') }));
@@ -1516,6 +1528,22 @@ describe('AgentHubPanel', () => {
     expect(loadLastCreate()).toEqual({ wsPath: 'D:\\ws\\a', toolId: 'claude', modelId: null });
   });
 
+  it('新建 agent：⚙ 默认模型为注入侧裸名、缓存为 custom-local: 形态时仍预填（回归）', async () => {
+    api.getTools.mockResolvedValue([{ ...acpTool('codebuddy'), Name: 'CodeBuddy' }]);
+    seedBackendDefaults('codebuddy', 'deepseek-v4.1-flash-1017');
+    saveToolModels('codebuddy', [{ id: 'custom-local:deepseek-v4.1-flash-1017', name: 'minekuai: deepseek-v4.1-flash-1017' }]);
+    api.listToolPlatformModels.mockResolvedValue([
+      { id: 'deepseek-v4.1-flash-1017', name: 'minekuai: deepseek-v4.1-flash-1017' },
+    ]);
+    useAppStore.setState({ workspaces: [workspaceA] });
+    render(<AgentHubPanel />);
+    fireEvent.click(screen.getByRole('button', { name: tt('ui.hub.new_agent') }));
+    await waitFor(() => {
+      expect((screen.getByLabelText(tt('ui.hub.field_tool')) as HTMLSelectElement).value).toBe('codebuddy');
+      expect((screen.getByLabelText(tt('ui.hub.field_model')) as HTMLSelectElement).value).toBe('deepseek-v4.1-flash-1017');
+    });
+  });
+
   it('新建 agent：默认工具与模型取默认设置（不读 lastCreate），创建成功后保存模型缓存', async () => {
     api.getTools.mockResolvedValue([acpTool(), { ...acpTool('codex'), Name: 'Codex' }]);
     api.openWorkspaceACP.mockResolvedValue({
@@ -1524,7 +1552,7 @@ describe('AgentHubPanel', () => {
     });
     api.listChatModels.mockResolvedValue({ Current: 'm-x', Models: [{ ID: 'm-x', Name: 'X' }] });
     // 默认设置（右上角齿轮）显式配置 codex + m-x；lastCreate 的 claude/m9 不得参与预填
-    saveDefaultCreate({ toolId: 'codex', modelId: 'm-x' });
+    seedBackendDefaults('codex', 'm-x');
     saveToolModels('codex', ['m-x', 'm-y']);
     saveLastCreate({ wsPath: 'D:\\ws\\a', toolId: 'claude', modelId: 'm9' });
     useAppStore.setState({ workspaces: [workspaceA] });
@@ -1621,21 +1649,23 @@ describe('AgentHubPanel', () => {
     expect(ids).not.toContain('codebuddy'); // out 隐藏：登录入口收敛到设置页工具分区
   });
 
-  it('默认设置：齿轮按钮打开对话框，选工具保存后写入 defaultCreate', async () => {
+  it('默认设置：齿轮按钮打开对话框，选工具保存后写穿后端（不写 localStorage）', async () => {
     api.getTools.mockResolvedValue([acpTool(), { ...acpTool('codex'), Name: 'Codex' }]);
     render(<AgentHubPanel />);
     fireEvent.click(screen.getByRole('button', { name: tt('ui.hub.default_settings') }));
     expect(await screen.findByText(tt('ui.hub.default_settings_title'))).toBeTruthy();
     fireEvent.change(screen.getByLabelText(tt('ui.hub.field_tool')), { target: { value: 'claude' } });
     fireEvent.click(screen.getByRole('button', { name: tt('ui.hub.save') }));
-    expect(loadDefaultCreate()).toEqual({ toolId: 'claude', modelId: null });
+    await waitFor(() => expect(api.saveHubDefaultCreate).toHaveBeenCalledWith('claude', null));
+    // localStorage defaultCreate 已退役：业务保存不再写该键
+    expect(localStorage.getItem('kshell.agenthub.defaultCreate')).toBeNull();
     // 保存后对话框关闭
     expect(screen.queryByText(tt('ui.hub.default_settings_title'))).toBeNull();
   });
 
   it('默认设置：打开时按已存设置预填工具与模型', async () => {
     api.getTools.mockResolvedValue([acpTool()]);
-    saveDefaultCreate({ toolId: 'claude', modelId: 'm1' });
+    seedBackendDefaults('claude', 'm1');
     saveToolModels('claude', ['m1', 'm2']);
     render(<AgentHubPanel />);
     fireEvent.click(screen.getByRole('button', { name: tt('ui.hub.default_settings') }));
@@ -1643,6 +1673,59 @@ describe('AgentHubPanel', () => {
       expect((screen.getByLabelText(tt('ui.hub.field_tool')) as HTMLSelectElement).value).toBe('claude');
       expect((screen.getByLabelText(tt('ui.hub.field_model')) as HTMLSelectElement).value).toBe('m1');
     });
+  });
+
+  it('默认设置：已存裸名模型在缓存为 custom-local: 形态、注入清单含裸名时仍预填（回归）', async () => {
+    // 2026-11-25 分叉修复回归：⚙ 存的是注入侧裸名，agent 自报缓存是
+    // custom-local: 前缀形态——旧代码 includes 精确匹配必失败，每次打开都被
+    // 重置为「默认模型」；宽松匹配（缓存 ∪ 注入）后必须保持预填。
+    api.getTools.mockResolvedValue([{ ...acpTool('codebuddy'), Name: 'CodeBuddy' }]);
+    seedBackendDefaults('codebuddy', 'deepseek-v4.1-flash-1017');
+    saveToolModels('codebuddy', [{ id: 'custom-local:deepseek-v4.1-flash-1017', name: 'minekuai: deepseek-v4.1-flash-1017' }]);
+    api.listToolPlatformModels.mockResolvedValue([
+      { id: 'deepseek-v4.1-flash-1017', name: 'minekuai: deepseek-v4.1-flash-1017' },
+    ]);
+    useAppStore.setState({ workspaces: [workspaceA] });
+    render(<AgentHubPanel />);
+    fireEvent.click(screen.getByRole('button', { name: tt('ui.hub.default_settings') }));
+    await waitFor(() => {
+      expect((screen.getByLabelText(tt('ui.hub.field_tool')) as HTMLSelectElement).value).toBe('codebuddy');
+      expect((screen.getByLabelText(tt('ui.hub.field_model')) as HTMLSelectElement).value).toBe('deepseek-v4.1-flash-1017');
+    });
+  });
+
+  it('默认设置：注入清单失败时按缓存宽松匹配预填', async () => {
+    api.getTools.mockResolvedValue([{ ...acpTool('codebuddy'), Name: 'CodeBuddy' }]);
+    seedBackendDefaults('codebuddy', 'deepseek-v4.1-flash-1017');
+    // 缓存同时含 custom-local: 形态与裸名副本（合并视图去重名差异时可出现）
+    saveToolModels('codebuddy', [
+      { id: 'custom-local:deepseek-v4.1-flash-1017', name: 'minekuai: deepseek-v4.1-flash-1017' },
+      { id: 'deepseek-v4.1-flash-1017', name: 'minekuai: deepseek-v4.1-flash-1017 (bare)' },
+    ]);
+    api.listToolPlatformModels.mockRejectedValue(new Error('not ready'));
+    useAppStore.setState({ workspaces: [workspaceA] });
+    render(<AgentHubPanel />);
+    fireEvent.click(screen.getByRole('button', { name: tt('ui.hub.default_settings') }));
+    await waitFor(() => {
+      expect((screen.getByLabelText(tt('ui.hub.field_model')) as HTMLSelectElement).value).toBe('deepseek-v4.1-flash-1017');
+    });
+  });
+
+  it('默认设置：保存失败提示 ui.hub.default_save_failed 且弹窗不关', async () => {
+    api.getTools.mockResolvedValue([acpTool()]);
+    api.saveHubDefaultCreate.mockRejectedValueOnce(new Error('boom'));
+    render(<AgentHubPanel />);
+    fireEvent.click(screen.getByRole('button', { name: tt('ui.hub.default_settings') }));
+    expect(await screen.findByText(tt('ui.hub.default_settings_title'))).toBeTruthy();
+    fireEvent.change(screen.getByLabelText(tt('ui.hub.field_tool')), { target: { value: 'claude' } });
+    fireEvent.click(screen.getByRole('button', { name: tt('ui.hub.save') }));
+    await waitFor(() =>
+      expect(
+        useAppStore.getState().toasts.some((x) => x.title === tt('ui.hub.default_save_failed').replace('{{err}}', 'boom')),
+      ).toBe(true),
+    );
+    // 弹窗保持打开，用户所见表单不被重置诱导重存
+    expect(screen.queryByText(tt('ui.hub.default_settings_title'))).not.toBeNull();
   });
 
   it('默认设置：无已存设置时打开为空选择，工具未选前保存不可用', async () => {
@@ -2450,7 +2533,7 @@ describe('AgentHubPanel', () => {
       Chat: chat({ ID: 'n7', Workspace: 'D:\\ws\\a', ToolID: 'codex' }),
     });
     api.listChatModels.mockResolvedValue({ Current: '', Models: [] });
-    saveDefaultCreate({ toolId: 'codex', modelId: 'm2' });
+    seedBackendDefaults('codex', 'm2');
     saveLastCreate({ wsPath: 'D:\\ws\\a', toolId: 'claude', modelId: 'm1' });
     useAppStore.setState({ workspaces: [workspaceA], selectedProject: 'D:\\ws\\a' });
     render(<AgentHubPanel />);
@@ -2470,7 +2553,7 @@ describe('AgentHubPanel', () => {
       Chat: chat({ ID: 'n10', Workspace: 'D:\\ws\\a', ToolID: 'claude' }),
     });
     api.listChatModels.mockResolvedValue({ Current: '', Models: [] });
-    saveDefaultCreate({ toolId: 'claude', modelId: null });
+    seedBackendDefaults('claude', null);
     saveLastCreate({ wsPath: 'D:\\ws\\a', toolId: 'claude', modelId: 'm9' });
     useAppStore.setState({ workspaces: [workspaceA], selectedProject: 'D:\\ws\\a' });
     render(<AgentHubPanel />);
@@ -2489,7 +2572,7 @@ describe('AgentHubPanel', () => {
       Chat: chat({ ID: 'n11', Workspace: 'D:\\ws\\a', ToolID: 'claude' }),
     });
     api.listChatModels.mockRejectedValue(new Error('not ready'));
-    saveDefaultCreate({ toolId: 'claude', modelId: 'deepseek-v4.1-flash' });
+    seedBackendDefaults('claude', 'deepseek-v4.1-flash');
     saveLastCreate({ wsPath: 'D:\\ws\\a', toolId: 'claude', modelId: null });
     useAppStore.setState({ workspaces: [workspaceA], selectedProject: 'D:\\ws\\a' });
     render(<AgentHubPanel />);
@@ -2527,7 +2610,7 @@ describe('AgentHubPanel', () => {
       Chat: chat({ ID: 'n9', Workspace: 'D:\\ws\\a', ToolID: 'claude' }),
     });
     api.listChatModels.mockResolvedValue({ Current: '', Models: [] });
-    saveDefaultCreate({ toolId: 'gone-tool', modelId: 'm-default' });
+    seedBackendDefaults('gone-tool', 'm-default');
     // 故意让 lastCreate 指向另一个工具：不得被借用。
     saveLastCreate({ wsPath: 'D:\\ws\\a', toolId: 'codex', modelId: 'm9' });
     useAppStore.setState({ workspaces: [workspaceA], selectedProject: 'D:\\ws\\a' });
@@ -2578,8 +2661,8 @@ describe('AgentHubPanel', () => {
     };
   }
 
-  it('面板 drop 需求条目：调 dispatchRequirement(id, text, project, 默认设置) 并提示成功', async () => {
-    saveDefaultCreate({ toolId: 'claude', modelId: 'm1' });
+  it('面板 drop 需求条目：调 dispatchRequirement(id, text, project)（默认设置派发内部读后端）并提示成功', async () => {
+    seedBackendDefaults('claude', 'm1');
     render(<AgentHubPanel />);
     const panel = screen.getByTestId('hub-panel');
     fireEvent.dragOver(panel, { dataTransfer: requirementDt({ id: 'r1', text: '需求文本', project: 'D:\\ws\\a' }) });
@@ -2588,7 +2671,7 @@ describe('AgentHubPanel', () => {
     fireEvent.drop(panel, { dataTransfer: requirementDt({ id: 'r1', text: '需求文本', project: 'D:\\ws\\a' }) });
 
     await waitFor(() =>
-      expect(dispatchRequirement).toHaveBeenCalledWith('r1', '需求文本', 'D:\\ws\\a', { toolId: 'claude', modelId: 'm1' }),
+      expect(dispatchRequirement).toHaveBeenCalledWith('r1', '需求文本', 'D:\\ws\\a'),
     );
     await waitFor(() =>
       expect(
@@ -2599,13 +2682,13 @@ describe('AgentHubPanel', () => {
     expect(panel.className).not.toContain('ring-2');
   });
 
-  it('面板 drop 需求条目：无默认设置时 dispatchRequirement 收到 undefined', async () => {
+  it('面板 drop 需求条目：无默认设置时 dispatchRequirement 收到三参调用（默认值内部读后端）', async () => {
     render(<AgentHubPanel />);
     const panel = screen.getByTestId('hub-panel');
     fireEvent.drop(panel, { dataTransfer: requirementDt({ id: 'r2', text: '文本', project: 'D:\\ws\\a' }) });
 
     await waitFor(() =>
-      expect(dispatchRequirement).toHaveBeenCalledWith('r2', '文本', 'D:\\ws\\a', undefined),
+      expect(dispatchRequirement).toHaveBeenCalledWith('r2', '文本', 'D:\\ws\\a'),
     );
   });
 
@@ -2675,8 +2758,8 @@ describe('AgentHubPanel', () => {
     fireEvent.drop(panel, { dataTransfer: dt });
 
     await waitFor(() => expect(dispatchRequirement).toHaveBeenCalledTimes(2));
-    expect(dispatchRequirement).toHaveBeenNthCalledWith(1, 'r6', '文本', 'D:\\ws\\a', undefined);
-    expect(dispatchRequirement).toHaveBeenNthCalledWith(2, 'r6', '文本', 'D:\\ws\\a', undefined);
+    expect(dispatchRequirement).toHaveBeenNthCalledWith(1, 'r6', '文本', 'D:\\ws\\a');
+    expect(dispatchRequirement).toHaveBeenNthCalledWith(2, 'r6', '文本', 'D:\\ws\\a');
     // 第二次返回 busy：提示「派发中」而非成功
     await waitFor(() =>
       expect(
@@ -2720,7 +2803,7 @@ describe('AgentHubPanel', () => {
 
   it('默认设置：模型下拉恒有头部空选项，可把已设模型清回默认模型', async () => {
     api.getTools.mockResolvedValue([acpTool()]);
-    saveDefaultCreate({ toolId: 'claude', modelId: 'm1' });
+    seedBackendDefaults('claude', 'm1');
     saveToolModels('claude', ['m1', 'm2']);
     render(<AgentHubPanel />);
     fireEvent.click(screen.getByRole('button', { name: tt('ui.hub.default_settings') }));
@@ -2733,7 +2816,7 @@ describe('AgentHubPanel', () => {
     // 清回默认模型并保存
     fireEvent.change(select, { target: { value: '' } });
     fireEvent.click(screen.getByRole('button', { name: tt('ui.hub.save') }));
-    expect(loadDefaultCreate()).toEqual({ toolId: 'claude', modelId: null });
+    await waitFor(() => expect(api.saveHubDefaultCreate).toHaveBeenCalledWith('claude', null));
   });
 });
 

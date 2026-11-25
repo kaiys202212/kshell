@@ -46,8 +46,8 @@ import {
   type MentionOption,
 } from '../lib/agentMentions';
 import { toolDisplayName } from '../lib/agentNotify';
-import { forgetPerToolLastModel, isClaudeDefaultModel, loadDefaultCreate, loadLastCreate, loadToolModelOptions, loadToolModels, loadHubRouteMode, mergeHubModelOptions, mostRecentCreatedWorkspace, normalizeCreateModel, rememberLastModel, rememberPerToolLastModel, saveDefaultCreate, saveHubRouteMode as persistRouteModeLocal, saveLastCreate, saveToolModels, type HubRouteMode, type ToolModelOption } from '../lib/agenthubDefaults';
-import { saveHubDefaultCreate } from '../lib/api';
+import { forgetPerToolLastModel, isClaudeDefaultModel, loadLastCreate, loadToolModelOptions, loadToolModels, loadHubRouteMode, mergeHubModelOptions, mostRecentCreatedWorkspace, normalizeCreateModel, rememberLastModel, rememberPerToolLastModel, saveHubRouteMode as persistRouteModeLocal, saveLastCreate, saveToolModels, type HubRouteMode, type ToolModelOption } from '../lib/agenthubDefaults';
+import { getAgentHubSettings, saveHubDefaultCreate } from '../lib/api';
 import { quotePathForShell } from '../lib/dragPath';
 import { modelAvailableIn } from '../lib/modelMatch';
 import { decodePercentText } from '../lib/displayText';
@@ -599,18 +599,17 @@ export default function AgentHubPanel({ hidden = false, onCollapse }: AgentHubPa
     }
   };
 
-  // runEasyNew /easynew 快建：⚙ 默认设置（config.yaml 唯一权威）有效时直接
-  // 走创建流程（不弹窗）；未配置/不可用时显式回落首个可用 ACP 工具，仅当
-  // 没有任何可用工具才打开新建弹窗让用户补选。
-  // 工具/模型只认 ⚙ 默认设置，不再读 lastCreate 这类隐式「上次记录」；
-  // wsPath 优先当前选中项目（首页卡片点击），否则 lastCreate.wsPath。
+  // runEasyNew /easynew 快建：⚙ 默认设置（config.yaml 唯一权威，经
+  // getAgentHubSettings 读取）有效时直接走创建流程（不弹窗）；未配置/不可用
+  // 时显式回落首个可用 ACP 工具，仅当没有任何可用工具才打开新建弹窗让用户
+  // 补选。工具/模型只认 ⚙ 默认设置；wsPath 优先当前选中项目（首页卡片点击），
+  // 否则 lastCreate.wsPath。
   // 创建互斥：runAgentCreate 内部持锁；这里对弹窗入口另查锁，避免创建中又打开对话框重复操作。
   const runEasyNew = () => {
     if (createPromise !== null) {
       useAppStore.getState().notify(t('ui.hub.easynew_busy'), 'info');
       return;
     }
-    const defaults = loadDefaultCreate();
     const last = loadLastCreate();
     // 项目来源：选中项目优先，其次上次创建记录；两者皆无 → 弹窗补选
     const wsPath = useAppStore.getState().selectedProject ?? last?.wsPath;
@@ -622,38 +621,45 @@ export default function AgentHubPanel({ hidden = false, onCollapse }: AgentHubPa
       return;
     }
     setEasynewRunning(true);
+    // ⚙ 默认设置读后端视图（不再读 localStorage 缓存，杜绝分叉）；后端未就绪
+    // 时按未配置处理（回落首个可用 ACP 工具，不误报「配置的工具不可用」）。
     // 工具有效性需异步拉工具列表校验（store 无镜像）：⚙ 默认工具可用则用之；
     // 不可用提示并按既有回落取首个已安装且 ACP 可用的工具（明确不是猜测）。
     // 过滤口径与 NewAgentDialog 一致：确定未登录（Auth=out）的工具不可见。
-    void getTools()
-      .then((list) => list.filter(usableForACP))
-      .then((acp) => {
-        let toolId = defaults?.toolId && acp.some((x) => x.ID === defaults.toolId) ? defaults.toolId : '';
-        if (!toolId && defaults?.toolId) {
-          // 默认工具不可用（卸载/ACP 掉线）：提示后回落首个可用 ACP 工具。
-          useAppStore.getState().notify(t('ui.hub.default_tool_unavailable'), 'info');
-        }
-        if (!toolId) {
-          // ⚙ 未配置或不可用：显式回落首个已安装且 ACP 可用的工具。
-          toolId = acp[0]?.ID ?? '';
-        }
-        if (!toolId) {
-          openNewAgentDialog();
-          return;
-        }
-        // 模型：只认 ⚙ 默认模型（与默认工具成对，工具回落后不跨工具套用）；
-        // null = 工具自身默认模型。claude 的 default 伪值归一为空。
-        const modelId =
-          toolId === defaults?.toolId ? normalizeCreateModel(toolId, defaults?.modelId ?? null) : null;
-        return runAgentCreate(wsPath, toolId, modelId, {
-          t,
-          registerChat: (chat) => {
-            useAppStore.getState().upsertChat(chat);
-            useAppStore.getState().setLastAgentId(chat.ID);
-          },
-          onClose: () => {},
-        });
-      })
+    void getAgentHubSettings()
+      .then((s) => ({ toolId: (s.default_tool ?? '').trim(), modelId: (s.default_model ?? '').trim() || null }))
+      .catch(() => ({ toolId: '', modelId: null as string | null }))
+      .then((defaults) =>
+        getTools()
+          .then((list) => list.filter(usableForACP))
+          .then((acp) => {
+            let toolId = defaults.toolId && acp.some((x) => x.ID === defaults.toolId) ? defaults.toolId : '';
+            if (!toolId && defaults.toolId) {
+              // 默认工具不可用（卸载/ACP 掉线）：提示后回落首个可用 ACP 工具。
+              useAppStore.getState().notify(t('ui.hub.default_tool_unavailable'), 'info');
+            }
+            if (!toolId) {
+              // ⚙ 未配置或不可用：显式回落首个已安装且 ACP 可用的工具。
+              toolId = acp[0]?.ID ?? '';
+            }
+            if (!toolId) {
+              openNewAgentDialog();
+              return undefined;
+            }
+            // 模型：只认 ⚙ 默认模型（与默认工具成对，工具回落后不跨工具套用）；
+            // null = 工具自身默认模型。claude 的 default 伪值归一为空。
+            const modelId =
+              toolId === defaults.toolId ? normalizeCreateModel(toolId, defaults.modelId) : null;
+            return runAgentCreate(wsPath, toolId, modelId, {
+              t,
+              registerChat: (chat) => {
+                useAppStore.getState().upsertChat(chat);
+                useAppStore.getState().setLastAgentId(chat.ID);
+              },
+              onClose: () => {},
+            });
+          }),
+      )
       .then((ok) => {
         // 创建流程已结束（成功/失败或弹窗补选）即清提示：会话已登记，
         // 欢迎词随后由后端写入 hub，spinner 使命到此为止，不做额外监听。
@@ -841,7 +847,7 @@ export default function AgentHubPanel({ hidden = false, onCollapse }: AgentHubPa
       useAppStore.getState().notify(t('ui.requirements.dispatch_failed', { err: t('ui.requirements.no_project_drag_hint') }), 'error');
       return;
     }
-    void dispatchRequirement(id, text, project, loadDefaultCreate() ?? undefined)
+    void dispatchRequirement(id, text, project)
       .then((res) => {
         // 在途守卫命中：同一需求已有一次派发进行中，本次未执行，仅提示
         if (res === 'busy') {
@@ -1622,11 +1628,27 @@ export default function AgentHubPanel({ hidden = false, onCollapse }: AgentHubPa
   );
 }
 
+// savedModelToApply 计算 ⚙ 默认模型的预填值：modelId 非空且在「注入 ∪ 缓存」
+// 清单中（宽松匹配，裸名 vs custom-local: 尾段、'.'/'-' 归一，复用 modelMatch）
+// 才返回；claude 的 default 伪值与空值返回 null（=「默认模型」空选项）。
+// 判定域必须含注入清单：用户从注入项选的裸名永远不会落进 agent 自报缓存
+//（那里是 custom-local: 前缀形态），只查缓存会造成「打开弹窗就变默认模型」。
+function savedModelToApply(
+  toolId: string | undefined,
+  modelId: string | null | undefined,
+  cacheIds: readonly string[],
+  injectedIds: readonly string[],
+): string | null {
+  if (!toolId || !modelId) return null;
+  if (isClaudeDefaultModel(toolId, modelId)) return null;
+  return modelAvailableIn(modelId, [...injectedIds, ...cacheIds]) ? modelId : null;
+}
+
 // NewAgentDialog：单窗体新建。项目/工具/模型三字段同屏，一次点击完成创建
 // （session/new 不接受模型参数，模型在 runAgentCreate 里建会话后再 SetModel）。
-// 打开时按 lastCreate 预填；模型下拉合并 kshell 平台注入模型（按 toolId 调
-// listToolPlatformModels，与 ACP 会话窗口下拉同源）与本地缓存（loadToolModels），
-// 空值即「默认模型」。
+// 打开时按 ⚙ 默认设置（config.yaml 唯一事实源）预填；模型下拉合并 kshell 平台
+// 注入模型（按 toolId 调 listToolPlatformModels，与 ACP 会话窗口下拉同源）与
+// 本地缓存（loadToolModels），空值即「默认模型」。
 function NewAgentDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (v: boolean) => void }) {
   const { t } = useTranslation();
   const workspaces = useAppStore((s) => s.workspaces);
@@ -1644,6 +1666,9 @@ function NewAgentDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (
   // 记录上次 open 值：预填只在 open 从 false→true 时执行，
   // 对话框开着期间 workspaces 后台刷新不应把用户已选字段重置。
   const prevOpenRef = useRef(false);
+  // ⚙ 已存模型的待应用引用：settings 就绪时记录，注入清单就绪后回填一次即清，
+  // 避免注入迟到时已存模型显示不出（缓存只有 custom-local: 前缀形态）。
+  const savedModelRef = useRef<{ toolId: string; modelId: string | null }>({ toolId: '', modelId: null });
 
   // registerChat 把已建会话登记进 store（幂等：upsert 以 ID 去重）。
   const registerChat = (chat: ChatInfo) => {
@@ -1653,10 +1678,11 @@ function NewAgentDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (
 
   // 打开对话框时才拉工具/会话列表（避免常驻首页也发请求），并按默认值与最近会话预填。
   // 仅在 open 从 false→true 时跑一次；开着期间 workspaces 刷新不重跑预填。
-  // 工具/模型只认右上角 ⚙ 默认设置（loadDefaultCreate，权威副本在 config.yaml），
-  // 不读 lastCreate 等别处逻辑：
+  // 工具/模型只认右上角 ⚙ 默认设置（getAgentHubSettings，唯一事实源在
+  // config.yaml；localStorage 缓存已退役），不读 lastCreate 等别处逻辑：
   //   - 工具：默认工具仍可用则用之；未配置/不可用时显式回落首个可用 ACP 工具；
-  //   - 模型：默认工具同一份配置里的 modelId，空 = 工具默认模型。
+  //   - 模型：默认工具同一份配置里的 modelId，宽松匹配（缓存 ∪ 注入清单）
+  //     命中才预填，注入清单就绪后再回填补一次，空 = 工具默认模型。
   // 项目：所有入口（AgentHub / WorkspaceTab / CLI 等扫描结果）最近一次新建会话的
   // Workspace；失效再回落 selectedProject / 工作区首项。命中一律回写选项现值
   // （canonical Path），避免旧拼写导致 select 显示与提交脱节。
@@ -1665,7 +1691,6 @@ function NewAgentDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (
     prevOpenRef.current = open;
     if (!opening) return;
     let cancelled = false;
-    const defaults = loadDefaultCreate();
     const pickWs = (candidate: string | null | undefined): string => {
       if (!candidate) return '';
       const hit = workspaces.find((w) => sameWorkspacePath(w.Path, candidate));
@@ -1687,6 +1712,7 @@ function NewAgentDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (
         );
       })
       .catch(() => {});
+    const settingsPromise = getAgentHubSettings().catch(() => null);
     void getTools()
       .then((list) => {
         if (cancelled) return;
@@ -1694,15 +1720,18 @@ function NewAgentDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (
         // 登录入口收敛到设置页工具分区；口径见 lib/toolUsable。
         const acp = list.filter(usableForACP);
         setTools(acp);
-        const defTool =
-          defaults?.toolId && acp.some((x) => x.ID === defaults.toolId) ? defaults.toolId : '';
-        setToolId(defTool || acp[0]?.ID || '');
-        // claude 的 default 是「让 agent 自选」占位，不能预填成显式模型。
-        const defModel =
-          defTool && defaults?.modelId && !isClaudeDefaultModel(defTool, defaults.modelId)
-            ? defaults.modelId
-            : '';
-        setModelId(defModel);
+        void settingsPromise.then((s) => {
+          if (cancelled) return;
+          const defToolRaw = (s?.default_tool ?? '').trim();
+          const defTool = defToolRaw && acp.some((x) => x.ID === defToolRaw) ? defToolRaw : '';
+          setToolId(defTool || acp[0]?.ID || '');
+          // claude 的 default 是「让 agent 自选」占位；已存模型先按本地缓存
+          // 宽松匹配预填（注入清单未就绪也能命中 custom-local: 形态），注入
+          // 清单就绪后由 savedModelRef 回填补一次（裸名选项通常在注入侧）。
+          const savedModel = (s?.default_model ?? '').trim() || null;
+          savedModelRef.current = { toolId: defTool, modelId: savedModel };
+          setModelId(savedModelToApply(defTool, savedModel, loadToolModels(defTool), []) ?? '');
+        });
       })
       .catch(() => {});
     return () => {
@@ -1715,6 +1744,7 @@ function NewAgentDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (
     if (open) return;
     seqRef.current++; // 使关闭后在途的 create 失效
     setBusy(false);
+    savedModelRef.current = { toolId: '', modelId: null };
   }, [open]);
 
   // 平台注入模型随 toolId 变化拉取：与 ACP 会话窗口下拉同源（后端 ToolSync
@@ -1724,7 +1754,22 @@ function NewAgentDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (
     let cancelled = false;
     void listToolPlatformModels(toolId)
       .then((opts) => {
-        if (!cancelled) setInjected({ toolId, opts });
+        if (cancelled) return;
+        setInjected({ toolId, opts });
+        // ⚙ 已存模型回填：注入清单含裸名选项（用户当初就是从这里选的），缓存
+        // 只有 custom-local: 前缀形态时靠宽松匹配命中。应用一次即清 pending，
+        // 之后用户改选/后台刷新不再覆盖。
+        const saved = savedModelRef.current;
+        if (saved.toolId && saved.toolId === toolId) {
+          const model = savedModelToApply(
+            saved.toolId,
+            saved.modelId,
+            loadToolModels(toolId),
+            opts.map((o) => o.id),
+          );
+          if (model) setModelId(model);
+          savedModelRef.current = { toolId: '', modelId: null };
+        }
       })
       .catch(() => {
         if (!cancelled) setInjected({ toolId, opts: [] });
@@ -1843,7 +1888,8 @@ function NewAgentDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (
 // DefaultSettingsDialog：显式设置「默认 agent 工具 + 模型」，供快速新建（easynew）
 // 与需求派发使用。工具下拉仅列 ACP Available 工具；模型下拉数据源与 NewAgentDialog
 // 完全一致（kshell 注入模型 + loadToolModels 缓存去重），空值即「默认模型」。
-// 打开时按 loadDefaultCreate 预填（失效置空回落）；无已存设置时工具为空、必须选后才能保存。
+// 打开时按 ⚙ 默认设置（getAgentHubSettings，唯一事实源在 config.yaml）预填，
+// 失效置空回落；无已存设置时工具为空、必须选后才能保存。
 function DefaultSettingsDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (v: boolean) => void }) {
   const { t } = useTranslation();
   const [tools, setTools] = useState<ToolInfo[]>([]);
@@ -1854,33 +1900,56 @@ function DefaultSettingsDialog({ open, onOpenChange }: { open: boolean; onOpenCh
   const [injected, setInjected] = useState<{ toolId: string; opts: ToolModelOption[] }>({ toolId: '', opts: [] });
   // 预填只在 open 从 false→true 时执行一次，开着期间后台刷新不重置用户已选字段
   const prevOpenRef = useRef(false);
+  // ⚙ 已存模型的待应用引用（与 NewAgentDialog 同语义）：注入清单就绪后回填
+  // 一次即清，缓存只有 custom-local: 前缀形态时靠宽松匹配命中裸名。
+  const savedModelRef = useRef<{ toolId: string; modelId: string | null }>({ toolId: '', modelId: null });
 
   useEffect(() => {
     const opening = open && !prevOpenRef.current;
     prevOpenRef.current = open;
     if (!opening) return;
-    const saved = loadDefaultCreate();
     void getTools()
       .then((list) => {
         // 通用规则：确定未登录（Auth=out）的工具不进新建下拉（unknown 保守放行），
         // 登录入口收敛到设置页工具分区；口径见 lib/toolUsable。
         const acp = list.filter(usableForACP);
         setTools(acp);
-        // 已存工具仍在可用列表才预填，否则空选择（保存按钮禁用兜底）
-        setToolId(saved && acp.some((x) => x.ID === saved.toolId) ? saved.toolId : '');
+        void getAgentHubSettings()
+          .then((s) => {
+            const defToolRaw = (s.default_tool ?? '').trim();
+            // 已存工具仍在可用列表才预填，否则空选择（保存按钮禁用兜底）
+            const tool = defToolRaw && acp.some((x) => x.ID === defToolRaw) ? defToolRaw : '';
+            setToolId(tool);
+            savedModelRef.current = { toolId: tool, modelId: (s.default_model ?? '').trim() || null };
+            // 先按本地缓存宽松匹配预填（注入清单未就绪也能命中 custom-local: 形态）
+            const model = savedModelToApply(tool, savedModelRef.current.modelId, loadToolModels(tool), []);
+            if (model) setModelId(model);
+          })
+          .catch(() => {});
       })
       .catch(() => {});
-    // 模型预选：已存 modelId 在该工具的缓存模型列表里才预选，否则空（默认模型）
-    setModelId(saved?.modelId && loadToolModels(saved.toolId).includes(saved.modelId) ? saved.modelId : '');
   }, [open]);
 
-  // 平台注入模型随 toolId 变化拉取（与 NewAgentDialog 同一 effect 口径）。
+  // 平台注入模型随 toolId 变化拉取（与 NewAgentDialog 同一 effect 口径），
+  // 就绪后回填一次 ⚙ 已存模型。
   useEffect(() => {
     if (!open || !toolId) return;
     let cancelled = false;
     void listToolPlatformModels(toolId)
       .then((opts) => {
-        if (!cancelled) setInjected({ toolId, opts });
+        if (cancelled) return;
+        setInjected({ toolId, opts });
+        const saved = savedModelRef.current;
+        if (saved.toolId && saved.toolId === toolId) {
+          const model = savedModelToApply(
+            saved.toolId,
+            saved.modelId,
+            loadToolModels(toolId),
+            opts.map((o) => o.id),
+          );
+          if (model) setModelId(model);
+          savedModelRef.current = { toolId: '', modelId: null };
+        }
       })
       .catch(() => {
         if (!cancelled) setInjected({ toolId, opts: [] });
@@ -1892,11 +1961,13 @@ function DefaultSettingsDialog({ open, onOpenChange }: { open: boolean; onOpenCh
 
   const save = () => {
     if (!toolId) return;
-    saveDefaultCreate({ toolId, modelId: modelId || null });
-    // 同步写穿后端 config.yaml（跨端副本）：微信桥 #en 的默认工具读这里。
-    // 失败静默：localStorage 仍是桌面端的事实来源，仅跨端能力降级。
-    void saveHubDefaultCreate(toolId, modelId || null).catch(() => {});
-    onOpenChange(false);
+    // 只写穿后端 config.yaml（唯一事实源）：localStorage 不再承载默认设置。
+    // 失败提示且不关窗——静默会诱导用户在显示已重置的表单上重存，级联清空。
+    void saveHubDefaultCreate(toolId, modelId || null)
+      .then(() => onOpenChange(false))
+      .catch((e: unknown) => {
+        useAppStore.getState().notify(t('ui.hub.default_save_failed', { err: backendError(e) }), 'error');
+      });
   };
 
   // 模型下拉选项：与 NewAgentDialog 同口径（注入清单按 toolId 键控）

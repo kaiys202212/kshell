@@ -8,9 +8,9 @@ import RequirementList from './RequirementList';
 import type { Requirement } from '../lib/api';
 import { tt } from '../test/i18n';
 import { useAppStore } from '../state/store';
-import { saveDefaultCreate } from '../lib/agenthubDefaults';
 
 const mocks = vi.hoisted(() => ({
+  getAgentHubSettings: vi.fn().mockResolvedValue({ enabled: true, heartbeat_minutes: 5, direct_patterns: null, default_tool: '', default_model: '', route_mode: 'auto' }),
   listRequirements: vi.fn(),
   addRequirement: vi.fn(),
   updateRequirement: vi.fn(),
@@ -499,8 +499,15 @@ describe('RequirementList', () => {
 
   // ---- 快捷开始（pending）与常显重开（会话失效） ----
 
-  it('pending 有 project：常显快捷开始按钮，点击调 dispatchRequirement（带默认派发配置）并提示成功', async () => {
-    saveDefaultCreate({ toolId: 'claude', modelId: null });
+  it('pending 有 project：常显快捷开始按钮，点击调 dispatchRequirement（三参，默认派发配置内部读后端）并提示成功', async () => {
+    mocks.getAgentHubSettings.mockResolvedValue({
+      enabled: true,
+      heartbeat_minutes: 5,
+      direct_patterns: null,
+      default_tool: 'claude',
+      default_model: '',
+      route_mode: 'auto',
+    });
     mocks.listRequirements.mockResolvedValue([
       req({ id: 'r1', text: '待派发文本', project: 'D:\\ws\\a' }),
     ]);
@@ -512,10 +519,7 @@ describe('RequirementList', () => {
 
     fireEvent.click(btn);
     await waitFor(() =>
-      expect(mocks.dispatchRequirement).toHaveBeenCalledWith('r1', '待派发文本', 'D:\\ws\\a', {
-        toolId: 'claude',
-        modelId: null,
-      }),
+      expect(mocks.dispatchRequirement).toHaveBeenCalledWith('r1', '待派发文本', 'D:\\ws\\a'),
     );
     await waitFor(() =>
       expect(
