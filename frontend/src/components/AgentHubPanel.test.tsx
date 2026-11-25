@@ -1694,6 +1694,46 @@ describe('AgentHubPanel', () => {
     });
   });
 
+  it('默认设置：注入清单早于设置返回且缓存为空时，已存裸名模型仍能预填', async () => {
+    // 评审场景：toolId 跨开合残留 → open 翻转即拉注入（先返回），settings 后到。
+    // settings.then 必须把已就绪的注入 ids 纳入判定域，否则裸名只在注入侧时显示不出。
+    api.getTools.mockResolvedValue([{ ...acpTool('codebuddy'), Name: 'CodeBuddy' }]);
+    api.listToolPlatformModels.mockResolvedValue([
+      { id: 'deepseek-v4.1-flash-1017', name: 'minekuai: deepseek-v4.1-flash-1017' },
+    ]);
+    // 缓存为空：只有注入侧能命中裸名
+    useAppStore.setState({ workspaces: [workspaceA] });
+    render(<AgentHubPanel />);
+    // 第一轮：正常打开关闭，让 toolId 残留为 codebuddy
+    seedBackendDefaults('codebuddy', 'deepseek-v4.1-flash-1017');
+    fireEvent.click(screen.getByRole('button', { name: tt('ui.hub.default_settings') }));
+    await waitFor(() =>
+      expect((screen.getByLabelText(tt('ui.hub.field_model')) as HTMLSelectElement).value).toBe('deepseek-v4.1-flash-1017'),
+    );
+    fireEvent.click(screen.getByRole('button', { name: tt('ui.hub.cancel') }));
+    // 第二轮：settings 挂起，注入先返回
+    let resolveSettings!: (v: { enabled: boolean; heartbeat_minutes: number; direct_patterns: null; default_tool: string; default_model: string; route_mode: string }) => void;
+    api.getAgentHubSettings.mockImplementation(
+      () =>
+        new Promise((res) => {
+          resolveSettings = res;
+        }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: tt('ui.hub.default_settings') }));
+    await waitFor(() => expect(screen.getByText(tt('ui.hub.default_settings_title'))).toBeTruthy());
+    resolveSettings({
+      enabled: true,
+      heartbeat_minutes: 5,
+      direct_patterns: null,
+      default_tool: 'codebuddy',
+      default_model: 'deepseek-v4.1-flash-1017',
+      route_mode: 'auto',
+    });
+    await waitFor(() =>
+      expect((screen.getByLabelText(tt('ui.hub.field_model')) as HTMLSelectElement).value).toBe('deepseek-v4.1-flash-1017'),
+    );
+  });
+
   it('默认设置：注入清单失败时按缓存宽松匹配预填', async () => {
     api.getTools.mockResolvedValue([{ ...acpTool('codebuddy'), Name: 'CodeBuddy' }]);
     seedBackendDefaults('codebuddy', 'deepseek-v4.1-flash-1017');

@@ -1903,6 +1903,15 @@ function DefaultSettingsDialog({ open, onOpenChange }: { open: boolean; onOpenCh
   // ⚙ 已存模型的待应用引用（与 NewAgentDialog 同语义）：注入清单就绪后回填
   // 一次即清，缓存只有 custom-local: 前缀形态时靠宽松匹配命中裸名。
   const savedModelRef = useRef<{ toolId: string; modelId: string | null }>({ toolId: '', modelId: null });
+  // 注入清单的镜像 ref：settings 回调读取最新注入状态（state 闭包不保证新鲜），
+  // 供「注入早于 settings 就绪」时把注入 ids 纳入预填判定域。
+  const injectedRef = useRef<{ toolId: string; opts: ToolModelOption[] }>({ toolId: '', opts: [] });
+
+  // 关闭时清 pending 引用：跨开合残留不得被下一轮回填。
+  useEffect(() => {
+    if (open) return;
+    savedModelRef.current = { toolId: '', modelId: null };
+  }, [open]);
 
   useEffect(() => {
     const opening = open && !prevOpenRef.current;
@@ -1921,9 +1930,16 @@ function DefaultSettingsDialog({ open, onOpenChange }: { open: boolean; onOpenCh
             const tool = defToolRaw && acp.some((x) => x.ID === defToolRaw) ? defToolRaw : '';
             setToolId(tool);
             savedModelRef.current = { toolId: tool, modelId: (s.default_model ?? '').trim() || null };
-            // 先按本地缓存宽松匹配预填（注入清单未就绪也能命中 custom-local: 形态）
-            const model = savedModelToApply(tool, savedModelRef.current.modelId, loadToolModels(tool), []);
-            if (model) setModelId(model);
+            // 注入清单可能早于 settings 就绪（toolId 跨开合残留触发过拉取）：
+            // 已就绪则把注入 ids 纳入判定域并就地完成应用（清 pending）；
+            // 未就绪先按缓存宽松匹配（能命中 custom-local: 形态），注入返回后
+            // 由 savedModelRef 回填补一次（裸名选项通常在注入侧）。无条件赋值
+            // （未命中置空）防止跨开合残留的旧 modelId 误导保存。
+            const injectedReady = injectedRef.current.toolId === tool;
+            const injectedIds = injectedReady ? injectedRef.current.opts.map((o) => o.id) : [];
+            const model = savedModelToApply(tool, savedModelRef.current.modelId, loadToolModels(tool), injectedIds);
+            setModelId(model ?? '');
+            if (injectedReady) savedModelRef.current = { toolId: '', modelId: null };
           })
           .catch(() => {});
       })
@@ -1939,6 +1955,7 @@ function DefaultSettingsDialog({ open, onOpenChange }: { open: boolean; onOpenCh
       .then((opts) => {
         if (cancelled) return;
         setInjected({ toolId, opts });
+        injectedRef.current = { toolId, opts };
         const saved = savedModelRef.current;
         if (saved.toolId && saved.toolId === toolId) {
           const model = savedModelToApply(
@@ -1952,7 +1969,10 @@ function DefaultSettingsDialog({ open, onOpenChange }: { open: boolean; onOpenCh
         }
       })
       .catch(() => {
-        if (!cancelled) setInjected({ toolId, opts: [] });
+        if (!cancelled) {
+          setInjected({ toolId, opts: [] });
+          injectedRef.current = { toolId, opts: [] };
+        }
       });
     return () => {
       cancelled = true;
