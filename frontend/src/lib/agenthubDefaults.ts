@@ -179,47 +179,23 @@ export function mostRecentCreatedWorkspace(
   return best;
 }
 
-// loadDefaultCreate 读取用户显式设置的默认 agent 配置；缺失、损坏或结构不完整时返回 null。
+// loadDefaultCreate 读取存量 defaultCreate 缓存（**迁移专用**）：单一事实源
+// 改造（2026-11-25）后业务代码不再读写该键，仅 App 启动时读取老用户残留做
+// 一次性写穿迁移；缺失、损坏或结构不完整时返回 null。
 export function loadDefaultCreate(): DefaultAgentCreate | null {
   const v = readJSON<Partial<DefaultAgentCreate>>(DEFAULT_CREATE_KEY);
   if (!v || typeof v.toolId !== 'string') return null;
   return { toolId: v.toolId, modelId: typeof v.modelId === 'string' ? v.modelId : null };
 }
 
-// saveDefaultCreate 保存用户显式设置的默认 agent 配置。
-export function saveDefaultCreate(v: DefaultAgentCreate): void {
-  writeJSON(DEFAULT_CREATE_KEY, v);
-}
-
-// DefaultCreateSettings 是后端 config.yaml agenthub.* 的读取形态（仅本文件用到的字段）。
-export interface DefaultCreateSettings {
-  default_tool: string;
-  default_model: string;
-}
-
-// DefaultCreateSyncPlan 是启动同步动作：mirror 写 localStorage 缓存，
-// writeThrough 把存量本地设置迁移到后端 config.yaml。
-export interface DefaultCreateSyncPlan {
-  mirror: DefaultAgentCreate | null;
-  writeThrough: DefaultAgentCreate | null;
-}
-
-// reconcileDefaultCreate 计算启动时的默认设置同步：config.yaml 是 ⚙ 默认
-// 设置的唯一权威（微信端也读它）。后端有值 → 镜像到 localStorage 供桌面端
-// 同步读取；后端为空且本地有旧值 → 迁移写穿，保持存量用户设置不丢。
-export function reconcileDefaultCreate(
-  settings: DefaultCreateSettings | null | undefined,
-  local: DefaultAgentCreate | null,
-): DefaultCreateSyncPlan {
-  const toolId = typeof settings?.default_tool === 'string' ? settings.default_tool.trim() : '';
-  const rawModel = typeof settings?.default_model === 'string' ? settings.default_model.trim() : '';
-  if (toolId) {
-    return { mirror: { toolId, modelId: rawModel || null }, writeThrough: null };
+// clearDefaultCreate 清除迁移缓存键：启动迁移（写穿后端或确认后端已有值）后
+// 调用，防止残留键与 config.yaml 分叉后再被误读。
+export function clearDefaultCreate(): void {
+  try {
+    localStorage.removeItem(DEFAULT_CREATE_KEY);
+  } catch {
+    // 清理失败静默：键残留只影响下次迁移判定，无行为损害
   }
-  if (local?.toolId) {
-    return { mirror: local, writeThrough: local };
-  }
-  return { mirror: null, writeThrough: null };
 }
 
 // ToolModelOption：模型下拉一项；id 用于 SetModel，name 用于展示（Cursor Auto 等）。

@@ -1,6 +1,7 @@
 // agenthubDefaults：新建 agent 默认值与模型列表缓存的 localStorage 读写测试。
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  clearDefaultCreate,
   isClaudeDefaultModel,
   lastModelForCreate,
   loadDefaultCreate,
@@ -11,11 +12,9 @@ import {
   mergeHubModelOptions,
   mostRecentCreatedWorkspace,
   normalizeCreateModel,
-  reconcileDefaultCreate,
   rememberChatModels,
   rememberLastModel,
   rememberPerToolLastModel,
-  saveDefaultCreate,
   saveLastCreate,
   saveToolModels,
 } from './agenthubDefaults';
@@ -263,7 +262,10 @@ describe('agenthubDefaults', () => {
         'kshell.agenthub.perToolLastModel',
         JSON.stringify({ claude: { modelId: 'default' } }),
       );
-      saveDefaultCreate({ toolId: 'claude', modelId: 'default' });
+      localStorage.setItem(
+        'kshell.agenthub.defaultCreate',
+        JSON.stringify({ toolId: 'claude', modelId: 'default' }),
+      );
       saveLastCreate({ wsPath: 'D:\\ws\\a', toolId: 'claude', modelId: 'default' });
       // 显式默认设置是 default → 跳过；按工具记忆也是 → 跳过；lastCreate 也是 → null
       expect(lastModelForCreate(loadDefaultCreate()?.modelId, 'claude')).toBeNull();
@@ -341,14 +343,14 @@ describe('agenthubDefaults', () => {
     });
   });
 
-  it('saveDefaultCreate 后 loadDefaultCreate 往返一致', () => {
-    const v = { toolId: 'claude', modelId: 'm2' };
-    saveDefaultCreate(v);
-    expect(loadDefaultCreate()).toEqual(v);
+  // loadDefaultCreate 现为迁移专用读：业务代码不再写该键，测试直接 setItem 造存量数据。
+  it('存量 defaultCreate 结构完整时原样读出', () => {
+    localStorage.setItem('kshell.agenthub.defaultCreate', JSON.stringify({ toolId: 'claude', modelId: 'm2' }));
+    expect(loadDefaultCreate()).toEqual({ toolId: 'claude', modelId: 'm2' });
   });
 
-  it('defaultCreate 的 modelId 为 null 时往返仍为 null', () => {
-    saveDefaultCreate({ toolId: 'codex', modelId: null });
+  it('存量 defaultCreate 的 modelId 为 null 时读出仍为 null', () => {
+    localStorage.setItem('kshell.agenthub.defaultCreate', JSON.stringify({ toolId: 'codex', modelId: null }));
     expect(loadDefaultCreate()).toEqual({ toolId: 'codex', modelId: null });
   });
 
@@ -363,7 +365,7 @@ describe('agenthubDefaults', () => {
   });
 
   it('清空后 loadDefaultCreate 返回 null', () => {
-    saveDefaultCreate({ toolId: 'claude', modelId: 'm2' });
+    localStorage.setItem('kshell.agenthub.defaultCreate', JSON.stringify({ toolId: 'claude', modelId: 'm2' }));
     localStorage.clear();
     expect(loadDefaultCreate()).toBeNull();
   });
@@ -373,43 +375,22 @@ describe('agenthubDefaults', () => {
     expect(loadDefaultCreate()).toEqual({ toolId: 'claude', modelId: null });
   });
 
-  it('saveDefaultCreate 在 localStorage 写入异常时静默不抛错', () => {
-    const spy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+  it('clearDefaultCreate 清除迁移缓存键', () => {
+    localStorage.setItem('kshell.agenthub.defaultCreate', JSON.stringify({ toolId: 'claude', modelId: null }));
+    clearDefaultCreate();
+    expect(loadDefaultCreate()).toBeNull();
+    expect(localStorage.getItem('kshell.agenthub.defaultCreate')).toBeNull();
+  });
+
+  it('clearDefaultCreate 在键不存在时不抛错', () => {
+    expect(() => clearDefaultCreate()).not.toThrow();
+  });
+
+  it('clearDefaultCreate 在 localStorage 异常时静默不抛错', () => {
+    const spy = vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => {
       throw new Error('quota');
     });
-    expect(() => saveDefaultCreate({ toolId: 'claude', modelId: null })).not.toThrow();
+    expect(() => clearDefaultCreate()).not.toThrow();
     spy.mockRestore();
-  });
-
-  it('reconcileDefaultCreate：config 有值时镜像到 localStorage（config 为权威）', () => {
-    expect(
-      reconcileDefaultCreate(
-        { default_tool: 'trae', default_model: 'm-x' },
-        { toolId: 'claude', modelId: 'm-local' },
-      ),
-    ).toEqual({ mirror: { toolId: 'trae', modelId: 'm-x' }, writeThrough: null });
-  });
-
-  it('reconcileDefaultCreate：config 只有工具时 modelId 为 null', () => {
-    expect(reconcileDefaultCreate({ default_tool: 'codex', default_model: '' }, null)).toEqual({
-      mirror: { toolId: 'codex', modelId: null },
-      writeThrough: null,
-    });
-  });
-
-  it('reconcileDefaultCreate：config 为空且本地有旧值时迁移写穿', () => {
-    const local = { toolId: 'claude', modelId: 'm1' };
-    expect(reconcileDefaultCreate({ default_tool: '', default_model: '' }, local)).toEqual({
-      mirror: local,
-      writeThrough: local,
-    });
-  });
-
-  it('reconcileDefaultCreate：两端都为空时不动', () => {
-    expect(reconcileDefaultCreate({ default_tool: '', default_model: '' }, null)).toEqual({
-      mirror: null,
-      writeThrough: null,
-    });
-    expect(reconcileDefaultCreate(null, null)).toEqual({ mirror: null, writeThrough: null });
   });
 });
