@@ -71,6 +71,8 @@ func (a *App) restoreCandidates() []chat.ModelView {
 
 // sessionModelFor 解析会话上次的真实模型裸名：
 //   - claude：按磁盘 JSONL 尾部上次真实助手模型；
+//   - codebuddy：按磁盘 JSONL 尾部上次真实助手模型（providerData.model，主
+//     agent 行优先，见 providers.CodeBuddyLastAssistantModel）；
 //   - opencode：OpenCode 的会话不记模型（resume 后 Current 恒为 agent 默认），
 //     改查 kshell 侧 state 记忆（SetChatModel 成功时落盘，见 session_model_state.go）；
 //   - 其他工具暂不提供，返回空串。
@@ -83,6 +85,11 @@ func (a *App) sessionModelFor(s providers.Session) string {
 			return ""
 		}
 		return providers.ClaudeLastAssistantModel(s.Path)
+	case "codebuddy":
+		if s.Path == "" {
+			return ""
+		}
+		return providers.CodeBuddyLastAssistantModel(s.Path)
 	case "opencode":
 		if s.ID == "" {
 			return ""
@@ -111,17 +118,25 @@ func openCodeExplicitModelID(sessionModel string) (string, bool) {
 
 // restoreSessionModel 在 ACP 恢复历史会话后尝试恢复上次模型：
 //   - claude：按磁盘 JSONL 尾部上次真实助手模型；
+//   - codebuddy：按磁盘 JSONL 尾部上次真实助手模型；
 //   - opencode：OpenCode 的会话不记模型（resume 后 Current 恒为 agent 默认），
 //     改查 kshell 侧 state 记忆（SetChatModel 成功时落盘，见 session_model_state.go）。
 //
-// 模型不在可用列表、与 Current 相同、解析失败或 SetModel 失败均静默跳过
-// ——激活本身已成功，不得挡用户继续对话。last 与列表仅点号/连字符差异时
-// 按列表规范 ID 恢复（见 resolveRestoreModelID）。
+// 会话自身解析不到模型（外部创建 / 无模型记录）时回落 ⚙ 默认模型，尽量对齐
+// 用户意图。模型不在可用列表、与 Current 相同、解析失败或 SetModel 失败均
+// 静默跳过——激活本身已成功，不得挡用户继续对话。last 与列表仅点号/连字符
+// 差异时按列表规范 ID 恢复（见 resolveRestoreModelID）；agent 侧注入条目带
+// 命名空间前缀（如 codebuddy 的 "custom-local:<m>"）时按 createModelTarget
+// 下发完整 ID（canonical 形态，Current 回报才能精确对齐）。
 func (a *App) restoreSessionModel(chatID, toolID, sessionID, sessionPath string) {
 	if chatID == "" {
 		return
 	}
 	last := a.sessionModelFor(providers.Session{ToolID: toolID, ID: sessionID, Path: sessionPath})
+	if last == "" {
+		// 本会话无自身模型记录：回落 ⚙ 默认模型（仅当该工具就是默认工具时生效）。
+		last = a.resolveCreateModelID(toolID, "")
+	}
 	if last == "" {
 		return
 	}
@@ -135,7 +150,7 @@ func (a *App) restoreSessionModel(chatID, toolID, sessionID, sessionPath string)
 		av = chat.ModelsView{Models: []chat.ModelView{}}
 	}
 	models := append(append([]chat.ModelView{}, av.Models...), a.restoreCandidates()...)
-	target := resolveRestoreModelID(last, models, av.Current)
+	target := createModelTarget(last, models, av.Current)
 	if target == "" {
 		return
 	}
