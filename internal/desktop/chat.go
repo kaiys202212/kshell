@@ -556,6 +556,12 @@ func (a *App) applyCreateModel(chatID, toolID, modelID string) {
 // 上报的完整 ID（canonical 形态，Current 回报才能精确对齐）。都不中返回 ""
 //（调用方降级）。
 func createModelTarget(modelID string, models []chat.ModelView, current string) string {
+	// claude 别名/裸名一律不回放：SetModel 对它无效，且会被字面下发网关（400）。
+	// resolveRestoreModelID 内已有该判定，但下面的 tailBareID 尾段匹配会绕过它，
+	// 故在统一出口再拦一次，保证任何候选形态都守得住这条不变量。
+	if providers.IsClaudeUnpinnableModel(modelID) {
+		return ""
+	}
 	if target := resolveRestoreModelID(modelID, models, current); target != "" {
 		return target
 	}

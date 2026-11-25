@@ -118,24 +118,28 @@ func openCodeExplicitModelID(sessionModel string) (string, bool) {
 
 // restoreSessionModel 在 ACP 恢复历史会话后尝试恢复上次模型：
 //   - claude：按磁盘 JSONL 尾部上次真实助手模型；
-//   - codebuddy：按磁盘 JSONL 尾部上次真实助手模型；
+//   - codebuddy：按磁盘 JSONL 尾部上次真实助手模型；会话自身解析不到时回落
+//     ⚙ 默认模型（仅 codebuddy，且仅当其就是默认工具时生效）——这正是
+//     「codebuddy 历史会话未对齐默认模型」的修复点；
 //   - opencode：OpenCode 的会话不记模型（resume 后 Current 恒为 agent 默认），
 //     改查 kshell 侧 state 记忆（SetChatModel 成功时落盘，见 session_model_state.go）。
 //
-// 会话自身解析不到模型（外部创建 / 无模型记录）时回落 ⚙ 默认模型，尽量对齐
-// 用户意图。模型不在可用列表、与 Current 相同、解析失败或 SetModel 失败均
-// 静默跳过——激活本身已成功，不得挡用户继续对话。last 与列表仅点号/连字符
-// 差异时按列表规范 ID 恢复（见 resolveRestoreModelID）；agent 侧注入条目带
-// 命名空间前缀（如 codebuddy 的 "custom-local:<m>"）时按 createModelTarget
-// 下发完整 ID（canonical 形态，Current 回报才能精确对齐）。
+// 模型不在可用列表、与 Current 相同、解析失败或 SetModel 失败均静默跳过
+// ——激活本身已成功，不得挡用户继续对话。last 与列表仅点号/连字符差异时
+// 按列表规范 ID 恢复（见 resolveRestoreModelID）；配置侧无同名裸名候选时，
+// 由 createModelTarget 的尾段匹配回落到 codebuddy agent 上报的命名空间 ID
+//（如 "custom-local:<m>"）。
 func (a *App) restoreSessionModel(chatID, toolID, sessionID, sessionPath string) {
 	if chatID == "" {
 		return
 	}
 	last := a.sessionModelFor(providers.Session{ToolID: toolID, ID: sessionID, Path: sessionPath})
 	if last == "" {
-		// 本会话无自身模型记录：回落 ⚙ 默认模型（仅当该工具就是默认工具时生效）。
-		last = a.resolveCreateModelID(toolID, "")
+		// 仅 codebuddy 回落 ⚙ 默认模型：claude/opencode 的既有恢复语义（无记录
+		// 即不切换）保持不变，避免对其它工具引入未预期的行为变更。
+		if toolID == "codebuddy" {
+			last = a.resolveCreateModelID(toolID, "")
+		}
 	}
 	if last == "" {
 		return
@@ -149,6 +153,10 @@ func (a *App) restoreSessionModel(chatID, toolID, sessionID, sessionPath string)
 	if !ok {
 		av = chat.ModelsView{Models: []chat.ModelView{}}
 	}
+	// 候选 = agent 上报条目 + 配置平台模型（裸名）。createModelTarget 先按
+	// resolveRestoreModelID 在整份列表里精确/宽松匹配——配置侧裸名命中即下发
+	// 裸名（codebuddy 实测接受）；仅当无配置候选命中时，才靠 tailBareID 尾段
+	// 匹配回落到 agent 上报的命名空间完整 ID（如 "custom-local:<m>"）。
 	models := append(append([]chat.ModelView{}, av.Models...), a.restoreCandidates()...)
 	target := createModelTarget(last, models, av.Current)
 	if target == "" {
