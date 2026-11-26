@@ -2,11 +2,14 @@
 
 package capture
 
-import "fmt"
+import (
+	"context"
+	"fmt"
+)
 
 // SelectRegion 非 Windows 空实现：Supported=false 时上层不会调用。
-func SelectRegion(initial Rect, hint string) (Rect, bool, error) {
-	_, _ = initial, hint
+func SelectRegion(ctx context.Context, initial Rect, hint string) (Rect, bool, error) {
+	_, _, _ = ctx, initial, hint
 	return Rect{}, false, fmt.Errorf("%w|框选层仅 Windows 支持", ErrUnsupported)
 }
 

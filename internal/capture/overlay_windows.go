@@ -3,7 +3,9 @@
 package capture
 
 import (
+	"context"
 	"fmt"
+	"image"
 	"log"
 	"runtime"
 	"sync"
@@ -51,6 +53,10 @@ const (
 	overlayHintPad    = 6
 	wdaExcludeCapture = 0x11
 )
+
+var postWindowClose = func(hwnd uintptr) {
+	procPostMessageW2.Call(hwnd, wmClose, 0, 0)
+}
 
 var (
 	procCreateWindowExW2         = modUser32.NewProc("CreateWindowExW")
@@ -119,6 +125,7 @@ var overlayState struct {
 	cur      point32
 	dragging bool
 	initial  Rect
+	monitors []Monitor
 	hint     string
 	vdW      int32
 	vdH      int32
@@ -130,9 +137,13 @@ var overlayState struct {
 var overlayClassOnce sync.Once
 
 // SelectRegion 弹出覆盖虚拟桌面的框选层，阻塞至确认/取消/Esc。
-func SelectRegion(initial Rect, hint string) (Rect, bool, error) {
+func SelectRegion(ctx context.Context, initial Rect, hint string) (Rect, bool, error) {
 	if initial.Empty() {
 		return Rect{}, false, fmt.Errorf("%w|初始选区为空", ErrInvalidRegion)
+	}
+	// 已取消的调用不得触碰原生窗口；否则入口后的立即取消会丢在 hwnd 创建前。
+	if err := ctx.Err(); err != nil {
+		return Rect{}, false, err
 	}
 	ms, err := enumMonitors()
 	if err != nil || len(ms) == 0 {
@@ -142,6 +153,9 @@ func SelectRegion(initial Rect, hint string) (Rect, bool, error) {
 	if virtual.Empty() {
 		virtual = initial
 	}
+	if err := ctx.Err(); err != nil {
+		return Rect{}, false, err
+	}
 
 	overlayState.mu.Lock()
 	overlayState.hwnd = 0
@@ -149,6 +163,7 @@ func SelectRegion(initial Rect, hint string) (Rect, bool, error) {
 	overlayState.start, overlayState.cur = point32{}, point32{}
 	overlayState.dragging = false
 	overlayState.initial = initial
+	overlayState.monitors = append([]Monitor(nil), ms...)
 	overlayState.hint = hint
 	overlayState.vdW, overlayState.vdH = int32(virtual.W), int32(virtual.H)
 	overlayState.region = Rect{}
@@ -159,31 +174,60 @@ func SelectRegion(initial Rect, hint string) (Rect, bool, error) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
-	hwnd, err := createOverlayWindow(virtual)
+	stopCancel := context.AfterFunc(ctx, CancelSelectRegion)
+	var hwnd uintptr
+	defer func() {
+		// 先停取消回调再清句柄；CancelSelectRegion 在同一把锁内 PostMessage，
+		// 因而回调不会在本轮返回后向新会话复用的 hwnd 发旧取消消息。
+		stopCancel()
+		overlayState.mu.Lock()
+		if overlayState.hwnd == hwnd {
+			overlayState.hwnd = 0
+		}
+		overlayState.mu.Unlock()
+	}()
+
+	hwnd, err = createOverlayWindow(virtual)
 	if err != nil {
 		return Rect{}, false, err
 	}
 	overlayState.mu.Lock()
+	if err := ctx.Err(); err != nil {
+		overlayState.mu.Unlock()
+		procDestroyWindow2.Call(hwnd)
+		return Rect{}, false, err
+	}
 	overlayState.hwnd = hwnd
 	overlayState.mu.Unlock()
+	// 发布 hwnd 后与显示前各检查一次；AfterFunc 负责覆盖其后的取消窗口期。
+	if err := ctx.Err(); err != nil {
+		procDestroyWindow2.Call(hwnd)
+		return Rect{}, false, err
+	}
 	procShowWindow2.Call(hwnd, swShow)
 	procSetForegroundWindow2.Call(hwnd)
 	procSetFocus2.Call(hwnd)
+	if err := ctx.Err(); err != nil {
+		procDestroyWindow2.Call(hwnd)
+		return Rect{}, false, err
+	}
 	runLoop2()
 
 	overlayState.mu.Lock()
-	overlayState.hwnd = 0
-	defer overlayState.mu.Unlock()
-	return overlayState.region, overlayState.ok, nil
+	region, ok := overlayState.region, overlayState.ok
+	overlayState.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return Rect{}, false, err
+	}
+	return region, ok, nil
 }
 
 // CancelSelectRegion 请求关闭当前框选层（等价 Esc；无框选进行时为空操作）。
 func CancelSelectRegion() {
 	overlayState.mu.Lock()
-	hwnd := overlayState.hwnd
-	overlayState.mu.Unlock()
-	if hwnd != 0 {
-		procPostMessageW2.Call(hwnd, wmClose, 0, 0)
+	defer overlayState.mu.Unlock()
+	if overlayState.hwnd != 0 {
+		procPostMessageW2.Call(overlayState.hwnd, wmClose, 0, 0)
 	}
 }
 
@@ -284,6 +328,11 @@ func overlayWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		procDestroyWindow2.Call(hwnd)
 		return 0
 	case wmDestroy:
+		overlayState.mu.Lock()
+		if overlayState.hwnd == hwnd {
+			overlayState.hwnd = 0
+		}
+		overlayState.mu.Unlock()
 		procPostQuitMessage2.Call(0)
 		return 0
 	}
@@ -303,13 +352,12 @@ func finishOverlay(hwnd uintptr, confirm bool) {
 	ok := false
 	if confirm {
 		s, c := overlayState.start, overlayState.cur
-		if absInt(int(c.X-s.X)) >= 8 || absInt(int(c.Y-s.Y)) >= 8 {
-			region = Normalize(int(s.X), int(s.Y), int(c.X), int(c.Y))
-			ok = true
-		} else {
-			region = overlayState.initial
-			ok = true
-		}
+		region, ok = selectionRect(
+			overlayState.initial,
+			overlayState.monitors,
+			image.Pt(int(s.X), int(s.Y)),
+			image.Pt(int(c.X), int(c.Y)),
+		)
 	}
 	overlayState.region = region
 	overlayState.ok = ok
@@ -364,12 +412,14 @@ func paintOverlay(hwnd uintptr) {
 
 // stopBar 是录制期间的悬浮停止条实现：独立置顶窗口，点击任意处停止。
 type stopBar struct {
-	hwnd    uintptr
-	rect    Rect
-	started time.Time
-	limit   time.Duration
-	onStop  func()
-	closed  chan struct{}
+	mu        sync.Mutex
+	hwnd      uintptr
+	closeOnce sync.Once
+	rect      Rect
+	started   time.Time
+	limit     time.Duration
+	onStop    func()
+	closed    chan struct{}
 }
 
 // NewStopBar 创建停止条并启动其消息循环（后台 goroutine）。
@@ -395,10 +445,28 @@ func NewStopBar(opts StopBarOptions) (StopBar, error) {
 func (b *stopBar) Rect() Rect { return b.rect }
 
 func (b *stopBar) Close() {
-	if b.hwnd != 0 {
-		procPostMessageW2.Call(b.hwnd, wmClose, 0, 0)
-	}
+	b.closeOnce.Do(func() {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		if b.hwnd != 0 {
+			postWindowClose(b.hwnd)
+		}
+	})
 	<-b.closed
+}
+
+// clearHWND 在 WM_DESTROY/消息泵退出时同时摘除有效映射与实例句柄。
+func (b *stopBar) clearHWND(hwnd uintptr) {
+	stopBarMu.Lock()
+	if stopBars[hwnd] == b {
+		delete(stopBars, hwnd)
+	}
+	stopBarMu.Unlock()
+	b.mu.Lock()
+	if b.hwnd == hwnd {
+		b.hwnd = 0
+	}
+	b.mu.Unlock()
 }
 
 // 停止条窗口类只注册一次（类名固定，重复注册会被 Win32 拒绝并静默复用旧类），
@@ -438,7 +506,9 @@ func (b *stopBar) loop(ready chan<- error) {
 		ready <- fmt.Errorf("%w|创建停止条失败: %v", ErrCaptureFailed, err)
 		return
 	}
+	b.mu.Lock()
 	b.hwnd = hwnd
+	b.mu.Unlock()
 	stopBarMu.Lock()
 	stopBars[hwnd] = b
 	stopBarMu.Unlock()
@@ -449,11 +519,7 @@ func (b *stopBar) loop(ready chan<- error) {
 	runLoop2()
 	// 二次清理：GetMessage 异常返回（-1）时不会走 WM_DESTROY，避免 hwnd 复用后
 	// 派发到旧实例。
-	stopBarMu.Lock()
-	if stopBars[hwnd] == b {
-		delete(stopBars, hwnd)
-	}
-	stopBarMu.Unlock()
+	b.clearHWND(hwnd)
 }
 
 // stopBarWndProcImpl 是包级单例回调：按 hwnd 找到实例再分发，未注册的
@@ -466,11 +532,10 @@ func stopBarWndProcImpl(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintpt
 		r, _, _ := procDefWindowProcW2.Call(hwnd, uintptr(msg), wParam, lParam)
 		return r
 	}
-	return b.handle(msg, wParam, lParam)
+	return b.handle(hwnd, msg, wParam, lParam)
 }
 
-func (b *stopBar) handle(msg uint32, wParam, lParam uintptr) uintptr {
-	hwnd := b.hwnd
+func (b *stopBar) handle(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	switch msg {
 	case wmEraseBkgnd:
 		return 1
@@ -491,9 +556,7 @@ func (b *stopBar) handle(msg uint32, wParam, lParam uintptr) uintptr {
 		return 0
 	case wmDestroy:
 		procKillTimer2.Call(hwnd, stopBarTimerID)
-		stopBarMu.Lock()
-		delete(stopBars, hwnd)
-		stopBarMu.Unlock()
+		b.clearHWND(hwnd)
 		procPostQuitMessage2.Call(0)
 		return 0
 	}

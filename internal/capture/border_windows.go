@@ -27,6 +27,7 @@ const (
 var procUpdateWindow = modUser32.NewProc("UpdateWindow")
 
 type regionBorder struct {
+	mu        sync.Mutex
 	outer     Rect
 	thickness int
 	hwnd      uintptr
@@ -58,11 +59,27 @@ func NewRegionBorder(opts RegionBorderOptions) (RegionBorder, error) {
 
 func (b *regionBorder) Close() {
 	b.closeOnce.Do(func() {
+		b.mu.Lock()
+		defer b.mu.Unlock()
 		if b.hwnd != 0 {
-			procPostMessageW2.Call(b.hwnd, wmClose, 0, 0)
+			postWindowClose(b.hwnd)
 		}
 	})
 	<-b.closed
+}
+
+// clearHWND 在 WM_DESTROY/消息泵退出时同时摘除有效映射与实例句柄。
+func (b *regionBorder) clearHWND(hwnd uintptr) {
+	borderMu.Lock()
+	if borders[hwnd] == b {
+		delete(borders, hwnd)
+	}
+	borderMu.Unlock()
+	b.mu.Lock()
+	if b.hwnd == hwnd {
+		b.hwnd = 0
+	}
+	b.mu.Unlock()
 }
 
 // 边框窗口类只注册一次，消息按 hwnd 分发到实例（同停止条范式，
@@ -101,7 +118,9 @@ func (b *regionBorder) loop(ready chan<- error) {
 		ready <- fmt.Errorf("%w|创建录制边框失败: %v", ErrCaptureFailed, err)
 		return
 	}
+	b.mu.Lock()
 	b.hwnd = hwnd
+	b.mu.Unlock()
 	borderMu.Lock()
 	borders[hwnd] = b
 	borderMu.Unlock()
@@ -110,9 +129,7 @@ func (b *regionBorder) loop(ready chan<- error) {
 	if r, _, err := procSetLayeredWindowAttrs.Call(hwnd, borderKeyColor, 0, lwaColorKey); r == 0 {
 		// 先摘映射再销毁：否则 WM_DESTROY 会往本线程 PostQuitMessage，
 		// 线程被复用后可能污染下一个消息泵。
-		borderMu.Lock()
-		delete(borders, hwnd)
-		borderMu.Unlock()
+		b.clearHWND(hwnd)
 		procDestroyWindow2.Call(hwnd)
 		ready <- fmt.Errorf("%w|设置边框透明失败: %v", ErrCaptureFailed, err)
 		return
@@ -127,11 +144,7 @@ func (b *regionBorder) loop(ready chan<- error) {
 	procUpdateWindow.Call(hwnd)
 	ready <- nil
 	runLoop2()
-	borderMu.Lock()
-	if borders[hwnd] == b {
-		delete(borders, hwnd)
-	}
-	borderMu.Unlock()
+	b.clearHWND(hwnd)
 }
 
 func borderWndProcImpl(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
@@ -142,11 +155,10 @@ func borderWndProcImpl(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr
 		r, _, _ := procDefWindowProcW2.Call(hwnd, uintptr(msg), wParam, lParam)
 		return r
 	}
-	return b.handle(msg, wParam, lParam)
+	return b.handle(hwnd, msg, wParam, lParam)
 }
 
-func (b *regionBorder) handle(msg uint32, wParam, lParam uintptr) uintptr {
-	hwnd := b.hwnd
+func (b *regionBorder) handle(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	switch msg {
 	case wmEraseBkgnd:
 		return 1
@@ -157,9 +169,7 @@ func (b *regionBorder) handle(msg uint32, wParam, lParam uintptr) uintptr {
 		procDestroyWindow2.Call(hwnd)
 		return 0
 	case wmDestroy:
-		borderMu.Lock()
-		delete(borders, hwnd)
-		borderMu.Unlock()
+		b.clearHWND(hwnd)
 		procPostQuitMessage2.Call(0)
 		return 0
 	}

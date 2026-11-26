@@ -131,11 +131,14 @@ func (a *App) currentCaptureState() string {
 // beginCapture 抢占状态机：仅 idle → 目标状态；其它状态返回 errCaptureBusy。
 func (a *App) beginCapture(target string) error {
 	a.captureMu.Lock()
-	defer a.captureMu.Unlock()
 	if a.captureState != "" && a.captureState != CaptureStateIdle {
+		a.captureMu.Unlock()
 		return errCaptureBusy
 	}
 	a.captureState = target
+	a.captureMu.Unlock()
+	// 状态先落地再推送，且不得持锁调用 Emit（前端可能同步回调绑定方法）。
+	a.emitCaptureStatus()
 	return nil
 }
 

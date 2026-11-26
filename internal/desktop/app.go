@@ -262,6 +262,10 @@ type App struct {
 	// captureState 是 idle/selecting/recording/finalizing 的当前值（见 capture.go）。
 	captureMu    sync.Mutex
 	captureState string
+	// selectionCtx/selectionCancel 标识并取消当前框选会话；取消只发信号，
+	// 状态仍保持 selecting，待原生 selector 真正退出后再回 idle。
+	selectionCtx    context.Context
+	selectionCancel context.CancelFunc
 	// gif 是当前录制会话（nil = 空闲）；captureMu 保护。
 	gif *gifRecording
 }

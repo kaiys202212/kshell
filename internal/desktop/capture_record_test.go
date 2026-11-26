@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -53,7 +54,7 @@ func stubRecordDeps(t *testing.T, frameErr error, selectOK bool, bar *fakeStopBa
 	origSys := captureSystem
 
 	region := capture.Rect{X: 0, Y: 0, W: 32, H: 24}
-	captureSelectRegion = func(initial capture.Rect, hint string) (capture.Rect, bool, error) {
+	captureSelectRegion = func(ctx context.Context, initial capture.Rect, hint string) (capture.Rect, bool, error) {
 		return region, selectOK, nil
 	}
 	newStopBar = func(opts capture.StopBarOptions) (capture.StopBar, error) {
@@ -202,6 +203,51 @@ func TestGifRecordingContinuesWhenBorderFails(t *testing.T) {
 	}
 }
 
+func TestCaptureGifRegionEmitsSelectingBeforeSelector(t *testing.T) {
+	bar := &fakeStopBar{}
+	border := &fakeRegionBorder{}
+	stubRecordDeps(t, nil, false, bar, border)
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	captureSelectRegion = func(ctx context.Context, initial capture.Rect, hint string) (capture.Rect, bool, error) {
+		close(entered)
+		<-release
+		return capture.Rect{}, false, nil
+	}
+	a := recordTestApp(t, t.TempDir())
+	status := make(chan CaptureSettingsView, 1)
+	a.opts.Emit = func(name string, data ...any) {
+		if name != "capture:status" || len(data) == 0 {
+			return
+		}
+		if view, ok := data[0].(CaptureSettingsView); ok && view.State == CaptureStateSelecting {
+			select {
+			case status <- view:
+			default:
+			}
+		}
+	}
+
+	if err := a.CaptureGifRegion(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		close(release)
+		t.Fatal("录制未进入阻塞框选")
+	}
+	select {
+	case <-status:
+	case <-time.After(500 * time.Millisecond):
+		close(release)
+		waitState(t, a, CaptureStateIdle, 2*time.Second)
+		t.Fatal("框选已阻塞，但未先收到 selecting 状态事件")
+	}
+	close(release)
+	waitState(t, a, CaptureStateIdle, 2*time.Second)
+}
+
 func TestGifRecordingCancelSelection(t *testing.T) {
 	dir := t.TempDir()
 	bar := &fakeStopBar{}
@@ -219,6 +265,138 @@ func TestGifRecordingCancelSelection(t *testing.T) {
 	}
 	if border.closed != 0 {
 		t.Fatal("取消框选不应创建/关闭录制边框")
+	}
+	files, _ := os.ReadDir(dir)
+	for _, f := range files {
+		if strings.HasSuffix(f.Name(), ".gif") || strings.HasSuffix(f.Name(), ".part") {
+			t.Fatalf("取消不应生成文件: %s", f.Name())
+		}
+	}
+}
+
+func TestCancelCaptureSelectionImmediatelyAfterEntry(t *testing.T) {
+	dir := t.TempDir()
+	bar := &fakeStopBar{}
+	border := &fakeRegionBorder{}
+	bundle := stubRecordDeps(t, nil, false, bar, border)
+	entered := make(chan struct{})
+	cancelled := make(chan struct{})
+	release := make(chan struct{})
+	captureSelectRegion = func(ctx context.Context, initial capture.Rect, hint string) (capture.Rect, bool, error) {
+		close(entered)
+		<-ctx.Done()
+		close(cancelled)
+		<-release
+		return capture.Rect{}, false, nil
+	}
+	a := recordTestApp(t, dir)
+	var mu sync.Mutex
+	doneEvents := 0
+	a.opts.Emit = func(name string, data ...any) {
+		if name == "capture:done" {
+			mu.Lock()
+			doneEvents++
+			mu.Unlock()
+		}
+	}
+
+	if err := a.CaptureGifRegion(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		close(release)
+		t.Fatal("未进入框选")
+	}
+	if err := a.CancelCaptureSelection(); err != nil {
+		close(release)
+		t.Fatalf("CancelCaptureSelection: %v", err)
+	}
+	select {
+	case <-cancelled:
+	case <-time.After(2 * time.Second):
+		close(release)
+		t.Fatal("框选上下文未取消")
+	}
+	if got := a.currentCaptureState(); got != CaptureStateSelecting {
+		close(release)
+		t.Fatalf("selector 退出前状态 = %s, want selecting", got)
+	}
+	if err := a.CancelGifRegion(); err != nil {
+		close(release)
+		t.Fatalf("兼容取消入口应可重复调用: %v", err)
+	}
+	close(release)
+	waitState(t, a, CaptureStateIdle, 2*time.Second)
+
+	mu.Lock()
+	gotDone := doneEvents
+	mu.Unlock()
+	if gotDone != 0 || len(bundle.Files) != 0 {
+		t.Fatalf("取消不应产出结果: done=%d clipboard=%v", gotDone, bundle.Files)
+	}
+	files, _ := os.ReadDir(dir)
+	for _, f := range files {
+		if strings.HasSuffix(f.Name(), ".gif") || strings.HasSuffix(f.Name(), ".part") {
+			t.Fatalf("取消不应生成文件: %s", f.Name())
+		}
+	}
+}
+
+func TestCancelCaptureSelectionAfterSelectorBeforeRecording(t *testing.T) {
+	dir := t.TempDir()
+	bar := &fakeStopBar{}
+	border := &fakeRegionBorder{}
+	bundle := stubRecordDeps(t, nil, true, bar, border)
+	barEntered := make(chan struct{})
+	releaseBar := make(chan struct{})
+	newStopBar = func(opts capture.StopBarOptions) (capture.StopBar, error) {
+		bar.rect = opts.Rect
+		close(barEntered)
+		<-releaseBar
+		return bar, nil
+	}
+	a := recordTestApp(t, dir)
+	var mu sync.Mutex
+	doneEvents := 0
+	a.opts.Emit = func(name string, data ...any) {
+		if name == "capture:done" {
+			mu.Lock()
+			doneEvents++
+			mu.Unlock()
+		}
+	}
+
+	if err := a.CaptureGifRegion(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-barEntered:
+	case <-time.After(2 * time.Second):
+		close(releaseBar)
+		t.Fatal("selector 返回后未进入录制准备")
+	}
+	if got := a.currentCaptureState(); got != CaptureStateSelecting {
+		close(releaseBar)
+		t.Fatalf("录制提交前状态 = %s, want selecting", got)
+	}
+	if err := a.CancelCaptureSelection(); err != nil {
+		close(releaseBar)
+		t.Fatalf("CancelCaptureSelection: %v", err)
+	}
+	if got := a.currentCaptureState(); got != CaptureStateSelecting {
+		close(releaseBar)
+		t.Fatalf("取消后准备阶段状态 = %s, want selecting", got)
+	}
+	close(releaseBar)
+	waitState(t, a, CaptureStateIdle, 2*time.Second)
+
+	mu.Lock()
+	gotDone := doneEvents
+	mu.Unlock()
+	if gotDone != 0 || len(bundle.Files) != 0 {
+		t.Fatalf("取消不应产出结果: done=%d clipboard=%v", gotDone, bundle.Files)
 	}
 	files, _ := os.ReadDir(dir)
 	for _, f := range files {

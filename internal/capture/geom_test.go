@@ -74,6 +74,29 @@ func TestMonitorAt(t *testing.T) {
 	}
 }
 
+func TestSelectionRect(t *testing.T) {
+	initial := Rect{X: 0, Y: 0, W: 100, H: 100}
+	secondary := Rect{X: 200, Y: 0, W: 120, H: 90}
+	ms := []Monitor{{Bounds: initial, Primary: true}, {Bounds: secondary}}
+	tests := []struct {
+		name       string
+		start, cur image.Point
+		want       Rect
+	}{
+		{name: "单击副屏", start: image.Pt(250, 40), cur: image.Pt(252, 43), want: secondary},
+		{name: "空隙回落初始屏", start: image.Pt(150, 40), cur: image.Pt(150, 40), want: initial},
+		{name: "反向拖拽", start: image.Pt(250, 80), cur: image.Pt(230, 60), want: Rect{X: 230, Y: 60, W: 20, H: 20}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok := selectionRect(initial, ms, tt.start, tt.cur)
+			if !ok || got != tt.want {
+				t.Fatalf("selectionRect() = %+v, %v, want %+v, true", got, ok, tt.want)
+			}
+		})
+	}
+}
+
 func TestPlaceStopBarPrefersBelow(t *testing.T) {
 	virtual := Rect{X: 0, Y: 0, W: 1920, H: 1080}
 	region := Rect{X: 100, Y: 100, W: 400, H: 300}

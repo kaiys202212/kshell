@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/yangk/kshell/internal/capture"
 	"github.com/yangk/kshell/internal/config"
@@ -18,10 +19,12 @@ import (
 
 // fakeCapturer 返回固定帧，避免测试触碰真实屏幕。
 type fakeCapturer struct {
-	monitors   []capture.Monitor
-	pos        image.Point
-	err        error // Monitors/CursorPosition 失败
-	captureErr error // 仅抓帧失败（录制丢帧路径用）
+	monitors       []capture.Monitor
+	pos            image.Point
+	err            error // Monitors/CursorPosition 失败
+	captureErr     error // 仅抓帧失败（录制丢帧路径用）
+	captureEntered chan struct{}
+	captureRelease chan struct{}
 }
 
 func (f fakeCapturer) Monitors() ([]capture.Monitor, error) {
@@ -34,6 +37,12 @@ func (f fakeCapturer) Monitors() ([]capture.Monitor, error) {
 func (f fakeCapturer) CursorPosition() (image.Point, error) { return f.pos, f.err }
 
 func (f fakeCapturer) Capture(r capture.Rect, _ bool) (*capture.Frame, error) {
+	if f.captureEntered != nil {
+		close(f.captureEntered)
+	}
+	if f.captureRelease != nil {
+		<-f.captureRelease
+	}
 	if f.captureErr != nil {
 		return nil, f.captureErr
 	}
@@ -142,6 +151,56 @@ func TestCaptureScreenshotWritesFileAndClipboard(t *testing.T) {
 	}
 	if !foundDone {
 		t.Fatalf("未推送 capture:done: %v", *events)
+	}
+}
+
+func TestCaptureScreenshotEmitsCapturingBeforeFrame(t *testing.T) {
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	stubCapture(t, fakeCapturer{
+		monitors:       monPrimary(),
+		pos:            image.Pt(5, 5),
+		captureEntered: entered,
+		captureRelease: release,
+	}, nil, nil)
+	a, _, _ := captureTestApp(t, t.TempDir())
+	status := make(chan CaptureSettingsView, 1)
+	a.opts.Emit = func(name string, data ...any) {
+		if name != "capture:status" || len(data) == 0 {
+			return
+		}
+		if view, ok := data[0].(CaptureSettingsView); ok && view.State == CaptureStateCapturing {
+			select {
+			case status <- view:
+			default:
+			}
+		}
+	}
+
+	type outcome struct {
+		err error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		_, err := a.CaptureScreenshot()
+		done <- outcome{err: err}
+	}()
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		close(release)
+		t.Fatal("截图未进入阻塞抓帧")
+	}
+	select {
+	case <-status:
+	case <-time.After(500 * time.Millisecond):
+		close(release)
+		<-done
+		t.Fatal("抓帧已阻塞，但未先收到 capturing 状态事件")
+	}
+	close(release)
+	if got := <-done; got.err != nil {
+		t.Fatalf("CaptureScreenshot: %v", got.err)
 	}
 }
 

@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"image"
@@ -82,20 +83,53 @@ func (a *App) CaptureGifRegion() error {
 	if !cfg.Enabled {
 		return errCaptureDisabled
 	}
-	if err := a.beginCapture(CaptureStateSelecting); err != nil {
+	ctx, err := a.beginCaptureSelection()
+	if err != nil {
 		return err
 	}
-	go a.gifSelectFlow(cfg)
+	go a.gifSelectFlow(ctx, cfg)
 	return nil
 }
 
-// CancelGifRegion 取消进行中的框选（等价 Esc）。
-func (a *App) CancelGifRegion() error {
-	if a.currentCaptureState() != CaptureStateSelecting {
+// beginCaptureSelection 原子抢占 selecting 并登记本轮取消句柄，避免状态事件
+// 已发出但 cancel 尚未装配的入口竞态。
+func (a *App) beginCaptureSelection() (context.Context, error) {
+	ctx, cancel := context.WithCancel(context.Background())
+	a.captureMu.Lock()
+	if a.captureState != "" && a.captureState != CaptureStateIdle {
+		a.captureMu.Unlock()
+		cancel()
+		return nil, errCaptureBusy
+	}
+	a.captureState = CaptureStateSelecting
+	a.selectionCtx = ctx
+	a.selectionCancel = cancel
+	a.captureMu.Unlock()
+	a.emitCaptureStatus()
+	return ctx, nil
+}
+
+// CancelCaptureSelection 取消当前框选；状态保持 selecting，直到 selector 退出。
+func (a *App) CancelCaptureSelection() error {
+	a.captureMu.Lock()
+	if a.captureState != CaptureStateSelecting {
+		a.captureMu.Unlock()
 		return errCaptureNotSelecting
 	}
-	capture.CancelSelectRegion()
+	cancel := a.selectionCancel
+	a.captureMu.Unlock()
+	if cancel != nil {
+		cancel()
+	} else {
+		// 兼容极早期/手工装配状态；正常入口一定存在 selectionCancel。
+		capture.CancelSelectRegion()
+	}
 	return nil
+}
+
+// CancelGifRegion 保留旧绑定名，行为委托给通用框选取消入口。
+func (a *App) CancelGifRegion() error {
+	return a.CancelCaptureSelection()
 }
 
 // StopGifRecording 请求停止录制；收尾异步完成，结果经 capture:done 推送。
@@ -124,7 +158,7 @@ func (a *App) abortCaptureOnShutdown() {
 	a.captureMu.Unlock()
 	switch state {
 	case CaptureStateSelecting:
-		capture.CancelSelectRegion()
+		_ = a.CancelCaptureSelection()
 	case CaptureStateRecording, CaptureStateFinalizing:
 		if rec == nil {
 			return
@@ -156,19 +190,21 @@ func (a *App) onGifHotkey() {
 }
 
 // gifSelectFlow 隐藏主窗 → 框选 → 启动录制。
-// 主窗必须保持隐藏到录制收尾（设计决策 8「入口隐藏」）：恢复动作登记在
-// 录制会话上，由 finishGif / abortGif 统一调用，避免录进 kshell 自身。
-func (a *App) gifSelectFlow(cfg config.CaptureConfig) {
+// 主窗必须保持隐藏到录制收尾（设计决策 8「入口隐藏」）：成功时恢复动作移交
+// finishGif，失败/取消则由本函数 defer 恢复，避免录进 kshell 自身。
+func (a *App) gifSelectFlow(ctx context.Context, cfg config.CaptureConfig) {
 	restore := a.hideForCapture(cfg)
 	finished := false
 	defer func() {
 		if !finished {
+			// 先恢复本轮窗口再释放状态，旧会话的收尾不会落进新会话。
 			restore()
+			a.finishCaptureSelection(ctx)
 		}
 	}()
 
-	if a.currentCaptureState() != CaptureStateSelecting {
-		return // 期间已被取消/退出
+	if ctx.Err() != nil || !a.captureSelectionCurrent(ctx) {
+		return
 	}
 	sys := captureSystem()
 	ms, err := sys.Monitors()
@@ -190,33 +226,66 @@ func (a *App) gifSelectFlow(cfg config.CaptureConfig) {
 		return
 	}
 
-	region, ok, err := captureSelectRegion(initial, applang.T("overlay.capture_hint"))
+	region, ok, err := captureSelectRegion(ctx, initial, applang.T("overlay.capture_hint"))
+	// selector 返回后、创建任何录制产物前，同时核对取消信号和会话身份。
+	if ctx.Err() != nil || !a.captureSelectionCurrent(ctx) {
+		return
+	}
 	if err != nil {
 		a.abortGif(err)
 		return
 	}
 	if !ok || region.Empty() {
-		a.setCaptureState(CaptureStateIdle)
 		return
 	}
-	if err := a.startGifRecording(cfg, region, ms, restore); err != nil {
-		a.abortGif(err)
+	if err := a.startGifRecording(ctx, cfg, region, ms, restore); err != nil {
+		if ctx.Err() == nil && a.captureSelectionCurrent(ctx) {
+			a.abortGif(err)
+		}
 		return
 	}
 	finished = true // 隐藏状态转交给录制会话，由 finishGif 恢复
 }
 
-// abortGif 失败收口：回到 idle 并通知。
+func (a *App) captureSelectionCurrent(ctx context.Context) bool {
+	a.captureMu.Lock()
+	defer a.captureMu.Unlock()
+	return a.captureState == CaptureStateSelecting && a.selectionCtx == ctx
+}
+
+func (a *App) finishCaptureSelection(ctx context.Context) {
+	a.captureMu.Lock()
+	if a.captureState != CaptureStateSelecting || a.selectionCtx != ctx {
+		a.captureMu.Unlock()
+		return
+	}
+	cancel := a.selectionCancel
+	a.captureState = CaptureStateIdle
+	a.selectionCtx = nil
+	a.selectionCancel = nil
+	a.captureMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	a.emitCaptureStatus()
+}
+
+// abortGif 记录并通知失败；状态由 gifSelectFlow 在窗口恢复后统一收口。
 func (a *App) abortGif(err error) {
 	log.Printf("GIF 录制失败: %v", err)
-	a.setCaptureState(CaptureStateIdle)
 	a.reportCaptureError("gif", err)
 }
 
 // startGifRecording 建立文件/编码器/停止条并启动采集循环。
 // restore 移交录制会话负责（成功时由 finishGif 调用）；失败路径由
 // gifSelectFlow 的 defer 统一恢复，此处不回滚，避免重复恢复。
-func (a *App) startGifRecording(cfg config.CaptureConfig, region capture.Rect, ms []capture.Monitor, restore func()) error {
+func (a *App) startGifRecording(ctx context.Context, cfg config.CaptureConfig, region capture.Rect, ms []capture.Monitor, restore func()) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !a.captureSelectionCurrent(ctx) {
+		return context.Canceled
+	}
 	dir := a.captureDir(cfg)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("err.capture.output_dir_unwritable|%s", err.Error())
@@ -283,8 +352,28 @@ func (a *App) startGifRecording(cfg config.CaptureConfig, region capture.Rect, m
 	}
 
 	a.captureMu.Lock()
+	if ctx.Err() != nil || a.captureState != CaptureStateSelecting || a.selectionCtx != ctx {
+		a.captureMu.Unlock()
+		// 取消发生在 selector 返回之后、recording 提交之前：撤掉已准备的资源，
+		// 不启动采集循环，也不能留下 .part、剪贴板或 capture:done。
+		_ = w.Close()
+		_ = f.Close()
+		if rec.bar != nil {
+			rec.bar.Close()
+		}
+		if rec.border != nil {
+			rec.border.Close()
+		}
+		_ = os.Remove(rec.partPath)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return context.Canceled
+	}
 	a.gif = rec
 	a.captureState = CaptureStateRecording
+	a.selectionCtx = nil
+	a.selectionCancel = nil
 	a.captureMu.Unlock()
 	a.emitCaptureStatus()
 

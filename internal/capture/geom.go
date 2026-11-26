@@ -53,6 +53,18 @@ func Normalize(ax, ay, bx, by int) Rect {
 	return Rect{X: x0, Y: y0, W: absInt(bx - ax), H: absInt(by - ay)}
 }
 
+// selectionRect 结算本轮框选：有效拖拽保留选区，单击则选实际点击的显示器；
+// 点击落在显示器之间的空隙时才回落到进入框选时的 initial。
+func selectionRect(initial Rect, ms []Monitor, start, cur image.Point) (Rect, bool) {
+	if absInt(cur.X-start.X) >= 8 || absInt(cur.Y-start.Y) >= 8 {
+		return Normalize(start.X, start.Y, cur.X, cur.Y), true
+	}
+	if mon, ok := MonitorAt(ms, start); ok {
+		return mon.Bounds, true
+	}
+	return initial, true
+}
+
 // UnionMonitors 返回所有显示器的外接矩形（虚拟桌面）；空列表返回零矩形。
 func UnionMonitors(ms []Monitor) Rect {
 	var out Rect
