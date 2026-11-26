@@ -58,6 +58,24 @@ var postWindowClose = func(hwnd uintptr) {
 	procPostMessageW2.Call(hwnd, wmClose, 0, 0)
 }
 
+// 覆盖层原生边界抽象：生产仍走同一组 Win32 调用，测试可替换消息泵，
+// 精确覆盖「窗口已创建但消息泵尚未运行」的取消竞态。
+var (
+	overlayEnumMonitors = enumMonitors
+	overlayCreateWindow = createOverlayWindow
+	overlayShowWindow   = func(hwnd uintptr) {
+		procShowWindow2.Call(hwnd, swShow)
+		procSetForegroundWindow2.Call(hwnd)
+		procSetFocus2.Call(hwnd)
+	}
+	overlayDestroyWindow = func(hwnd uintptr) { procDestroyWindow2.Call(hwnd) }
+	overlayPostQuit      = func() { procPostQuitMessage2.Call(0) }
+	overlayRunLoop       = runLoop2
+	overlayAfterFunc     = context.AfterFunc
+	overlayBeforeShow    = func() {}
+	overlayBeforeCancel  = func() {}
+)
+
 var (
 	procCreateWindowExW2         = modUser32.NewProc("CreateWindowExW")
 	procDefWindowProcW2          = modUser32.NewProc("DefWindowProcW")
@@ -117,21 +135,23 @@ type wndClassEx2 struct {
 
 // overlayState 是覆盖层的单例状态（同一时刻只允许一个框选会话）。
 var overlayState struct {
-	mu       sync.Mutex
-	hwnd     uintptr
-	originX  int32
-	originY  int32
-	start    point32
-	cur      point32
-	dragging bool
-	initial  Rect
-	monitors []Monitor
-	hint     string
-	vdW      int32
-	vdH      int32
-	region   Rect
-	ok       bool
-	finished bool
+	mu          sync.Mutex
+	hwnd        uintptr
+	generation  uint64
+	closePosted bool
+	originX     int32
+	originY     int32
+	start       point32
+	cur         point32
+	dragging    bool
+	initial     Rect
+	monitors    []Monitor
+	hint        string
+	vdW         int32
+	vdH         int32
+	region      Rect
+	ok          bool
+	finished    bool
 }
 
 var overlayClassOnce sync.Once
@@ -145,7 +165,7 @@ func SelectRegion(ctx context.Context, initial Rect, hint string) (Rect, bool, e
 	if err := ctx.Err(); err != nil {
 		return Rect{}, false, err
 	}
-	ms, err := enumMonitors()
+	ms, err := overlayEnumMonitors()
 	if err != nil || len(ms) == 0 {
 		return Rect{}, false, fmt.Errorf("%w|无法枚举显示器", ErrNoMonitor)
 	}
@@ -158,7 +178,10 @@ func SelectRegion(ctx context.Context, initial Rect, hint string) (Rect, bool, e
 	}
 
 	overlayState.mu.Lock()
+	overlayState.generation++
+	generation := overlayState.generation
 	overlayState.hwnd = 0
+	overlayState.closePosted = false
 	overlayState.originX, overlayState.originY = int32(virtual.X), int32(virtual.Y)
 	overlayState.start, overlayState.cur = point32{}, point32{}
 	overlayState.dragging = false
@@ -174,44 +197,38 @@ func SelectRegion(ctx context.Context, initial Rect, hint string) (Rect, bool, e
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
-	stopCancel := context.AfterFunc(ctx, CancelSelectRegion)
+	stopCancel := overlayAfterFunc(ctx, func() {
+		cancelSelectRegionGeneration(generation)
+	})
 	var hwnd uintptr
 	defer func() {
-		// 先停取消回调再清句柄；CancelSelectRegion 在同一把锁内 PostMessage，
-		// 因而回调不会在本轮返回后向新会话复用的 hwnd 发旧取消消息。
+		// 先停取消回调再清句柄；取消回调绑定本轮 generation，已启动的旧回调
+		// 即使在本轮返回后才执行，也不会操作新会话的 hwnd。
 		stopCancel()
 		overlayState.mu.Lock()
-		if overlayState.hwnd == hwnd {
+		if overlayState.generation == generation && overlayState.hwnd == hwnd {
 			overlayState.hwnd = 0
 		}
 		overlayState.mu.Unlock()
 	}()
 
-	hwnd, err = createOverlayWindow(virtual)
+	hwnd, err = overlayCreateWindow(virtual)
 	if err != nil {
 		return Rect{}, false, err
 	}
+	// 窗口一旦创建成功就必须进入消息泵：取消只投递 WM_CLOSE，不能在泵外
+	// DestroyWindow 留下一轮未消费的 WM_QUIT/WM_CLOSE。
 	overlayState.mu.Lock()
-	if err := ctx.Err(); err != nil {
-		overlayState.mu.Unlock()
-		procDestroyWindow2.Call(hwnd)
-		return Rect{}, false, err
-	}
 	overlayState.hwnd = hwnd
 	overlayState.mu.Unlock()
-	// 发布 hwnd 后与显示前各检查一次；AfterFunc 负责覆盖其后的取消窗口期。
-	if err := ctx.Err(); err != nil {
-		procDestroyWindow2.Call(hwnd)
-		return Rect{}, false, err
+	overlayBeforeShow()
+	if ctx.Err() == nil {
+		overlayShowWindow(hwnd)
 	}
-	procShowWindow2.Call(hwnd, swShow)
-	procSetForegroundWindow2.Call(hwnd)
-	procSetFocus2.Call(hwnd)
-	if err := ctx.Err(); err != nil {
-		procDestroyWindow2.Call(hwnd)
-		return Rect{}, false, err
+	if ctx.Err() != nil {
+		cancelSelectRegionGeneration(generation)
 	}
-	runLoop2()
+	overlayRunLoop()
 
 	overlayState.mu.Lock()
 	region, ok := overlayState.region, overlayState.ok
@@ -225,10 +242,23 @@ func SelectRegion(ctx context.Context, initial Rect, hint string) (Rect, bool, e
 // CancelSelectRegion 请求关闭当前框选层（等价 Esc；无框选进行时为空操作）。
 func CancelSelectRegion() {
 	overlayState.mu.Lock()
+	generation := overlayState.generation
+	overlayState.mu.Unlock()
+	cancelSelectRegionGeneration(generation)
+}
+
+// cancelSelectRegionGeneration 只允许本轮会话关闭自己的 hwnd；旧 AfterFunc
+// 回调延迟到新会话后必须空操作。closePosted 保证每轮最多投递一条 WM_CLOSE。
+func cancelSelectRegionGeneration(generation uint64) {
+	overlayBeforeCancel()
+	overlayState.mu.Lock()
 	defer overlayState.mu.Unlock()
-	if overlayState.hwnd != 0 {
-		procPostMessageW2.Call(overlayState.hwnd, wmClose, 0, 0)
+	if generation == 0 || overlayState.generation != generation ||
+		overlayState.hwnd == 0 || overlayState.closePosted {
+		return
 	}
+	overlayState.closePosted = true
+	postWindowClose(overlayState.hwnd)
 }
 
 func createOverlayWindow(virtual Rect) (uintptr, error) {
@@ -325,7 +355,7 @@ func overlayWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		finishOverlay(hwnd, false)
 		return 0
 	case wmClose:
-		procDestroyWindow2.Call(hwnd)
+		overlayDestroyWindow(hwnd)
 		return 0
 	case wmDestroy:
 		overlayState.mu.Lock()
@@ -333,7 +363,7 @@ func overlayWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			overlayState.hwnd = 0
 		}
 		overlayState.mu.Unlock()
-		procPostQuitMessage2.Call(0)
+		overlayPostQuit()
 		return 0
 	}
 	r, _, _ := procDefWindowProcW2.Call(hwnd, uintptr(msg), wParam, lParam)
@@ -362,7 +392,7 @@ func finishOverlay(hwnd uintptr, confirm bool) {
 	overlayState.region = region
 	overlayState.ok = ok
 	overlayState.mu.Unlock()
-	procDestroyWindow2.Call(hwnd)
+	overlayDestroyWindow(hwnd)
 }
 
 func paintOverlay(hwnd uintptr) {

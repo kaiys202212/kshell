@@ -97,6 +97,17 @@ func TestSelectionRect(t *testing.T) {
 	}
 }
 
+func TestSelectionRectClickUsesStartMonitor(t *testing.T) {
+	left := Rect{X: 0, Y: 0, W: 6, H: 20}
+	right := Rect{X: 6, Y: 0, W: 6, H: 20}
+	ms := []Monitor{{Bounds: left, Primary: true}, {Bounds: right}}
+	// start 命中左屏、cur 命中右屏，距离仅 1px；若误用 cur 就会选错屏。
+	got, ok := selectionRect(left, ms, image.Pt(5, 10), image.Pt(6, 10))
+	if !ok || got != left {
+		t.Fatalf("单击跨屏边界必须使用 start 所在屏: got %+v, %v, want %+v, true", got, ok, left)
+	}
+}
+
 func TestPlaceStopBarPrefersBelow(t *testing.T) {
 	virtual := Rect{X: 0, Y: 0, W: 1920, H: 1080}
 	region := Rect{X: 100, Y: 100, W: 400, H: 300}
