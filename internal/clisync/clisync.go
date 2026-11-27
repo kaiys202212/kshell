@@ -7,6 +7,8 @@ package clisync
 
 import (
 	"crypto/sha256"
+	"errors"
+	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -223,7 +225,13 @@ func (o Options) pathLookup() func() []string {
 }
 
 // ensurePath 是平台 PATH 配置的分发入口（详见 path_windows.go / path_unix.go）。
+// 测试二进制一律拒绝：go test 里落到平台实现会把 t.TempDir() 写进真实
+// 用户 PATH（Windows 注册表 / Unix rc 文件），反复运行即污染环境（2026-11-27
+// 曾把用户 PATH 撑爆导致整段被 Windows 静默丢弃）。测试必须经 Options 注入。
 func ensurePath(binDir string) (string, error) {
+	if flag.Lookup("test.v") != nil {
+		return stateError, errors.New("err.hostsync.path_test_guard")
+	}
 	if runtime.GOOS == "windows" {
 		return ensurePathWindows(binDir)
 	}

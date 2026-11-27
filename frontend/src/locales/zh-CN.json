@@ -5,7 +5,9 @@
       "stale_copy": "PATH 中发现其它 kshell 副本（可能抢先命中）: {{0}}",
       "unknown_host": "未知宿主: {{0}}",
       "skill_write": "技能写入失败: {{0}}",
-      "guide_write": "安装说明书写入失败: {{0}}"
+      "guide_write": "安装说明书写入失败: {{0}}",
+      "path_test_guard": "测试环境禁止改写真实用户 PATH",
+      "path_too_long": "用户 PATH 改写被拒绝：新值 {{0}} 字符超过安全上限 {{1}}（Windows 环境块超限会被静默丢弃）"
     },
     "requirements": {
       "project_required": "请选择项目",

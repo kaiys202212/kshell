@@ -5,7 +5,9 @@
       "stale_copy": "Found another kshell copy on PATH (may take precedence): {{0}}",
       "unknown_host": "Unknown host: {{0}}",
       "skill_write": "Failed to write skill: {{0}}",
-      "guide_write": "Failed to write install guide: {{0}}"
+      "guide_write": "Failed to write install guide: {{0}}",
+      "path_test_guard": "Writing the real user PATH is not allowed in tests",
+      "path_too_long": "User PATH update rejected: new value is {{0}} chars, over the safe limit of {{1}} (Windows silently drops PATH when the environment block overflows)"
     },
     "requirements": {
       "project_required": "Please select a project",

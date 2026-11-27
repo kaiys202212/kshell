@@ -4,6 +4,7 @@ package clisync
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"unsafe"
@@ -11,6 +12,25 @@ import (
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
+
+// maxUserPathValueLen 限制写入 HKCU\Environment\Path 的总长度。Windows 环境块
+// 上限 32767 字符，超限后整段用户 PATH 会被静默丢弃（2026-11-27 测试残留曾把
+// 用户 PATH 撑到 34k 导致 UWP 激活失败）；正常用户 PATH 仅数百字符，4096 留
+// 10 倍余量仍足以拦截病态增长。
+const maxUserPathValueLen = 4096
+
+// appendPathEntry 把 binDir 追加到原 PATH 值尾部，超长时拒绝（wire key 错误）。
+// 抽成纯函数便于单测，不触注册表。
+func appendPathEntry(val, binDir string) (string, error) {
+	newVal := binDir
+	if val != "" {
+		newVal = strings.TrimSuffix(val, string(os.PathListSeparator)) + string(os.PathListSeparator) + binDir
+	}
+	if len(newVal) > maxUserPathValueLen {
+		return "", fmt.Errorf("err.hostsync.path_too_long|%d|%d", len(newVal), maxUserPathValueLen)
+	}
+	return newVal, nil
+}
 
 // ensurePathWindows 把 binDir 追加进用户级 PATH（HKCU\Environment\Path）。
 // 已存在（不分大小写）返回 ready；否则追加并保留原值类型写回，再广播
@@ -28,9 +48,9 @@ func ensurePathWindows(binDir string) (string, error) {
 	if containsPathEntry(splitPathEnv(val), binDir) {
 		return pathReady, nil
 	}
-	newVal := binDir
-	if val != "" {
-		newVal = strings.TrimSuffix(val, string(os.PathListSeparator)) + string(os.PathListSeparator) + binDir
+	newVal, err := appendPathEntry(val, binDir)
+	if err != nil {
+		return stateError, err
 	}
 	// 原值是 REG_EXPAND_SZ（含 %VAR%）必须保型；全新值也用 EXPAND_SZ 更稳。
 	if valType == registry.SZ {

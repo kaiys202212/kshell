@@ -109,11 +109,10 @@ func TestSyncHostsNotEmbedded(t *testing.T) {
 }
 
 // SyncHosts 未知宿主走 wire key 错误，不影响其它宿主。
+// 用 clisyncApp 助手（EnsurePath/PathLookup 打桩）：漏注入会落到真实
+// ensurePathWindows，把 t.TempDir() 写进用户注册表 PATH（2026-11-27 事故根因）。
 func TestSyncHostsUnknownHost(t *testing.T) {
-	app := NewAppWith(Options{
-		Home:      t.TempDir(),
-		CLIBinary: []byte("MZ-fake-cli"),
-	})
+	app, _ := clisyncApp(t)
 	res, err := app.SyncHosts([]string{"no-such-host", "codebuddy"})
 	if err != nil {
 		t.Fatal(err)
