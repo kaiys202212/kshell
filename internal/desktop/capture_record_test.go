@@ -744,7 +744,9 @@ func TestGifManualStopAndTimeout(t *testing.T) {
 	writer := &stubGifWriter{}
 	stubGifWriterFactory(t, writer)
 	a := recordTestApp(t, dir)
-	// 上限很短，让超时与手动停止都能在一个窗口内触发。
+	// 上限很短，让超时与手动停止都能在一个窗口内触发（本用例验证二者并发时
+	// 只收尾一次）。慢机上首帧编码可能迟于 1s 而超时先赢，此时手动停止返回
+	// not_recording 属预期，下方容忍该错误——断言的是收尾次数，不是谁先赢。
 	a.opts.Config.Capture.GIF.MaxSeconds = 1
 
 	var mu sync.Mutex
@@ -782,7 +784,9 @@ func TestGifManualStopAndTimeout(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	if err := a.StopGifRecording(); err != nil {
+	// 超时可能已先触发并进入收尾：此时手动停止返回 not_recording 属预期，
+	// 用例断言的是「收尾恰好一次」而非谁先赢，故只容忍该错误。
+	if err := a.StopGifRecording(); err != nil && !errors.Is(err, errCaptureNotRecording) {
 		t.Fatalf("StopGifRecording: %v", err)
 	}
 	waitState(t, a, CaptureStateIdle, 4*time.Second)
@@ -882,6 +886,157 @@ func TestGifStopTail(t *testing.T) {
 	}
 	if gifCount != 1 {
 		t.Fatalf("GIF 文件数 = %d, want 1（files=%v）", gifCount, files)
+	}
+}
+
+// failingCapturer 每 every 次抓帧返回一次错误（其余成功），用于制造「抓帧失败」
+// 这一类丢帧且不触发连续失败上限。
+type failingCapturer struct {
+	fakeCapturer
+	every int
+	calls int
+}
+
+func (f *failingCapturer) Capture(r capture.Rect, includeCursor bool) (*capture.Frame, error) {
+	f.calls++
+	if f.every > 0 && f.calls%f.every == 0 {
+		return nil, errors.New("capture failed")
+	}
+	return f.fakeCapturer.Capture(r, includeCursor)
+}
+
+// slowGifWriter 每帧编码固定耗时，配合高帧率制造编码背压（队列容量 1 被替换）。
+type slowGifWriter struct {
+	delay  time.Duration
+	mu     sync.Mutex
+	adds   int
+	closes int
+}
+
+func (s *slowGifWriter) AddFrame(*image.RGBA, time.Time) error {
+	s.mu.Lock()
+	s.adds++
+	s.mu.Unlock()
+	time.Sleep(s.delay)
+	return nil
+}
+
+func (s *slowGifWriter) Close(time.Time) error {
+	s.mu.Lock()
+	s.closes++
+	s.mu.Unlock()
+	return nil
+}
+
+// gifStats 是录制统计快照（不复制含锁的 gifRecording）。
+type gifStats struct {
+	frames, dropped            int
+	missedSlots, captureErrors int
+	backpressure               int
+}
+
+// snapshotGifStats 只读采集/编码 goroutine join 之后可用的统计字段。
+func snapshotGifStats(rec *gifRecording) gifStats {
+	return gifStats{
+		frames:        rec.frames,
+		dropped:       rec.dropped,
+		missedSlots:   rec.missedSlots,
+		captureErrors: rec.captureErrors,
+		backpressure:  rec.backpressure,
+	}
+}
+
+// TestGifDropAccounting 验证三类丢帧分别计数且总和恒等于对外 Dropped：
+// 跳过槽位（missedSlots）、抓帧失败（captureErrors）、编码背压（backpressure）。
+func TestGifDropAccounting(t *testing.T) {
+	dir := t.TempDir()
+	stubRecordDeps(t, nil, true, &fakeStopBar{}, &fakeRegionBorder{})
+	// 覆盖 capturer：每 4 次抓帧失败 1 次（< 连续 3 次上限，不会中止）。
+	captureSystem = func() capture.Capturer {
+		return &failingCapturer{
+			fakeCapturer: fakeCapturer{monitors: monPrimary(), pos: image.Pt(5, 5)},
+			every:        4,
+		}
+	}
+	writer := &slowGifWriter{delay: 80 * time.Millisecond}
+	stubGifWriterFactory(t, writer)
+
+	var stats *gifStats
+	origHook := gifStatsHook
+	gifStatsHook = func(rec *gifRecording) {
+		s := snapshotGifStats(rec)
+		stats = &s
+	}
+	t.Cleanup(func() { gifStatsHook = origHook })
+
+	a := recordTestApp(t, dir)
+	a.opts.Config.Capture.GIF.FPS = 50 // 20ms 槽位，编码 80ms/帧 → 必然背压
+	a.opts.Config.Capture.GIF.MaxSeconds = 30
+
+	if err := a.CaptureGifRegion(); err != nil {
+		t.Fatal(err)
+	}
+	waitState(t, a, CaptureStateRecording, 2*time.Second)
+	time.Sleep(600 * time.Millisecond)
+	if err := a.StopGifRecording(); err != nil && !errors.Is(err, errCaptureNotRecording) {
+		t.Fatalf("StopGifRecording: %v", err)
+	}
+	waitState(t, a, CaptureStateIdle, 4*time.Second)
+
+	if stats == nil {
+		t.Fatal("未拿到录制统计（gifStatsHook 未触发）")
+	}
+	if stats.frames == 0 {
+		t.Fatal("应至少编码一帧")
+	}
+	if stats.captureErrors == 0 {
+		t.Fatalf("应记录抓帧失败丢帧，got %d", stats.captureErrors)
+	}
+	if stats.backpressure == 0 {
+		t.Fatalf("编码慢于采集应产生背压丢帧，got %d", stats.backpressure)
+	}
+	if sum := stats.missedSlots + stats.captureErrors + stats.backpressure; sum != stats.dropped {
+		t.Fatalf("三类之和 = %d 与 dropped = %d 不一致（missed=%d captureErr=%d bp=%d）",
+			sum, stats.dropped, stats.missedSlots, stats.captureErrors, stats.backpressure)
+	}
+}
+
+// TestGifTimeoutEntersFinalizing 验证超时自动停止也经过 finalizing，与手动停止
+// 状态序列一致（前端在收尾期间按 finalizing 禁用入口）。
+func TestGifTimeoutEntersFinalizing(t *testing.T) {
+	dir := t.TempDir()
+	stubRecordDeps(t, nil, true, &fakeStopBar{}, &fakeRegionBorder{})
+	a := recordTestApp(t, dir)
+	a.opts.Config.Capture.GIF.MaxSeconds = 1
+
+	var mu sync.Mutex
+	var states []string
+	a.opts.Emit = func(name string, data ...any) {
+		if name != "capture:status" || len(data) == 0 {
+			return
+		}
+		if v, ok := data[0].(CaptureSettingsView); ok {
+			mu.Lock()
+			states = append(states, v.State)
+			mu.Unlock()
+		}
+	}
+
+	if err := a.CaptureGifRegion(); err != nil {
+		t.Fatal(err)
+	}
+	waitState(t, a, CaptureStateIdle, 6*time.Second)
+
+	mu.Lock()
+	defer mu.Unlock()
+	sawFinalizing := false
+	for _, s := range states {
+		if s == CaptureStateFinalizing {
+			sawFinalizing = true
+		}
+	}
+	if !sawFinalizing {
+		t.Fatalf("超时停止应推送 finalizing，实际状态序列 = %v", states)
 	}
 }
 

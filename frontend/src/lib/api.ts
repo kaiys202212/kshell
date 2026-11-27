@@ -3069,7 +3069,7 @@ export function onCaptureDone(cb: (res: CaptureResult) => void): () => void {
   return EventsOn('capture:done', (res: CaptureResult) => cb(res));
 }
 
-// 说明：onCaptureDone 当前无调用方，保留供后续「最近一次抓取」展示使用。
+// 说明：AgentHubPanel 订阅该事件生成待发送附件 chips 与「最近结果」预览/定位。
 
 export function onCaptureError(cb: (payload: { Key: string; Kind: string }) => void): () => void {
   return EventsOn('capture:error', (payload: { Key: string; Kind: string }) => cb(payload ?? { Key: '', Kind: '' }));

@@ -298,7 +298,9 @@ export default function AgentHubPanel({ hidden = false, onCollapse }: AgentHubPa
   const [hubBusy, setHubBusy] = useState(false);
   useEffect(() => onHubBusy(setHubBusy), []);
   // 抓取结果待发送附件 chips：每次 capture:done 追加一个 resource_link 附件。
-  const [captureAttachments, setCaptureAttachments] = useState<{ path: string; mime: string; name: string }[]>([]);
+  // id 是本地自增唯一键（同一路径可能被重复抓取/重复推送），不用 path 作 React key。
+  const [captureAttachments, setCaptureAttachments] = useState<{ id: number; path: string; mime: string; name: string }[]>([]);
+  const captureAttachSeq = useRef(0);
   // 最近一次抓取结果：发送附件后仍可预览/定位。
   const [latestCapture, setLatestCapture] = useState<CaptureResult | null>(null);
   // 预览中的抓取结果路径（null = 关闭 Lightbox）。
@@ -312,7 +314,8 @@ export default function AgentHubPanel({ hidden = false, onCollapse }: AgentHubPa
       const mime = res.Kind === 'gif' ? 'image/gif' : 'image/png';
       const name = res.Path.replace(/\\/g, '/').split('/').pop() || res.Path;
       setLatestCapture(res);
-      setCaptureAttachments((prev) => [...prev, { path: res.Path, mime, name }]);
+      const id = ++captureAttachSeq.current;
+      setCaptureAttachments((prev) => [...prev, { id, path: res.Path, mime, name }]);
     });
   }, []);
   // 折叠或切换主页面页签时关闭 Portal 预览，避免 body 残留。
@@ -1580,7 +1583,7 @@ export default function AgentHubPanel({ hidden = false, onCollapse }: AgentHubPa
           <div data-testid="hub-capture-chips" className="flex flex-wrap items-center gap-1">
             {captureAttachments.map((att) => (
               <span
-                key={att.path}
+                key={att.id}
                 data-testid="hub-capture-chip"
                 className={cn(LIST_ROW, 'flex max-w-[21rem] items-center gap-1 rounded-full border border-border px-2.5 py-1 text-xs')}
               >
@@ -1591,7 +1594,7 @@ export default function AgentHubPanel({ hidden = false, onCollapse }: AgentHubPa
                   type="button"
                   aria-label={t('ui.hub.capture_remove')}
                   className="shrink-0 text-muted-foreground hover:text-destructive"
-                  onClick={() => setCaptureAttachments((prev) => prev.filter((x) => x.path !== att.path))}
+                  onClick={() => setCaptureAttachments((prev) => prev.filter((x) => x.id !== att.id))}
                 >
                   ×
                 </button>

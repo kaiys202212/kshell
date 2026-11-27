@@ -44,6 +44,10 @@ type gifWriter interface {
 // 前调用，用于确定性复现「选区已确认、提交前取消」的竞态；生产路径恒为 nil。
 var screenshotCommitHook func()
 
+// gifStatsHook 是测试注入点（nil = 无）：finishGif 判定成功前调用，参数为本案录制
+// 会话（此时采集/编码 goroutine 均已 join，可安全读统计字段）。生产路径恒为 nil。
+var gifStatsHook func(rec *gifRecording)
+
 // gifRecording 是一次录制会话的运行时状态。
 type gifRecording struct {
 	cfg     config.CaptureConfig
@@ -70,9 +74,14 @@ type gifRecording struct {
 	// 统计字段只在采集 goroutine join 之后由收尾者读取，写入方为采集/编码 goroutine。
 	frames  int
 	dropped int
-	first   *image.RGBA // 已缩放的首帧（剪贴板 PNG 用）
-	width   int
-	height  int
+	// 丢帧分项：诊断「为什么丢」——调度跳过槽位 / 抓帧失败 / 编码背压替换旧帧。
+	// 均由采集 goroutine 写、join 后收尾者读；dropped 恒等于三者之和（对外只报总和）。
+	missedSlots   int
+	captureErrors int
+	backpressure  int
+	first         *image.RGBA // 已缩放的首帧（剪贴板 PNG 用）
+	width         int
+	height        int
 
 	errMu sync.Mutex
 	err   error
@@ -181,6 +190,24 @@ func (a *App) requestGifStop(rec *gifRecording) {
 		rec.stopAt = captureNow()
 		close(rec.stopCh)
 	})
+}
+
+// requestGifStopTimeout 是达到时长上限时的停止入口：先 recording → finalizing
+// （与手动停止同语义，前端在收尾期间按 finalizing 禁用入口），再请求停止。
+// 状态转移与 StopGifRecording 同样在单个临界区内完成，避免与 finishGif 的
+// idle 复位互相覆盖。
+func (a *App) requestGifStopTimeout(rec *gifRecording) {
+	a.captureMu.Lock()
+	advanced := a.gif == rec && a.captureState == CaptureStateRecording
+	if advanced {
+		a.captureState = CaptureStateFinalizing
+	}
+	a.captureMu.Unlock()
+	// 先落地状态再锁外推送（Emit 不得持锁，前端可能同步回调绑定方法）。
+	if advanced {
+		a.emitCaptureStatus()
+	}
+	a.requestGifStop(rec)
 }
 
 // abortCaptureOnShutdown 在退出时收口抓取：框选直接取消、录制放弃并删除 .part
@@ -584,11 +611,12 @@ func (a *App) runGifLoop(rec *gifRecording, writer gifWriter) {
 			}
 			now := captureNow()
 			if !now.Before(limit) {
-				a.requestGifStop(rec)
+				a.requestGifStopTimeout(rec)
 				return
 			}
-			// 抓帧/编码落后时跳过已过期槽位，累计 missed，保持绝对时间轴对齐。
+			// 抓帧/编码落后时跳过已过期槽位，累计 missedSlots，保持绝对时间轴对齐。
 			if missed := dueSlot(next, now, interval); missed > 0 {
+				rec.missedSlots += missed
 				rec.dropped += missed
 				next = next.Add(time.Duration(missed) * interval)
 			}
@@ -606,6 +634,7 @@ func (a *App) runGifLoop(rec *gifRecording, writer gifWriter) {
 			frame, err := sys.Capture(rec.region, rec.cfg.IncludeCursor)
 			if err != nil {
 				consecutiveFail++
+				rec.captureErrors++
 				rec.dropped++
 				if consecutiveFail > 3 {
 					rec.fail(err)
@@ -630,6 +659,7 @@ func (a *App) runGifLoop(rec *gifRecording, writer gifWriter) {
 			}
 			seq++
 			if offerLatest(frames, recordFrame{img: img, capturedAt: at, seq: seq}) {
+				rec.backpressure++
 				rec.dropped++
 			}
 			lastAccepted = at
@@ -718,6 +748,11 @@ func (a *App) finishGif(rec *gifRecording) {
 	a.captureMu.Unlock()
 	defer a.setCaptureState(CaptureStateIdle)
 
+	// 测试接缝：此时两个 goroutine 均已 join，统计字段可安全读取。
+	if gifStatsHook != nil {
+		gifStatsHook(rec)
+	}
+
 	if rec.failure() != nil || rec.frames == 0 || rec.shutdown.Load() {
 		_ = os.Remove(rec.partPath)
 		err := rec.failure()
@@ -760,8 +795,10 @@ func (a *App) finishGif(rec *gifRecording) {
 		res.Copied = true
 	}
 
-	log.Printf("GIF 录制完成 %dx%d 帧=%d 丢帧=%d 耗时=%dms 字节=%d 已复制=%v 路径=%q",
-		res.Width, res.Height, res.Frames, res.Dropped, res.DurationMs, res.Bytes, res.Copied, res.Path)
+	log.Printf("GIF 录制完成 %dx%d 帧=%d 丢帧=%d（跳过槽位=%d 抓帧失败=%d 背压=%d）耗时=%dms 字节=%d 已复制=%v 路径=%q",
+		res.Width, res.Height, res.Frames, res.Dropped,
+		rec.missedSlots, rec.captureErrors, rec.backpressure,
+		res.DurationMs, res.Bytes, res.Copied, res.Path)
 	// 成功事件统一经 emitCaptureDone：校验 Path 契约并记录最近结果；校验失败
 	// 不得再发成功 toast/done，按失败收口（文件保留在磁盘，用户仍可手动打开）。
 	if err := a.emitCaptureDone(res); err != nil {

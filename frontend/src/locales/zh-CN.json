@@ -301,7 +301,8 @@
       "gif_size_mismatch": "帧尺寸与录制尺寸不一致",
       "gif_writer_closed": "GIF 编码器已关闭",
       "gif_frame_nil": "空帧",
-      "clipboard_unsupported": "当前平台的剪贴板写入不受支持"
+      "clipboard_unsupported": "当前平台的剪贴板写入不受支持",
+      "result_unavailable": "抓取结果已不可用"
     }
   },
   "update": {

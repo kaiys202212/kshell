@@ -62,8 +62,9 @@ func (a *App) emitCaptureDone(res CaptureResult) error {
 }
 
 // resolveRecentCapture 校验 path 是否为当前「最近成功结果」并返回真实路径。
-// 双重比对：先词法 Clean 与 lastCapturePath 比较，再 resolveRealPath 后比较，
-// 拦 Windows 目录 junction / Unix 符号链接越界；任何不一致一律拒绝。
+// 授权判据是词法 Clean + Abs 后与 lastCapturePath 完全一致（只放行最近这一次产物）；
+// resolveRealPath 只用于把路径归一化为实际落点（Windows junction / Unix 符号链接
+// 落点），不作为额外授权条件——两端是同一路径，比对恒真，别误以为它多拦了一层。
 func (a *App) resolveRecentCapture(path string) (string, error) {
 	req := strings.TrimSpace(path)
 	if req == "" {
@@ -87,10 +88,7 @@ func (a *App) resolveRecentCapture(path string) (string, error) {
 	if err != nil {
 		return "", errCaptureResultUnavailable
 	}
-	recentResolved, err := resolveRealPath(recent)
-	if err != nil || !samePath(resolved, recentResolved) {
-		return "", errCaptureResultUnavailable
-	}
+	// 落点归一后仍须非目录：junction 指向目录时按不可用拒绝。
 	fi, err := os.Stat(resolved)
 	if err != nil || fi.IsDir() {
 		return "", errCaptureResultUnavailable

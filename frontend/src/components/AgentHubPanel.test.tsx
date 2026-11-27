@@ -3674,5 +3674,15 @@ describe('AgentHub 思考链卡片', () => {
       await act(async () => {});
       expect(screen.queryAllByTestId('hub-capture-chip')).toHaveLength(0);
     });
+
+    it('同一路径重复抓取生成两个独立 chip，删一个不影响另一个', async () => {
+      render(<AgentHubPanel />);
+      fireCapture({ Path: 'D:\\captures\\shot-1.png' });
+      fireCapture({ Path: 'D:\\captures\\shot-1.png' });
+      await waitFor(() => expect(screen.getAllByTestId('hub-capture-chip')).toHaveLength(2));
+      // chip 用本地唯一 id 作 key：删第一个只移除一个
+      fireEvent.click(screen.getAllByRole('button', { name: tt('ui.hub.capture_remove') })[0]);
+      await waitFor(() => expect(screen.getAllByTestId('hub-capture-chip')).toHaveLength(1));
+    });
   });
 });

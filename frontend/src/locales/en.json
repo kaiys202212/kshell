@@ -301,7 +301,8 @@
       "gif_size_mismatch": "Frame size mismatch",
       "gif_writer_closed": "GIF writer closed",
       "gif_frame_nil": "Empty frame",
-      "clipboard_unsupported": "Clipboard write is not supported on this platform"
+      "clipboard_unsupported": "Clipboard write is not supported on this platform",
+      "result_unavailable": "Capture result is no longer available"
     }
   },
   "update": {
