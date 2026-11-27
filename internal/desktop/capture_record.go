@@ -318,10 +318,16 @@ func (a *App) CaptureScreenshotRegion() error {
 // finishCaptureSelection 收口，不抓帧、不落盘、不通知。
 func (a *App) screenshotSelectFlow(ctx context.Context, cfg config.CaptureConfig) {
 	restore := a.hideForCapture(cfg)
+	committed := false
 	defer func() {
-		// 先恢复本轮窗口再释放状态，旧会话的收尾不会落进新会话。
+		// 先恢复本轮窗口再释放状态：committed 时抓图已完成，收尾只需回 idle；
+		// 否则交回 finishCaptureSelection（内部做会话身份校验，旧会话不会误伤新会话）。
 		restore()
-		a.finishCaptureSelection(ctx)
+		if committed {
+			a.setCaptureState(CaptureStateIdle)
+		} else {
+			a.finishCaptureSelection(ctx)
+		}
 	}()
 
 	if ctx.Err() != nil || !a.captureSelectionCurrent(ctx) {
@@ -367,11 +373,11 @@ func (a *App) screenshotSelectFlow(ctx context.Context, cfg config.CaptureConfig
 	if !a.commitScreenshotSelection(ctx) {
 		return
 	}
+	committed = true
 	if _, err := a.captureScreenshotAt(cfg, region); err != nil {
 		// 提交窗口内的取消已由 commit 静默吞掉；此处只报告真实错误。
 		a.abortScreenshot(err)
 	}
-	a.setCaptureState(CaptureStateIdle)
 }
 
 // commitScreenshotSelection 在 captureMu 内把框选会话提交为抓取中：校验取消
@@ -383,11 +389,16 @@ func (a *App) commitScreenshotSelection(ctx context.Context) bool {
 		a.captureMu.Unlock()
 		return false
 	}
+	cancel := a.selectionCancel
 	a.captureState = CaptureStateCapturing
 	a.selectionCtx = nil
 	a.selectionCancel = nil
 	a.selectionCanceled = false
 	a.captureMu.Unlock()
+	// 提交后框选会话已结束，锁外释放其 ctx 子资源（不再被 finishCaptureSelection 接管）。
+	if cancel != nil {
+		cancel()
+	}
 	a.emitCaptureStatus()
 	return true
 }

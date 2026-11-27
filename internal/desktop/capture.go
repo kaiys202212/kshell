@@ -360,10 +360,15 @@ func (a *App) cleanupStaleParts() {
 	}
 }
 
-// onScreenshotHotkey 是截图热键回调（已在独立 goroutine 中执行）：触发区域
-// 截图入口。立即入口错误（不支持/未启用/忙）在此报告；区域流程内的异步错误
-// 由 screenshotSelectFlow 统一报告一次。托盘复用同一回调，不另设逻辑。
+// onScreenshotHotkey 是截图热键回调（已在独立 goroutine 中执行）：框选进行中
+// 再次触发应取消当前框选（与录制热键一致），而不是报忙碌错误；其余情况交给
+// 区域截图入口，立即入口错误（不支持/未启用/忙）在此报告，异步错误由
+// screenshotSelectFlow 统一报告一次。托盘复用同一回调，不另设逻辑。
 func (a *App) onScreenshotHotkey() {
+	if a.currentCaptureState() == CaptureStateSelecting {
+		_ = a.CancelCaptureSelection()
+		return
+	}
 	if err := a.CaptureScreenshotRegion(); err != nil {
 		log.Printf("热键区域截图入口失败: %v", err)
 		a.reportCaptureError("screenshot", err)

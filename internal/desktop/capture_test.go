@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -779,4 +780,242 @@ func TestScreenshotOldSelectionCannotResetNewSession(t *testing.T) {
 	if got := a.currentCaptureState(); got != CaptureStateIdle {
 		t.Fatalf("新会话收尾后状态 = %s, want idle", got)
 	}
+}
+
+// runHotkeyCancelSelecting 在框选中途调用截图热键，断言只触发取消、无错误/通知/
+// 新会话。gif=true 走 GIF 框选入口，否则走截图框选入口——两者同为 selecting 态。
+func runHotkeyCancelSelecting(t *testing.T, gif bool) {
+	t.Helper()
+	dir := t.TempDir()
+	stubRecordDeps(t, nil, false, &fakeStopBar{}, &fakeRegionBorder{})
+
+	var selectCalls int32
+	entered := make(chan struct{})
+	selectorRelease := make(chan struct{})
+	var releaseOnce sync.Once
+	origSel := captureSelectRegion
+	captureSelectRegion = func(ctx context.Context, initial capture.Rect, hint string) (capture.Rect, bool, error) {
+		if atomic.AddInt32(&selectCalls, 1) == 1 {
+			close(entered)
+		}
+		<-ctx.Done()
+		releaseOnce.Do(func() { close(selectorRelease) })
+		return capture.Rect{}, false, ctx.Err()
+	}
+	t.Cleanup(func() { captureSelectRegion = origSel })
+
+	a := recordTestApp(t, dir)
+	var errCount, toastCount int
+	a.opts.Emit = func(name string, data ...any) {
+		if name == "capture:error" {
+			errCount++
+		}
+	}
+	origToast := captureToast
+	captureToast = func(string, string) error {
+		toastCount++
+		return nil
+	}
+	t.Cleanup(func() { captureToast = origToast })
+
+	if gif {
+		if err := a.CaptureGifRegion(); err != nil {
+			t.Fatalf("CaptureGifRegion: %v", err)
+		}
+	} else {
+		if err := a.CaptureScreenshotRegion(); err != nil {
+			t.Fatalf("CaptureScreenshotRegion: %v", err)
+		}
+	}
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("未进入框选")
+	}
+	if got := a.currentCaptureState(); got != CaptureStateSelecting {
+		t.Fatalf("框选状态 = %s, want selecting", got)
+	}
+
+	a.onScreenshotHotkey()
+
+	select {
+	case <-selectorRelease:
+	case <-time.After(2 * time.Second):
+		_ = a.CancelCaptureSelection()
+		t.Fatal("selecting 时截图热键未取消当前框选")
+	}
+	waitState(t, a, CaptureStateIdle, 2*time.Second)
+
+	if got := atomic.LoadInt32(&selectCalls); got != 1 {
+		t.Fatalf("热键不应启动新框选：selector 调用 = %d, want 1", got)
+	}
+	if errCount != 0 {
+		t.Fatalf("selecting 时热键应静默取消，不应 capture:error（got %d）", errCount)
+	}
+	if toastCount != 0 {
+		t.Fatalf("selecting 时热键应静默取消，不应弹 toast（got %d）", toastCount)
+	}
+}
+
+func TestScreenshotHotkeyCancelsSelecting(t *testing.T) {
+	t.Run("screenshot", func(t *testing.T) { runHotkeyCancelSelecting(t, false) })
+	t.Run("gif", func(t *testing.T) { runHotkeyCancelSelecting(t, true) })
+}
+
+// 成功/异常/取消路径都必须先恢复主窗（windowShow）再推送最终 idle；
+// 之前成功路径在 defer 前 setIdle，窄竞态下新会话可抢 idle 后被旧 restore 显示窗口。
+func TestCaptureScreenshotRegionRestoresWindowBeforeIdle(t *testing.T) {
+	cases := []struct {
+		name       string
+		selectOK   bool
+		captureErr error
+	}{
+		{"success", true, nil},
+		{"cancel", false, nil},
+		{"capture_error", true, errors.New("capture boom")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			stubCapture(t, fakeCapturer{monitors: monPrimary(), pos: image.Pt(5, 5), captureErr: tc.captureErr}, nil, nil)
+			a, _, _ := captureTestApp(t, dir)
+			a.ctx = context.Background()
+			a.opts.Config.Capture.HideWindow = true
+			a.setWindowHidden(false)
+
+			var orderMu sync.Mutex
+			var order []string
+			showCh := make(chan struct{})
+			idleCh := make(chan struct{})
+			var onceShow, onceIdle sync.Once
+			origHide, origShow := windowHide, windowShow
+			windowHide = func(context.Context) {
+				orderMu.Lock()
+				order = append(order, "hide")
+				orderMu.Unlock()
+			}
+			windowShow = func(context.Context) {
+				orderMu.Lock()
+				order = append(order, "show")
+				orderMu.Unlock()
+				onceShow.Do(func() { close(showCh) })
+			}
+			t.Cleanup(func() { windowHide, windowShow = origHide, origShow })
+
+			a.opts.Emit = func(name string, data ...any) {
+				if name != "capture:status" || len(data) == 0 {
+					return
+				}
+				view, ok := data[0].(CaptureSettingsView)
+				if !ok || view.State != CaptureStateIdle {
+					return
+				}
+				orderMu.Lock()
+				order = append(order, "idle")
+				orderMu.Unlock()
+				onceIdle.Do(func() { close(idleCh) })
+			}
+
+			origSel := captureSelectRegion
+			captureSelectRegion = func(ctx context.Context, initial capture.Rect, hint string) (capture.Rect, bool, error) {
+				if !tc.selectOK {
+					return capture.Rect{}, false, nil
+				}
+				return capture.Rect{X: 0, Y: 0, W: 10, H: 10}, true, nil
+			}
+			t.Cleanup(func() { captureSelectRegion = origSel })
+
+			if err := a.CaptureScreenshotRegion(); err != nil {
+				t.Fatalf("CaptureScreenshotRegion: %v", err)
+			}
+			select {
+			case <-showCh:
+			case <-time.After(3 * time.Second):
+				t.Fatal("流程未恢复主窗（show 未发生）")
+			}
+			select {
+			case <-idleCh:
+			case <-time.After(3 * time.Second):
+				t.Fatal("流程未回到 idle")
+			}
+
+			orderMu.Lock()
+			defer orderMu.Unlock()
+			showIdx, idleIdx := -1, -1
+			for i, e := range order {
+				if e == "show" && showIdx < 0 {
+					showIdx = i
+				}
+				if e == "idle" && idleIdx < 0 {
+					idleIdx = i
+				}
+			}
+			if showIdx < 0 || idleIdx < 0 {
+				t.Fatalf("缺少 show/idle 事件：order=%v", order)
+			}
+			if showIdx > idleIdx {
+				t.Fatalf("应 show 先于最终 idle，order=%v", order)
+			}
+		})
+	}
+}
+
+// commitScreenshotSelection 成功提交时必须在锁外调用一次 selection cancel，
+// 避免 ctx 子资源泄漏；取消/重复提交路径不得重复或误调。
+func TestCommitScreenshotSelectionCallsCancelOnce(t *testing.T) {
+	t.Run("success", func(t *testing.T) {
+		a := recordTestApp(t, t.TempDir())
+		ctx, _ := a.beginCaptureSelection()
+		var calls int32
+		a.captureMu.Lock()
+		origCancel := a.selectionCancel
+		a.selectionCancel = func() {
+			atomic.AddInt32(&calls, 1)
+			origCancel()
+		}
+		a.captureMu.Unlock()
+
+		if !a.commitScreenshotSelection(ctx) {
+			t.Fatal("提交应成功")
+		}
+		if got := atomic.LoadInt32(&calls); got != 1 {
+			t.Fatalf("成功提交应调用 cancel 恰好一次，got %d", got)
+		}
+		if got := a.currentCaptureState(); got != CaptureStateCapturing {
+			t.Fatalf("提交后状态 = %s, want capturing", got)
+		}
+		// 重复提交（已 capturing）应失败且不再调用 cancel。
+		if a.commitScreenshotSelection(ctx) {
+			t.Fatal("重复提交应失败")
+		}
+		if got := atomic.LoadInt32(&calls); got != 1 {
+			t.Fatalf("失败提交不应再调用 cancel，got %d", got)
+		}
+	})
+
+	t.Run("canceled", func(t *testing.T) {
+		a := recordTestApp(t, t.TempDir())
+		ctx, _ := a.beginCaptureSelection()
+		var calls int32
+		a.captureMu.Lock()
+		origCancel := a.selectionCancel
+		a.selectionCancel = func() {
+			atomic.AddInt32(&calls, 1)
+			origCancel()
+		}
+		a.captureMu.Unlock()
+
+		if err := a.CancelCaptureSelection(); err != nil {
+			t.Fatalf("CancelCaptureSelection: %v", err)
+		}
+		if got := atomic.LoadInt32(&calls); got != 1 {
+			t.Fatalf("取消耗时应调用 cancel 一次，got %d", got)
+		}
+		if a.commitScreenshotSelection(ctx) {
+			t.Fatal("取消后 commit 应失败")
+		}
+		if got := atomic.LoadInt32(&calls); got != 1 {
+			t.Fatalf("取消路径 commit 不应再调用 cancel，got %d", got)
+		}
+	})
 }
