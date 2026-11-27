@@ -5,7 +5,6 @@ package desktop
 import (
 	"fmt"
 	"log"
-	"time"
 
 	"github.com/yangk/kshell/internal/applang"
 	"github.com/yangk/kshell/internal/capture"
@@ -104,29 +103,4 @@ func (a *App) captureScreenshotAt(cfg config.CaptureConfig, rect capture.Rect) (
 	_ = captureToast(title, body)
 	a.Emit("capture:done", res)
 	return res, nil
-}
-
-// hideForCapture 按配置隐藏主窗并等待窗口消失，返回恢复函数。
-// 主窗原本就是隐藏状态（托盘/热键场景）时保持隐藏，不产生闪动。
-func (a *App) hideForCapture(cfg config.CaptureConfig) func() {
-	noop := func() {}
-	if !cfg.HideWindow {
-		return noop
-	}
-	a.mu.Lock()
-	ctx := a.ctx
-	hidden := a.windowHidden
-	a.mu.Unlock()
-	if ctx == nil || hidden {
-		return noop
-	}
-	windowHide(ctx)
-	a.setWindowHidden(true)
-	if cfg.HideDelayMs > 0 {
-		time.Sleep(time.Duration(cfg.HideDelayMs) * time.Millisecond)
-	}
-	return func() {
-		windowShow(ctx)
-		a.setWindowHidden(false)
-	}
 }

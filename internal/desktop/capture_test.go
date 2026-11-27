@@ -437,7 +437,8 @@ func TestCaptureScreenshotRegionCancelNoCapture(t *testing.T) {
 	dir := t.TempDir()
 	rectCh := make(chan capture.Rect, 1)
 	var bundle ClipboardBundle
-	stubCapture(t, fakeCapturer{monitors: monPrimary(), pos: image.Pt(5, 5), captureRect: rectCh}, &bundle, nil)
+	var toasts []string
+	stubCapture(t, fakeCapturer{monitors: monPrimary(), pos: image.Pt(5, 5), captureRect: rectCh}, &bundle, &toasts)
 	a, events, mu := captureTestApp(t, dir)
 
 	origSel := captureSelectRegion
@@ -458,6 +459,9 @@ func TestCaptureScreenshotRegionCancelNoCapture(t *testing.T) {
 	}
 	if len(bundle.PNG) != 0 || len(bundle.DIB) != 0 {
 		t.Fatal("取消不应写剪贴板")
+	}
+	if len(toasts) != 0 {
+		t.Fatalf("取消不应弹 toast: %v", toasts)
 	}
 	files, _ := os.ReadDir(dir)
 	for _, f := range files {
@@ -600,5 +604,179 @@ func TestCaptureScreenshotRegionCaptureFailureReportsAndIdle(t *testing.T) {
 	}
 	if doneCount != 0 {
 		t.Fatalf("抓帧失败不应有 capture:done, got %d", doneCount)
+	}
+}
+
+// context.Canceled 走取消语义：selector 内主动取消、以 ctx.Err() 返回后，
+// 不得抓帧/落盘/剪贴板/toast/error/done，状态回到 idle。
+func TestCaptureScreenshotRegionContextCanceledNoArtifacts(t *testing.T) {
+	dir := t.TempDir()
+	rectCh := make(chan capture.Rect, 1)
+	var bundle ClipboardBundle
+	var toasts []string
+	stubCapture(t, fakeCapturer{monitors: monPrimary(), pos: image.Pt(5, 5), captureRect: rectCh}, &bundle, &toasts)
+	a, events, mu := captureTestApp(t, dir)
+
+	origSel := captureSelectRegion
+	captureSelectRegion = func(ctx context.Context, initial capture.Rect, hint string) (capture.Rect, bool, error) {
+		if err := a.CancelCaptureSelection(); err != nil {
+			return capture.Rect{}, false, err
+		}
+		<-ctx.Done()
+		return capture.Rect{}, false, ctx.Err()
+	}
+	t.Cleanup(func() { captureSelectRegion = origSel })
+
+	if err := a.CaptureScreenshotRegion(); err != nil {
+		t.Fatalf("CaptureScreenshotRegion: %v", err)
+	}
+	waitState(t, a, CaptureStateIdle, 3*time.Second)
+
+	select {
+	case r := <-rectCh:
+		t.Fatalf("context.Canceled 后不应抓帧: %+v", r)
+	default:
+	}
+	if len(bundle.PNG) != 0 || len(bundle.DIB) != 0 {
+		t.Fatal("取消不应写剪贴板")
+	}
+	if len(toasts) != 0 {
+		t.Fatalf("取消不应弹 toast: %v", toasts)
+	}
+	files, _ := os.ReadDir(dir)
+	for _, f := range files {
+		if strings.HasSuffix(f.Name(), ".png") {
+			t.Fatalf("取消不应落盘: %s", f.Name())
+		}
+	}
+	mu.Lock()
+	doneCount, errCount := 0, 0
+	for _, e := range *events {
+		if e == "capture:done" {
+			doneCount++
+		}
+		if e == "capture:error" {
+			errCount++
+		}
+	}
+	mu.Unlock()
+	if doneCount != 0 || errCount != 0 {
+		t.Fatalf("取消不应有 done/error: done=%d error=%d", doneCount, errCount)
+	}
+}
+
+// 确定性复现「selector 已返回有效 Rect、提交前取消」：用最小 seam 停在
+// commitScreenshotSelection 前，取消并放行后 commit 必须失败，不产生任何产物。
+func TestCaptureScreenshotRegionCancelBeforeCommit(t *testing.T) {
+	dir := t.TempDir()
+	rectCh := make(chan capture.Rect, 1)
+	var bundle ClipboardBundle
+	var toasts []string
+	stubCapture(t, fakeCapturer{monitors: monPrimary(), pos: image.Pt(5, 5), captureRect: rectCh}, &bundle, &toasts)
+	a, events, mu := captureTestApp(t, dir)
+
+	origSel := captureSelectRegion
+	captureSelectRegion = func(ctx context.Context, initial capture.Rect, hint string) (capture.Rect, bool, error) {
+		return capture.Rect{X: 10, Y: 20, W: 30, H: 40}, true, nil
+	}
+	t.Cleanup(func() { captureSelectRegion = origSel })
+
+	seamEntered := make(chan struct{})
+	seamRelease := make(chan struct{})
+	origHook := screenshotCommitHook
+	screenshotCommitHook = func() {
+		close(seamEntered)
+		<-seamRelease
+	}
+	t.Cleanup(func() { screenshotCommitHook = origHook })
+
+	if err := a.CaptureScreenshotRegion(); err != nil {
+		t.Fatalf("CaptureScreenshotRegion: %v", err)
+	}
+	select {
+	case <-seamEntered:
+	case <-time.After(2 * time.Second):
+		close(seamRelease)
+		t.Fatal("未进入提交前 seam")
+	}
+	// 此时选区已确认、状态仍 selecting；取消后 commit 必须返回 false。
+	if got := a.currentCaptureState(); got != CaptureStateSelecting {
+		close(seamRelease)
+		t.Fatalf("提交前状态 = %s, want selecting", got)
+	}
+	if err := a.CancelCaptureSelection(); err != nil {
+		close(seamRelease)
+		t.Fatalf("CancelCaptureSelection: %v", err)
+	}
+	close(seamRelease)
+	waitState(t, a, CaptureStateIdle, 3*time.Second)
+
+	select {
+	case r := <-rectCh:
+		t.Fatalf("提交前取消后不应抓帧: %+v", r)
+	default:
+	}
+	if len(bundle.PNG) != 0 || len(bundle.DIB) != 0 {
+		t.Fatal("取消不应写剪贴板")
+	}
+	if len(toasts) != 0 {
+		t.Fatalf("取消不应弹 toast: %v", toasts)
+	}
+	if a.captureSelectionCanceled() {
+		t.Fatal("取消收口后 selectionCanceled 应复位")
+	}
+	files, _ := os.ReadDir(dir)
+	for _, f := range files {
+		if strings.HasSuffix(f.Name(), ".png") {
+			t.Fatalf("取消不应落盘: %s", f.Name())
+		}
+	}
+	mu.Lock()
+	doneCount, errCount := 0, 0
+	for _, e := range *events {
+		if e == "capture:done" {
+			doneCount++
+		}
+		if e == "capture:error" {
+			errCount++
+		}
+	}
+	mu.Unlock()
+	if doneCount != 0 || errCount != 0 {
+		t.Fatalf("提交前取消不应有 done/error: done=%d error=%d", doneCount, errCount)
+	}
+}
+
+// 旧框选会话的 finishCaptureSelection 不得改动新会话：会话身份（ctx）不匹配
+// 时必须空操作，避免旧收尾把新 selecting 误置 idle 或清掉新 selectionCtx。
+func TestScreenshotOldSelectionCannotResetNewSession(t *testing.T) {
+	a := recordTestApp(t, t.TempDir())
+
+	oldCtx, err := a.beginCaptureSelection()
+	if err != nil {
+		t.Fatalf("beginCaptureSelection(old): %v", err)
+	}
+	a.finishCaptureSelection(oldCtx)
+
+	newCtx, err := a.beginCaptureSelection()
+	if err != nil {
+		t.Fatalf("beginCaptureSelection(new): %v", err)
+	}
+	if got := a.currentCaptureState(); got != CaptureStateSelecting {
+		t.Fatalf("新会话状态 = %s, want selecting", got)
+	}
+
+	// 旧会话的收尾落到新会话上时必须被身份校验拦下。
+	a.finishCaptureSelection(oldCtx)
+	if got := a.currentCaptureState(); got != CaptureStateSelecting {
+		t.Fatalf("旧会话收尾改动了新会话：状态 = %s, want selecting", got)
+	}
+	if !a.captureSelectionCurrent(newCtx) {
+		t.Fatal("旧会话收尾清掉了新会话的 selectionCtx")
+	}
+
+	a.finishCaptureSelection(newCtx)
+	if got := a.currentCaptureState(); got != CaptureStateIdle {
+		t.Fatalf("新会话收尾后状态 = %s, want idle", got)
 	}
 }

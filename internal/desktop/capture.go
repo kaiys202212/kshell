@@ -101,6 +101,33 @@ func (a *App) captureDir(cfg config.CaptureConfig) string {
 	return filepath.Join(os.TempDir(), "kshell-captures")
 }
 
+// hideForCapture 按配置隐藏主窗并等待窗口消失，返回恢复函数。
+// 主窗原本就是隐藏状态（托盘/热键场景）时保持隐藏，不产生闪动。
+// 仅依赖跨平台的 windowHide/windowShow 与窗口隐藏标记，故与截图/录制实现一起
+// 放在通用文件，避免 !windows 构建缺失实现。
+func (a *App) hideForCapture(cfg config.CaptureConfig) func() {
+	noop := func() {}
+	if !cfg.HideWindow {
+		return noop
+	}
+	a.mu.Lock()
+	ctx := a.ctx
+	hidden := a.windowHidden
+	a.mu.Unlock()
+	if ctx == nil || hidden {
+		return noop
+	}
+	windowHide(ctx)
+	a.setWindowHidden(true)
+	if cfg.HideDelayMs > 0 {
+		time.Sleep(time.Duration(cfg.HideDelayMs) * time.Millisecond)
+	}
+	return func() {
+		windowShow(ctx)
+		a.setWindowHidden(false)
+	}
+}
+
 // encodePNGBestSpeed 用最低压缩级别编码：截图追求出图速度，体积不是瓶颈。
 func encodePNGBestSpeed(img image.Image) ([]byte, error) {
 	var buf bytes.Buffer

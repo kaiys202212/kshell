@@ -29,6 +29,10 @@ var (
 	newRegionBorder     = capture.NewRegionBorder
 )
 
+// screenshotCommitHook 是测试注入点（nil = 无）：在区域截图 commitScreenshotSelection
+// 前调用，用于确定性复现「选区已确认、提交前取消」的竞态；生产路径恒为 nil。
+var screenshotCommitHook func()
+
 // gifRecording 是一次录制会话的运行时状态。
 type gifRecording struct {
 	cfg     config.CaptureConfig
@@ -357,6 +361,9 @@ func (a *App) screenshotSelectFlow(ctx context.Context, cfg config.CaptureConfig
 	}
 	// 提交：selecting → capturing。必须在抓图完成前完成状态转移，且不得调用
 	// finishCaptureSelection（它会把状态提前改回 idle，破坏抓取中状态）。
+	if screenshotCommitHook != nil {
+		screenshotCommitHook()
+	}
 	if !a.commitScreenshotSelection(ctx) {
 		return
 	}
