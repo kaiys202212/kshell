@@ -217,6 +217,8 @@ func (s systemCapturer) Capture(r Rect, includeCursor bool) (*Frame, error) {
 	if includeCursor {
 		drawCursor(memDC, r)
 	}
+	// 真实采样时间在像素取回/转换前锁定，避免把编码耗时算进帧间隔。
+	capturedAt := time.Now()
 
 	bi := bitmapInfo{Header: bitmapInfoHeader{
 		BiSize:        uint32(unsafe.Sizeof(bitmapInfoHeader{})),
@@ -247,7 +249,7 @@ func (s systemCapturer) Capture(r Rect, includeCursor bool) (*Frame, error) {
 			dst[i+3] = 255
 		}
 	}
-	return &Frame{Image: img, Bounds: r, CapturedAt: time.Now()}, nil
+	return &Frame{Image: img, Bounds: r, CapturedAt: capturedAt}, nil
 }
 
 // drawCursor 在内存 DC 上按屏幕坐标叠加光标图标。

@@ -9,13 +9,14 @@ import (
 	"image"
 	"image/color"
 	"image/color/palette"
-	"image/draw"
 	"io"
+	"time"
 )
 
-// 流式 GIF89a 写入器：逐帧编码，只在内存里保留一帧待写（延迟合并用），
+// 流式 GIF89a 写入器：逐帧编码，只在内存里保留一帧待写（帧合并用），
 // 不缓存全部帧——10s/8fps/1080p 若整段驻留需要约 1GB，流式后为常量。
-// 调色板取标准库 Plan9（256 色），抖动交给 image/draw.FloydSteinberg。
+// 调色板取标准库 Plan9（256 色），量化用固定 Bayer 抖动 + RGB555 有界缓存，
+// 避免逐帧 Floyd–Steinberg 的高 CPU 与重复量化。
 
 // GifOptions 是编码参数。
 type GifOptions struct {
@@ -31,8 +32,13 @@ type GifWriter struct {
 	height  int
 	palette colorPalette
 
-	pending      *image.Paletted
-	pendingDelay int // 单位 1/100s
+	quantizer  *rgb555Quantizer
+	quantizeFn func(*image.RGBA) *image.Paletted
+
+	pending   *image.RGBA
+	pendingAt time.Time
+	firstAt   time.Time
+	writtenCS int // 已写出的累计延迟（1/100s）
 
 	closed bool
 }
@@ -46,6 +52,8 @@ func NewGifWriter(w io.Writer, width, height int, opts GifOptions) (*GifWriter, 
 	}
 	pal := buildPalette(opts.Colors)
 	g := &GifWriter{w: bufio.NewWriter(w), width: width, height: height, palette: pal}
+	g.quantizer = newRGB555Quantizer(pal)
+	g.quantizeFn = g.quantizer.quantize
 	if err := g.writeHeader(opts.Loop); err != nil {
 		return nil, err
 	}
@@ -90,9 +98,9 @@ func (g *GifWriter) writeHeader(loop bool) error {
 	return nil
 }
 
-// AddFrame 追加一帧（delayCS 单位 1/100 秒）。
-// 与待写帧完全相同则只累加延迟——静态界面排查场景体积收益极大。
-func (g *GifWriter) AddFrame(img *image.RGBA, delayCS int) error {
+// AddFrame 按真实采集时间追加一帧。与待写帧逻辑像素相同则只延长显示，
+// 不量化、不分配 Paletted、不压缩——静态界面排查场景体积与 CPU 收益极大。
+func (g *GifWriter) AddFrame(img *image.RGBA, at time.Time) error {
 	if g.closed {
 		return fmt.Errorf("err.capture.gif_writer_closed")
 	}
@@ -103,41 +111,74 @@ func (g *GifWriter) AddFrame(img *image.RGBA, delayCS int) error {
 		return fmt.Errorf("err.capture.gif_size_mismatch|帧 %dx%d != %dx%d",
 			img.Bounds().Dx(), img.Bounds().Dy(), g.width, g.height)
 	}
-	if delayCS < 2 {
-		delayCS = 2 // GIF 规范建议下限，0/1 会被部分播放器提速
-	}
-	pal := toPaletted(img, g.palette)
 	if g.pending == nil {
-		g.pending, g.pendingDelay = pal, delayCS
+		g.firstAt = at
+		g.pending = img
+		g.pendingAt = at
 		return nil
 	}
-	if samePaletted(g.pending, pal) {
-		g.pendingDelay += delayCS
+	if sameRGBA(g.pending, img) {
+		// 只更新显示结束时间；不量化、不分配 Paletted、不跑 LZW。
+		g.pendingAt = at
 		return nil
 	}
-	if err := g.writeFrame(g.pending, g.pendingDelay); err != nil {
+	// 新帧到达：待写帧的显示结束时间就是新帧的时间戳。
+	if err := g.writePending(at); err != nil {
 		return err
 	}
-	g.pending, g.pendingDelay = pal, delayCS
+	g.pending = img
+	g.pendingAt = at
 	return nil
 }
 
-// Close 写出最后一帧与文件结束符。
-func (g *GifWriter) Close() error {
+// Close 以 endAt（不早于最后一帧时间戳）结束最后一帧并写文件结束符。
+func (g *GifWriter) Close(endAt time.Time) error {
 	if g.closed {
 		return nil
 	}
 	g.closed = true
 	if g.pending != nil {
-		if err := g.writeFrame(g.pending, g.pendingDelay); err != nil {
+		writeAt := endAt
+		if g.pendingAt.After(writeAt) {
+			writeAt = g.pendingAt
+		}
+		if err := g.writePending(writeAt); err != nil {
 			return err
 		}
-		g.pending = nil
 	}
 	if _, err := g.w.Write([]byte{0x3B}); err != nil {
 		return err
 	}
 	return g.w.Flush()
+}
+
+// writePending 按目标时间写出待写帧并清空。目标优先用累计时间轴换算，
+// 避免固定 fps 的整数延迟造成长录漂移；GIF 下限 2cs。
+func (g *GifWriter) writePending(at time.Time) error {
+	if g.pending == nil {
+		return nil
+	}
+	targetCS := centisecondsSince(g.firstAt, at)
+	delay := targetCS - g.writtenCS
+	if delay < 2 {
+		delay = 2
+	}
+	pal := g.quantizeFn(g.pending)
+	if err := g.writeFrame(pal, delay); err != nil {
+		return err
+	}
+	g.writtenCS += delay
+	g.pending = nil
+	return nil
+}
+
+// centisecondsSince 返回 at 相对 first 的 1/100s 数（四舍五入，负值按 0）。
+func centisecondsSince(first, at time.Time) int {
+	d := at.Sub(first)
+	if d <= 0 {
+		return 0
+	}
+	return int((d + 5*time.Millisecond) / (10 * time.Millisecond))
 }
 
 func (g *GifWriter) writeFrame(f *image.Paletted, delayCS int) error {
@@ -251,17 +292,23 @@ func (s *subBlockWriter) Close() error {
 	return err
 }
 
-// toPaletted 用 Floyd-Steinberg 抖动把 RGBA 映射到固定调色板。
-func toPaletted(src *image.RGBA, pal colorPalette) *image.Paletted {
-	b := src.Bounds()
-	dst := image.NewPaletted(b, pal)
-	draw.FloydSteinberg.Draw(dst, b, src, b.Min)
-	return dst
-}
-
-func samePaletted(a, b *image.Paletted) bool {
-	if a == nil || b == nil || a.Bounds() != b.Bounds() {
+// sameRGBA 逐行比较逻辑像素（width*4），忽略 Stride 差异与行尾 padding。
+func sameRGBA(a, b *image.RGBA) bool {
+	if a == nil || b == nil {
 		return false
 	}
-	return bytes.Equal(a.Pix, b.Pix)
+	ab, bb := a.Bounds(), b.Bounds()
+	w, h := ab.Dx(), ab.Dy()
+	if bb.Dx() != w || bb.Dy() != h {
+		return false
+	}
+	rowBytes := w * 4
+	for y := 0; y < h; y++ {
+		ao := a.PixOffset(ab.Min.X, ab.Min.Y+y)
+		bo := b.PixOffset(bb.Min.X, bb.Min.Y+y)
+		if !bytes.Equal(a.Pix[ao:ao+rowBytes], b.Pix[bo:bo+rowBytes]) {
+			return false
+		}
+	}
+	return true
 }

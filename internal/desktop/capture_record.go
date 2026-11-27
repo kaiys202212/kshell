@@ -490,7 +490,7 @@ func (a *App) startGifRecording(ctx context.Context, cfg config.CaptureConfig, r
 		a.captureMu.Unlock()
 		// 取消发生在 selector 返回之后、recording 提交之前：撤掉已准备的资源，
 		// 不启动采集循环，也不能留下 .part、剪贴板或 capture:done。
-		_ = w.Close()
+		_ = w.Close(captureNow())
 		_ = f.Close()
 		if rec.bar != nil {
 			rec.bar.Close()
@@ -523,12 +523,6 @@ func (a *App) runGifLoop(rec *gifRecording, writer *capture.GifWriter) {
 		fps = config.DefaultGIFPS
 	}
 	interval := time.Second / time.Duration(fps)
-	// GIF 延迟以 1/100s 计；四舍五入会让 8fps 变成 13cs（实际 7.7fps，长录偏慢）。
-	// 取最近的低延时值（8fps→12cs），宁可略快也不累积拖慢。
-	delayCS := 100 / fps
-	if delayCS < 2 {
-		delayCS = 2
-	}
 
 	sys := captureSystem()
 	barRect := capture.Rect{}
@@ -569,7 +563,11 @@ loop:
 			if rec.first == nil {
 				rec.first = img
 			}
-			if werr := writer.AddFrame(img, delayCS); werr != nil {
+			at := frame.CapturedAt
+			if at.IsZero() {
+				at = captureNow()
+			}
+			if werr := writer.AddFrame(img, at); werr != nil {
 				rec.fail(werr)
 				break loop
 			}
@@ -577,7 +575,7 @@ loop:
 		}
 	}
 
-	encErr := writer.Close()
+	encErr := writer.Close(captureNow())
 	_ = rec.file.Close()
 	rec.fail(encErr)
 	a.finishGif(rec)

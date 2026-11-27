@@ -58,7 +58,7 @@ func (f fakeCapturer) Capture(r capture.Rect, _ bool) (*capture.Frame, error) {
 		return nil, f.err
 	}
 	img := image.NewRGBA(image.Rect(0, 0, r.W, r.H))
-	return &capture.Frame{Image: img, Bounds: r}, nil
+	return &capture.Frame{Image: img, Bounds: r, CapturedAt: time.Now()}, nil
 }
 
 // stubCapture 必须无条件替换 clipboardWrite 与 captureToast：
