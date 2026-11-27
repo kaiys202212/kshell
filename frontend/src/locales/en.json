@@ -1371,8 +1371,13 @@
       "capture_shot": "Screenshot",
       "capture_gif": "Record",
       "capture_stop": "Stop",
-      "capture_shot_tip": "Capture and copy to clipboard",
-      "capture_gif_tip": "Record a region as GIF"
+      "capture_shot_tip": "Capture a region",
+      "capture_gif_tip": "Record a region as GIF",
+      "capture_remove": "Remove attachment",
+      "capture_latest": "Latest capture",
+      "capture_preview": "Preview",
+      "capture_reveal": "Show in folder",
+      "capture_default_prompt": "Please analyze this screenshot / recording."
     },
     "requirements": {
       "title": "Requirements",

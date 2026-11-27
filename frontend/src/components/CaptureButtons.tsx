@@ -35,9 +35,13 @@ export default function CaptureButtons() {
   const busy = state !== 'idle';
 
   const shot = async () => {
-    if (typeof api.captureScreenshot !== 'function') return;
     try {
-      await api.captureScreenshot();
+      // 框选中再次点击截图：取消当前框选（与热键一致），否则启动区域截图。
+      if (selecting && typeof api.cancelCaptureSelection === 'function') {
+        await api.cancelCaptureSelection();
+      } else if (typeof api.captureScreenshotRegion === 'function') {
+        await api.captureScreenshotRegion();
+      }
     } catch (e) {
       notify(backendError(e), 'error');
     }
@@ -63,7 +67,7 @@ export default function CaptureButtons() {
         size="sm"
         variant="secondary"
         data-testid="hub-capture-shot"
-        disabled={busy}
+        disabled={busy && !selecting}
         title={t('ui.hub.capture_shot_tip')}
         onClick={() => void shot()}
       >

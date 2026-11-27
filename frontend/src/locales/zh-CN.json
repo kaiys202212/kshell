@@ -1371,8 +1371,13 @@
       "capture_shot": "截图",
       "capture_gif": "录制",
       "capture_stop": "停止",
-      "capture_shot_tip": "截图并复制到剪贴板",
-      "capture_gif_tip": "框选区域录制 GIF"
+      "capture_shot_tip": "框选区域截图",
+      "capture_gif_tip": "框选区域录制 GIF",
+      "capture_remove": "移除附件",
+      "capture_latest": "最近结果",
+      "capture_preview": "预览",
+      "capture_reveal": "打开所在文件夹",
+      "capture_default_prompt": "请分析这张截图 / 录制内容。"
     },
     "requirements": {
       "title": "需求",

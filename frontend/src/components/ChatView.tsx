@@ -27,7 +27,7 @@ import {
   setChatModel,
 } from '../lib/api';
 import { appendChatInput, registerChatInput, unregisterChatInput } from '../lib/chatInputRegistry';
-import { attachmentAction } from '../lib/chatAttachment';
+import { attachmentAction, fileUriFromPath } from '../lib/chatAttachment';
 import { decodePercentText } from '../lib/displayText';
 import { DRAG_MIME, quotePathForShell } from '../lib/dragPath';
 import { backendError, translateBackend } from '../lib/errors';
@@ -60,15 +60,6 @@ const EMPTY_COMMANDS: { Name: string; Description?: string; InputHint?: string }
 const EMPTY_QUEUE: ChatQueuedMessage[] = [];
 // 后端队列空时的稳定引用（同上）
 const EMPTY_BACKEND_QUEUE: ChatQueueItem[] = [];
-
-// fileUriFromPath 把本机绝对路径转 file URI（Windows 反斜杠归一 + 空格等编码），
-// 供 resource_link 块引用；agent 与 kshell 同机，可直接按路径读取。
-// encodeURI 不转义 #/?，路径含这些字符时会生成破损 URI，需显式补转义。
-export function fileUriFromPath(path: string): string {
-  const norm = path.replace(/\\/g, '/');
-  const abs = norm.startsWith('/') ? norm : `/${norm}`;
-  return encodeURI(`file://${abs}`).replace(/#/g, '%23').replace(/\?/g, '%3F');
-}
 
 function baseName(p: string): string {
   const norm = p.replace(/\\/g, '/');

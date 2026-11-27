@@ -61,4 +61,14 @@ describe('ImageLightbox', () => {
     fireEvent.click(screen.getByRole('button', { name: tt('ui.chat.attachment_close') }));
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it('注入 readData 时改用它读取（capture 预览场景），不读聊天附件', async () => {
+    const readData = vi.fn().mockResolvedValue({ Base64: 'R0lGODlh', Mime: 'image/gif' });
+    render(<ImageLightbox name="rec.gif" path={'D:\\c\\rec.gif'} onClose={vi.fn()} readData={readData} />);
+
+    const img = await screen.findByRole('img');
+    expect(img).toHaveAttribute('src', expect.stringMatching(/^data:image\/gif;base64,/));
+    expect(readData).toHaveBeenCalledWith('D:\\c\\rec.gif');
+    expect(mocks.readChatAttachmentData).not.toHaveBeenCalled();
+  });
 });

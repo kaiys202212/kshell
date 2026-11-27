@@ -10,9 +10,11 @@ export interface ImageLightboxProps {
   name?: string;
   path: string;
   onClose: () => void;
+  // readData 可注入数据源：默认读聊天附件缓存；capture 预览传 readCaptureData。
+  readData?: (path: string) => Promise<{ Base64: string; Mime: string } | null>;
 }
 
-export default function ImageLightbox({ name, path, onClose }: ImageLightboxProps) {
+export default function ImageLightbox({ name, path, onClose, readData }: ImageLightboxProps) {
   const { t } = useTranslation();
   const [src, setSrc] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
@@ -21,9 +23,10 @@ export default function ImageLightbox({ name, path, onClose }: ImageLightboxProp
     let cancelled = false;
     setSrc(null);
     setFailed(false);
+    const load = readData ?? readChatAttachmentData;
     (async () => {
       try {
-        const bytes = await readChatAttachmentData(path);
+        const bytes = await load(path);
         if (cancelled) return;
         // 绑定不可用返回 null 与读取异常同样按失败处理
         if (!bytes) {
@@ -39,9 +42,9 @@ export default function ImageLightbox({ name, path, onClose }: ImageLightboxProp
     return () => {
       cancelled = true;
     };
-    // t 不列入依赖：切语言不应重跑加载
+    // t 不列入依赖：切语言不应重跑加载；readData 变化才重载数据源
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [path]);
+  }, [path, readData]);
 
   return (
     <Dialog

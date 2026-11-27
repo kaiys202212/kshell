@@ -33,6 +33,15 @@ export function fileUriToPath(uri: string): string {
   return '/' + p.replace(/^\/+/, '');
 }
 
+// fileUriFromPath 把本机绝对路径转 file URI（Windows 反斜杠归一 + 空格等编码），
+// 供 resource_link 块引用；agent 与 kshell 同机，可直接按路径读取。
+// encodeURI 不转义 #/?，路径含这些字符时会生成破损 URI，需显式补转义。
+export function fileUriFromPath(path: string): string {
+  const norm = path.replace(/\\/g, '/');
+  const abs = norm.startsWith('/') ? norm : `/${norm}`;
+  return encodeURI(`file://${abs}`).replace(/#/g, '%23').replace(/\?/g, '%3F');
+}
+
 // attachmentAction 按 meta 分派点击行为：
 //   图片带落盘 Path → lightbox 预览；file:// URI 按是否落在工作区内分流
 //   （区内 → OpenInDefaultApp，rel 为原生分隔符相对路径；区外 → OpenLocalPath）；

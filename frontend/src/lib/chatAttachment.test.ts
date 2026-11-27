@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { attachmentAction, fileUriToPath } from './chatAttachment';
+import { attachmentAction, fileUriFromPath, fileUriToPath } from './chatAttachment';
 
 // openHref 依赖 api 的 openExternalURL；此处只 mock 掉避免牵入 wailsjs 运行时
 const api = vi.hoisted(() => ({
@@ -24,6 +24,21 @@ describe('fileUriToPath', () => {
 
   it('非法 percent-encoding 保持原串', () => {
     expect(fileUriToPath('file:///D:/a/b%zz')).toBe('D:\\a\\b%zz');
+  });
+});
+
+describe('fileUriFromPath', () => {
+  it('Windows 反斜杠归一为 file URI 盘符形态', () => {
+    expect(fileUriFromPath('D:\\captures\\shot-1.png')).toBe('file:///D:/captures/shot-1.png');
+  });
+
+  it('空格编码、#/? 显式转义避免破损 URI', () => {
+    expect(fileUriFromPath('D:\\a b\\c d.png')).toBe('file:///D:/a%20b/c%20d.png');
+    expect(fileUriFromPath('D:\\x\\a#b?.gif')).toBe('file:///D:/x/a%23b%3F.gif');
+  });
+
+  it('POSIX 绝对路径保持斜杠', () => {
+    expect(fileUriFromPath('/home/u/x.png')).toBe('file:///home/u/x.png');
   });
 });
 

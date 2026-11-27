@@ -7,7 +7,7 @@ import { useTranslation } from 'react-i18next';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { ArrowUpRight, Check, CircleHelp, Loader2, PanelRightClose, Settings2 } from 'lucide-react';
-import type { ChatCommand, ChatInfo, ChatModelsView, HubArchiveMonth, HubMessage, Session, TerminalInfo, ToolInfo, Workspace } from '../lib/api';
+import type { ChatBlock, ChatCommand, ChatInfo, ChatModelsView, CaptureResult, HubArchiveMonth, HubMessage, Session, TerminalInfo, ToolInfo, Workspace } from '../lib/api';
 import {
   cancelChat,
   cancelHubSmartSend,
@@ -25,14 +25,18 @@ import {
   listHubMessages,
   listToolPlatformModels,
   loadHubArchive,
+  onCaptureDone,
   onToolsUpdated,
   onHubBusy,
   onHubProgress,
   openSessionACP,
   openWorkspaceACP,
+  readCaptureData,
   readClipboardPaste,
   recallHubMessage,
+  revealCapture,
   sendChatPrompt,
+  sendChatPromptBlocks,
   setChatModel,
   saveHubRouteMode,
 } from '../lib/api';
@@ -52,6 +56,7 @@ import { quotePathForShell } from '../lib/dragPath';
 import { modelAvailableIn } from '../lib/modelMatch';
 import { decodePercentText } from '../lib/displayText';
 import { backendError, translateBackend } from '../lib/errors';
+import { fileUriFromPath } from '../lib/chatAttachment';
 import { isHubNumber, isNewHubCommand, normalizeHubProbe } from '../lib/hubCommands';
 import { isHubWelcome, replyState, terminalActive } from '../lib/hubReply';
 import { resolveHubSessionIdFromSessions } from '../lib/hubSessionResolve';
@@ -71,6 +76,7 @@ import { ToolIcon } from './ui/tool-icons';
 import { Dialog } from './ui/dialog';
 import FindSessionDialog from './FindSessionDialog';
 import HubMessageList, { type HubQuickAction } from './HubMessageList';
+import ImageLightbox from './ImageLightbox';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 
 // 消息流里渲染的一条：用户发出（右）或 agent 回复（左）。
@@ -291,6 +297,32 @@ export default function AgentHubPanel({ hidden = false, onCollapse }: AgentHubPa
   // hub:busy：后端激活/新建会话期间的动画提示（OpenSession/CreateNew 前后 Emit）。
   const [hubBusy, setHubBusy] = useState(false);
   useEffect(() => onHubBusy(setHubBusy), []);
+  // 抓取结果待发送附件 chips：每次 capture:done 追加一个 resource_link 附件。
+  const [captureAttachments, setCaptureAttachments] = useState<{ path: string; mime: string; name: string }[]>([]);
+  // 最近一次抓取结果：发送附件后仍可预览/定位。
+  const [latestCapture, setLatestCapture] = useState<CaptureResult | null>(null);
+  // 预览中的抓取结果路径（null = 关闭 Lightbox）。
+  const [previewCapture, setPreviewCapture] = useState<string | null>(null);
+  // 统一订阅 capture:done：每次成功抓取追加一个待发送附件并更新最近结果。
+  // 空 Path 防御性忽略（后端契约保证非空，这里兜底）。
+  useEffect(() => {
+    if (typeof onCaptureDone !== 'function') return undefined;
+    return onCaptureDone((res) => {
+      if (!res || !res.Path) return;
+      const mime = res.Kind === 'gif' ? 'image/gif' : 'image/png';
+      const name = res.Path.replace(/\\/g, '/').split('/').pop() || res.Path;
+      setLatestCapture(res);
+      setCaptureAttachments((prev) => [...prev, { path: res.Path, mime, name }]);
+    });
+  }, []);
+  // 折叠或切换主页面页签时关闭 Portal 预览，避免 body 残留。
+  useEffect(() => {
+    if (hidden) setPreviewCapture(null);
+  }, [hidden]);
+  const activeTabId = useAppStore((s) => s.activeTabId);
+  useEffect(() => {
+    setPreviewCapture(null);
+  }, [activeTabId]);
   // 本轮「无目标自由文本」的思考态（在途阶段 + 可中断）；源在 store，跨重挂保留。
   const hubPendingSend = useAppStore((s) => s.hubPendingSend);
   useEffect(
@@ -865,20 +897,21 @@ export default function AgentHubPanel({ hidden = false, onCollapse }: AgentHubPa
 
   const send = async () => {
     const text = draft.trim();
-    if (!text) return;
+    const hasAttachments = captureAttachments.length > 0;
+    if (!text && !hasAttachments) return;
     // @ 标签只供 Hub 路由：命令探测与投递正文都用剥离后的 body，
     // 路由解析 resolveMentionTarget 仍看原始草稿（需要标签才能选目标）。
     const body = stripMentionTags(text, options);
-    if (!body) {
+    if (!body && !hasAttachments) {
       useAppStore.getState().notify(t('ui.hub.empty_message'), 'error');
       return;
     }
     // 仅当 trim 后以 #（含全角＃）开头才视为 kshell 客户端命令意图；行中 # 词
     // （如颜色 #333、issue #123）原样透传给 agent。命令探测用全角归一化副本
     // （＃/全角空格/冒号/数字，与 Go 侧 normalizeInput 同口径），原文透传不改写。
-    // 取首词校验，未知命令提示并保留草稿。
+    // 取首词校验，未知命令提示并保留草稿。纯附件（body 为空）不当作命令。
     const probe = normalizeHubProbe(body);
-    if (probe.startsWith('#')) {
+    if (body && probe.startsWith('#')) {
       const cmdToken = probe.split(/\s+/)[0] ?? '';
       const name = cmdToken.slice(1).toLowerCase();
       // 旧命令表优先命中，行为零改动；未命中再查共享命令层新别名
@@ -911,6 +944,12 @@ export default function AgentHubPanel({ hidden = false, onCollapse }: AgentHubPa
     // 目标解析只认 @ 提及（与 currentTargetId 同链路）；无精确目标一律走智能路由。
     const targetId = resolveMentionTarget(text, options, null);
     if (!targetId) {
+      // 有附件但无精确 @ 目标：必须在任何清空操作前提示选择目标，保留草稿与附件，
+      // 不落入智能路由/待选菜单（否则附件会丢失）。
+      if (hasAttachments) {
+        useAppStore.getState().notify(t('ui.hub.need_target_drag'), 'error');
+        return;
+      }
       // 在途守卫：上一次智能路由/待选请求未返回时，重复 Enter 直接忽略。
       // 已知取舍：数字并入智能路由后，在途期间数字不再提前透传命令层
       //（旧路径能立刻拿到 no_mapping 回音），此时静默忽略——在途轮次通常
@@ -973,6 +1012,24 @@ export default function AgentHubPanel({ hidden = false, onCollapse }: AgentHubPa
       return;
     }
     setDraft('');
+    // 有附件：文本 block（纯附件时用本地化默认提示）在前、resource_link 附件在后，
+    // 走 sendChatPromptBlocks；成功清空待发送附件，最近结果保留供预览/定位。
+    if (hasAttachments) {
+      const promptText = body || t('ui.hub.capture_default_prompt');
+      const blocks: ChatBlock[] = [{ Type: 'text', Text: promptText }];
+      for (const att of captureAttachments) {
+        blocks.push({ Type: 'resource_link', URI: fileUriFromPath(att.path), Name: att.name, MimeType: att.mime });
+      }
+      void sendChatPromptBlocks(targetId, blocks)
+        .then(() => {
+          useAppStore.getState().setLastAgentId(targetId);
+          setCaptureAttachments([]);
+        })
+        .catch((e: unknown) => {
+          useAppStore.getState().notify(t('ui.chat.send_failed', { err: backendError(e) }), 'error');
+        });
+      return;
+    }
     // 用户消息由 Go 侧落盘并经 hub:changed 回流（单一数据源），失败只提示不回滚。
     void sendChatPrompt(targetId, body)
       .then(() => {
@@ -1518,6 +1575,58 @@ export default function AgentHubPanel({ hidden = false, onCollapse }: AgentHubPa
               );
             })}
         </div>
+        {/* 待发送抓取附件 chips：每次 capture:done 追加一个，可单独删除。 */}
+        {captureAttachments.length > 0 && (
+          <div data-testid="hub-capture-chips" className="flex flex-wrap items-center gap-1">
+            {captureAttachments.map((att) => (
+              <span
+                key={att.path}
+                data-testid="hub-capture-chip"
+                className={cn(LIST_ROW, 'flex max-w-[21rem] items-center gap-1 rounded-full border border-border px-2.5 py-1 text-xs')}
+              >
+                <span className="min-w-0 truncate" title={att.path}>
+                  {att.name}
+                </span>
+                <button
+                  type="button"
+                  aria-label={t('ui.hub.capture_remove')}
+                  className="shrink-0 text-muted-foreground hover:text-destructive"
+                  onClick={() => setCaptureAttachments((prev) => prev.filter((x) => x.path !== att.path))}
+                >
+                  ×
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+        {/* 最近结果条：发送附件后仍可预览/定位（文件仍在磁盘）。 */}
+        {latestCapture && (
+          <div data-testid="hub-capture-latest" className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+            <span className="min-w-0 truncate" title={latestCapture.Path}>
+              {t('ui.hub.capture_latest')}: {latestCapture.Path.replace(/\\/g, '/').split('/').pop() || latestCapture.Path}
+            </span>
+            <button
+              type="button"
+              data-testid="hub-capture-preview"
+              className="rounded px-1 hover:text-foreground"
+              onClick={() => setPreviewCapture(latestCapture.Path)}
+            >
+              {t('ui.hub.capture_preview')}
+            </button>
+            <button
+              type="button"
+              data-testid="hub-capture-reveal"
+              className="rounded px-1 hover:text-foreground"
+              onClick={() => {
+                void revealCapture(latestCapture.Path).catch((e: unknown) =>
+                  useAppStore.getState().notify(backendError(e), 'error'),
+                );
+              }}
+            >
+              {t('ui.hub.capture_reveal')}
+            </button>
+          </div>
+        )}
         <textarea
           ref={inputRef}
           className="min-h-16 w-full resize-none rounded border border-border bg-card p-2 text-sm"
@@ -1624,6 +1733,13 @@ export default function AgentHubPanel({ hidden = false, onCollapse }: AgentHubPa
         onClose={() => setFindOpen(false)}
         onPick={pickFoundSession}
       />
+      {previewCapture && (
+        <ImageLightbox
+          path={previewCapture}
+          onClose={() => setPreviewCapture(null)}
+          readData={readCaptureData}
+        />
+      )}
     </section>
   );
 }

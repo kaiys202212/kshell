@@ -18,6 +18,9 @@ import {
 import { REQUIREMENT_MIME } from './RequirementList';
 import AgentHubPanel from './AgentHubPanel';
 
+// capture:done 订阅回调（beforeEach 装配）：用例手动触发模拟后端推送结果。
+let captureCb: ((res: unknown) => void) | null = null;
+
 const api = vi.hoisted(() => ({
   sendChatPrompt: vi.fn(),
   openWorkspaceACP: vi.fn(),
@@ -49,6 +52,10 @@ const api = vi.hoisted(() => ({
   onHubProgress: vi.fn((_cb: (p: { id: string; step: string; tool?: string; round?: number }) => void) => () => {}),
   listRequirements: vi.fn(),
   markRequirementDispatched: vi.fn(),
+  sendChatPromptBlocks: vi.fn(),
+  onCaptureDone: vi.fn((_cb: (res: unknown) => void) => () => {}),
+  readCaptureData: vi.fn(),
+  revealCapture: vi.fn(),
 }));
 vi.mock('../lib/api', () => ({
   ...api,
@@ -56,6 +63,8 @@ vi.mock('../lib/api', () => ({
   getCaptureSettings: async () => ({ Supported: false, State: 'idle' }),
   onCaptureStatus: () => () => {},
   captureScreenshot: async () => ({}),
+  captureScreenshotRegion: async () => {},
+  cancelCaptureSelection: async () => {},
   captureGifRegion: async () => {},
   cancelGifRegion: async () => {},
   stopGifRecording: async () => {},
@@ -121,6 +130,14 @@ beforeEach(() => {
   api.hubAskAnswer.mockResolvedValue({ Replies: [], Pending: false });
   api.listRequirements.mockResolvedValue([]);
   api.markRequirementDispatched.mockResolvedValue(undefined);
+  api.sendChatPromptBlocks.mockResolvedValue(undefined);
+  api.readCaptureData.mockResolvedValue({ Base64: 'AAAA', Mime: 'image/png', Size: 4, AbsPath: '' });
+  api.revealCapture.mockResolvedValue(undefined);
+  captureCb = null;
+  api.onCaptureDone.mockImplementation((cb: (res: unknown) => void) => {
+    captureCb = cb;
+    return () => {};
+  });
   dispatchRequirement.mockResolvedValue(undefined);
   useAppStore.setState({
     chats: [],
@@ -3567,5 +3584,95 @@ describe('AgentHub 思考链卡片', () => {
     expect(screen.getByText('旧思考正文')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: tt('ui.hub.think_steps', { n: 1 }) })).toBeNull();
     expect(screen.queryByText(/×\d/)).toBeNull();
+  });
+
+  describe('抓取附件闭环', () => {
+    const fireCapture = (over: Record<string, unknown>) => {
+      if (!captureCb) throw new Error('onCaptureDone 未装配');
+      act(() => captureCb!({ Kind: 'screenshot', Path: 'D:\\captures\\shot-1.png', ...over }));
+    };
+
+    it('capture:done 生成待发送 chip，PNG/GIF 各自 resource_link 块', async () => {
+      render(<AgentHubPanel />);
+      fireCapture({ Kind: 'screenshot', Path: 'D:\\captures\\shot-1.png' });
+      fireCapture({ Kind: 'gif', Path: 'D:\\captures\\rec-1.gif' });
+      await waitFor(() => expect(screen.getAllByTestId('hub-capture-chip')).toHaveLength(2));
+
+      useAppStore.setState({ chats: [chat({ ID: 'c1', ToolID: 'claude', Title: '重构认证' })] });
+      const box = screen.getByPlaceholderText(tt('ui.hub.input_placeholder'));
+      fireEvent.change(box, { target: { value: '@Claude Code#c1 看看' } });
+      fireEvent.keyDown(box, { key: 'Enter' });
+      await waitFor(() => expect(api.sendChatPromptBlocks).toHaveBeenCalledTimes(1));
+      const [id, blocks] = api.sendChatPromptBlocks.mock.calls[0] as [string, Array<Record<string, unknown>>];
+      expect(id).toBe('c1');
+      expect(blocks[0]).toEqual({ Type: 'text', Text: '看看' });
+      expect(blocks[1]).toEqual({
+        Type: 'resource_link',
+        URI: 'file:///D:/captures/shot-1.png',
+        Name: 'shot-1.png',
+        MimeType: 'image/png',
+      });
+      expect(blocks[2]).toEqual({
+        Type: 'resource_link',
+        URI: 'file:///D:/captures/rec-1.gif',
+        Name: 'rec-1.gif',
+        MimeType: 'image/gif',
+      });
+      // 发送成功清空 chips 与草稿
+      await waitFor(() => expect(screen.queryAllByTestId('hub-capture-chip')).toHaveLength(0));
+      expect((box as HTMLTextAreaElement).value).toBe('');
+      // 未走纯文本发送
+      expect(api.sendChatPrompt).not.toHaveBeenCalled();
+    });
+
+    it('有附件但无精确目标：提示选择目标，保留草稿与 chips，不调智能路由', async () => {
+      render(<AgentHubPanel />);
+      fireCapture({ Path: 'D:\\captures\\shot-1.png' });
+      useAppStore.setState({ chats: [chat({ ID: 'c1' })], lastAgentId: null });
+      const box = screen.getByPlaceholderText(tt('ui.hub.input_placeholder'));
+      fireEvent.change(box, { target: { value: '看看这个' } });
+      fireEvent.keyDown(box, { key: 'Enter' });
+      await waitFor(() =>
+        expect(useAppStore.getState().toasts.some((x) => x.title === tt('ui.hub.need_target_drag'))).toBe(true),
+      );
+      expect(api.hubSmartSend).not.toHaveBeenCalled();
+      expect(api.hubPickTarget).not.toHaveBeenCalled();
+      expect(api.sendChatPromptBlocks).not.toHaveBeenCalled();
+      // 草稿与 chips 保留
+      expect((box as HTMLTextAreaElement).value).toBe('看看这个');
+      expect(screen.getAllByTestId('hub-capture-chip')).toHaveLength(1);
+    });
+
+    it('纯附件 + 精确目标：使用默认提示正文', async () => {
+      render(<AgentHubPanel />);
+      fireCapture({ Kind: 'gif', Path: 'D:\\captures\\rec-1.gif' });
+      useAppStore.setState({ chats: [chat({ ID: 'c1', ToolID: 'claude', Title: '重构认证' })] });
+      const box = screen.getByPlaceholderText(tt('ui.hub.input_placeholder'));
+      fireEvent.change(box, { target: { value: '@Claude Code#c1' } });
+      fireEvent.keyDown(box, { key: 'Enter' });
+      await waitFor(() => expect(api.sendChatPromptBlocks).toHaveBeenCalledTimes(1));
+      const [, blocks] = api.sendChatPromptBlocks.mock.calls[0] as [string, Array<Record<string, unknown>>];
+      expect(blocks[0]).toEqual({ Type: 'text', Text: tt('ui.hub.capture_default_prompt') });
+    });
+
+    it('最近结果条：预览调用 readCaptureData、定位调用 revealCapture', async () => {
+      render(<AgentHubPanel />);
+      fireCapture({ Path: 'D:\\captures\\shot-1.png' });
+      const previewBtn = await screen.findByTestId('hub-capture-preview');
+      fireEvent.click(previewBtn);
+      await waitFor(() => expect(api.readCaptureData).toHaveBeenCalledWith('D:\\captures\\shot-1.png'));
+      // 关闭 lightbox 后回到面板
+      fireEvent.click(screen.getByRole('button', { name: tt('ui.chat.attachment_close') }));
+
+      fireEvent.click(screen.getByTestId('hub-capture-reveal'));
+      await waitFor(() => expect(api.revealCapture).toHaveBeenCalledWith('D:\\captures\\shot-1.png'));
+    });
+
+    it('空 Path 的 capture:done 被忽略，不生成 chip', async () => {
+      render(<AgentHubPanel />);
+      fireCapture({ Path: '' });
+      await act(async () => {});
+      expect(screen.queryAllByTestId('hub-capture-chip')).toHaveLength(0);
+    });
   });
 });

@@ -7,6 +7,8 @@ import type { CaptureSettingsView } from '../lib/api';
 
 const api = vi.hoisted(() => ({
   captureScreenshot: vi.fn(),
+  captureScreenshotRegion: vi.fn(),
+  cancelCaptureSelection: vi.fn(),
   captureGifRegion: vi.fn(),
   cancelGifRegion: vi.fn(),
   stopGifRecording: vi.fn(),
@@ -40,6 +42,8 @@ beforeEach(() => {
   vi.clearAllMocks();
   api.onCaptureStatus.mockReturnValue(() => {});
   api.captureScreenshot.mockResolvedValue({});
+  api.captureScreenshotRegion.mockResolvedValue(undefined);
+  api.cancelCaptureSelection.mockResolvedValue(undefined);
   api.captureGifRegion.mockResolvedValue(undefined);
   api.stopGifRecording.mockResolvedValue(undefined);
   api.cancelGifRegion.mockResolvedValue(undefined);
@@ -55,12 +59,22 @@ describe('CaptureButtons', () => {
     expect(container.querySelector('[data-testid="hub-capture-shot"]')).toBeNull();
   });
 
-  it('点击截图调用绑定', async () => {
+  it('点击截图调用区域截图入口', async () => {
     api.getCaptureSettings.mockResolvedValue(view());
     render(<CaptureButtons />);
     const btn = await screen.findByTestId('hub-capture-shot');
     fireEvent.click(btn);
-    await waitFor(() => expect(api.captureScreenshot).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(api.captureScreenshotRegion).toHaveBeenCalledTimes(1));
+    expect(api.captureScreenshot).not.toHaveBeenCalled();
+  });
+
+  it('框选中再次点击截图：取消当前框选而非启动新框选', async () => {
+    api.getCaptureSettings.mockResolvedValue(view({ State: 'selecting' }));
+    render(<CaptureButtons />);
+    const btn = await screen.findByTestId('hub-capture-shot');
+    fireEvent.click(btn);
+    await waitFor(() => expect(api.cancelCaptureSelection).toHaveBeenCalledTimes(1));
+    expect(api.captureScreenshotRegion).not.toHaveBeenCalled();
   });
 
   it('空闲时点击录制发起框选', async () => {
