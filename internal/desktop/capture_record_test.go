@@ -454,6 +454,8 @@ func TestCancelCaptureSelectionBlocksRecordingCommit(t *testing.T) {
 	var statusMu sync.Mutex
 	statuses := make(chan string, 16)
 	doneEvents := 0
+	errorEvents := 0
+	toastEvents := 0
 	a.opts.Emit = func(name string, data ...any) {
 		switch name {
 		case "capture:status":
@@ -465,11 +467,21 @@ func TestCancelCaptureSelectionBlocksRecordingCommit(t *testing.T) {
 					}
 				}
 			}
+		case "capture:error":
+			statusMu.Lock()
+			errorEvents++
+			statusMu.Unlock()
 		case "capture:done":
 			statusMu.Lock()
 			doneEvents++
 			statusMu.Unlock()
 		}
+	}
+	captureToast = func(title, body string) error {
+		statusMu.Lock()
+		toastEvents++
+		statusMu.Unlock()
+		return nil
 	}
 
 	if err := a.CaptureGifRegion(); err != nil {
@@ -486,11 +498,10 @@ func TestCancelCaptureSelectionBlocksRecordingCommit(t *testing.T) {
 	// 但 cancel() 尚未执行时，录制提交恰好拿锁的窗口。
 	a.captureMu.Lock()
 	origCancel := a.selectionCancel
-	cancelEntered := make(chan struct{})
+	cancelInvoked := make(chan struct{}, 2)
 	releaseCancel := make(chan struct{})
-	var cancelSignalOnce sync.Once
 	a.selectionCancel = func() {
-		cancelSignalOnce.Do(func() { close(cancelEntered) })
+		cancelInvoked <- struct{}{}
 		<-releaseCancel
 		origCancel()
 	}
@@ -499,7 +510,7 @@ func TestCancelCaptureSelectionBlocksRecordingCommit(t *testing.T) {
 	cancelDone := make(chan error, 1)
 	go func() { cancelDone <- a.CancelCaptureSelection() }()
 	select {
-	case <-cancelEntered:
+	case <-cancelInvoked:
 	case <-time.After(2 * time.Second):
 		close(releaseBar)
 		close(releaseCancel)
@@ -533,6 +544,15 @@ waitOutcome:
 		}
 	}
 
+	// finishCaptureSelection 会再次调用 cancel；等到这次调用才能确定
+	// gifSelectFlow 已越过错误处理，此时错误通知断言不再受放行时序影响。
+	select {
+	case <-cancelInvoked:
+	case <-time.After(2 * time.Second):
+		close(releaseCancel)
+		<-cancelDone
+		t.Fatal("gifSelectFlow 未完成取消收尾")
+	}
 	close(releaseCancel)
 	select {
 	case err := <-cancelDone:
@@ -549,6 +569,8 @@ waitOutcome:
 
 	statusMu.Lock()
 	gotDone := doneEvents
+	gotErrors := errorEvents
+	gotToasts := toastEvents
 	statusMu.Unlock()
 	select {
 	case <-firstFrame.first:
@@ -561,6 +583,9 @@ waitOutcome:
 	if committed || !rolledBack {
 		t.Fatalf("取消已返回但录制已提交: committed=%v rolledBack=%v files=%v clipboard=%v done=%d",
 			committed, rolledBack, files, bundle.Files, gotDone)
+	}
+	if gotErrors != 0 || gotToasts != 0 {
+		t.Fatalf("用户取消不应通知错误: capture:error=%d toast=%d", gotErrors, gotToasts)
 	}
 	if gotDone != 0 || len(bundle.Files) != 0 {
 		t.Fatalf("取消不应产出结果: done=%d clipboard=%v", gotDone, bundle.Files)

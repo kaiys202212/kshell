@@ -241,6 +241,10 @@ func (a *App) gifSelectFlow(ctx context.Context, cfg config.CaptureConfig) {
 		return
 	}
 	if err := a.startGifRecording(ctx, cfg, region, ms, restore); err != nil {
+		// 提交回滚时 ctx.Err 可能尚未落地，用户取消必须静默；其它真实错误照常通知。
+		if errors.Is(err, context.Canceled) || a.captureSelectionCanceled() {
+			return
+		}
 		if ctx.Err() == nil && a.captureSelectionCurrent(ctx) {
 			a.abortGif(err)
 		}
@@ -253,6 +257,12 @@ func (a *App) captureSelectionCurrent(ctx context.Context) bool {
 	a.captureMu.Lock()
 	defer a.captureMu.Unlock()
 	return a.captureState == CaptureStateSelecting && a.selectionCtx == ctx
+}
+
+func (a *App) captureSelectionCanceled() bool {
+	a.captureMu.Lock()
+	defer a.captureMu.Unlock()
+	return a.selectionCanceled
 }
 
 func (a *App) finishCaptureSelection(ctx context.Context) {
