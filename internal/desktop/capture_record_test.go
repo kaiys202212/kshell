@@ -26,6 +26,30 @@ type fakeStopBar struct {
 func (f *fakeStopBar) Rect() capture.Rect { return f.rect }
 func (f *fakeStopBar) Close()             { f.closed++ }
 
+// closeSignalStopBar 在关闭时发信号，用于确定「提交回滚清理已发生」。
+type closeSignalStopBar struct {
+	fakeStopBar
+	once   sync.Once
+	closed chan struct{}
+}
+
+func (b *closeSignalStopBar) Close() {
+	b.fakeStopBar.Close()
+	b.once.Do(func() { close(b.closed) })
+}
+
+// firstFrameCapturer 在第一帧采集时发信号，证明是否启动了采集循环。
+type firstFrameCapturer struct {
+	fakeCapturer
+	once  sync.Once
+	first chan struct{}
+}
+
+func (f *firstFrameCapturer) Capture(r capture.Rect, includeCursor bool) (*capture.Frame, error) {
+	f.once.Do(func() { close(f.first) })
+	return f.fakeCapturer.Capture(r, includeCursor)
+}
+
 // fakeRegionBorder 记录构造参数与关闭次数，避免真实创建置顶窗口。
 type fakeRegionBorder struct {
 	region    capture.Rect
@@ -399,6 +423,148 @@ func TestCancelCaptureSelectionAfterSelectorBeforeRecording(t *testing.T) {
 		t.Fatalf("取消不应产出结果: done=%d clipboard=%v", gotDone, bundle.Files)
 	}
 	files, _ := os.ReadDir(dir)
+	for _, f := range files {
+		if strings.HasSuffix(f.Name(), ".gif") || strings.HasSuffix(f.Name(), ".part") {
+			t.Fatalf("取消不应生成文件: %s", f.Name())
+		}
+	}
+}
+
+func TestCancelCaptureSelectionBlocksRecordingCommit(t *testing.T) {
+	dir := t.TempDir()
+	bar := &closeSignalStopBar{closed: make(chan struct{})}
+	border := &fakeRegionBorder{}
+	bundle := stubRecordDeps(t, nil, true, &bar.fakeStopBar, border)
+
+	barEntered := make(chan struct{})
+	releaseBar := make(chan struct{})
+	newStopBar = func(opts capture.StopBarOptions) (capture.StopBar, error) {
+		bar.rect = opts.Rect
+		close(barEntered)
+		<-releaseBar
+		return bar, nil
+	}
+	firstFrame := &firstFrameCapturer{
+		fakeCapturer: fakeCapturer{monitors: monPrimary(), pos: image.Pt(5, 5)},
+		first:        make(chan struct{}),
+	}
+	captureSystem = func() capture.Capturer { return firstFrame }
+
+	a := recordTestApp(t, dir)
+	var statusMu sync.Mutex
+	statuses := make(chan string, 16)
+	doneEvents := 0
+	a.opts.Emit = func(name string, data ...any) {
+		switch name {
+		case "capture:status":
+			if len(data) > 0 {
+				if view, ok := data[0].(CaptureSettingsView); ok {
+					select {
+					case statuses <- view.State:
+					default:
+					}
+				}
+			}
+		case "capture:done":
+			statusMu.Lock()
+			doneEvents++
+			statusMu.Unlock()
+		}
+	}
+
+	if err := a.CaptureGifRegion(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-barEntered:
+	case <-time.After(2 * time.Second):
+		close(releaseBar)
+		t.Fatal("未进入录制资源准备")
+	}
+
+	// 卡住真正的 context cancel，复现 CancelCaptureSelection 已释放 captureMu
+	// 但 cancel() 尚未执行时，录制提交恰好拿锁的窗口。
+	a.captureMu.Lock()
+	origCancel := a.selectionCancel
+	cancelEntered := make(chan struct{})
+	releaseCancel := make(chan struct{})
+	var cancelSignalOnce sync.Once
+	a.selectionCancel = func() {
+		cancelSignalOnce.Do(func() { close(cancelEntered) })
+		<-releaseCancel
+		origCancel()
+	}
+	a.captureMu.Unlock()
+
+	cancelDone := make(chan error, 1)
+	go func() { cancelDone <- a.CancelCaptureSelection() }()
+	select {
+	case <-cancelEntered:
+	case <-time.After(2 * time.Second):
+		close(releaseBar)
+		close(releaseCancel)
+		t.Fatal("CancelCaptureSelection 未进入 cancel 调用")
+	}
+
+	// 取消已通过状态校验、但 cancel 尚未执行；此时放行录制资源准备。
+	close(releaseBar)
+	timer := time.NewTimer(2 * time.Second)
+	defer timer.Stop()
+	committed := false
+	rolledBack := false
+waitOutcome:
+	for {
+		select {
+		case state := <-statuses:
+			if state == CaptureStateRecording {
+				committed = true
+				break waitOutcome
+			}
+		case <-bar.closed:
+			rolledBack = true
+			break waitOutcome
+		case <-firstFrame.first:
+			committed = true
+			break waitOutcome
+		case <-timer.C:
+			close(releaseCancel)
+			<-cancelDone
+			t.Fatal("等待录制提交/回滚结果超时")
+		}
+	}
+
+	close(releaseCancel)
+	select {
+	case err := <-cancelDone:
+		if err != nil {
+			t.Fatalf("CancelCaptureSelection: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("CancelCaptureSelection 未返回")
+	}
+	if committed {
+		_ = a.StopGifRecording()
+	}
+	waitState(t, a, CaptureStateIdle, 3*time.Second)
+
+	statusMu.Lock()
+	gotDone := doneEvents
+	statusMu.Unlock()
+	select {
+	case <-firstFrame.first:
+		if !committed {
+			t.Fatal("取消成功后采集循环仍被启动")
+		}
+	default:
+	}
+	files, _ := os.ReadDir(dir)
+	if committed || !rolledBack {
+		t.Fatalf("取消已返回但录制已提交: committed=%v rolledBack=%v files=%v clipboard=%v done=%d",
+			committed, rolledBack, files, bundle.Files, gotDone)
+	}
+	if gotDone != 0 || len(bundle.Files) != 0 {
+		t.Fatalf("取消不应产出结果: done=%d clipboard=%v", gotDone, bundle.Files)
+	}
 	for _, f := range files {
 		if strings.HasSuffix(f.Name(), ".gif") || strings.HasSuffix(f.Name(), ".part") {
 			t.Fatalf("取消不应生成文件: %s", f.Name())

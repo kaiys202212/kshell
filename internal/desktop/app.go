@@ -264,8 +264,9 @@ type App struct {
 	captureState string
 	// selectionCtx/selectionCancel 标识并取消当前框选会话；取消只发信号，
 	// 状态仍保持 selecting，待原生 selector 真正退出后再回 idle。
-	selectionCtx    context.Context
-	selectionCancel context.CancelFunc
+	selectionCtx      context.Context
+	selectionCancel   context.CancelFunc
+	selectionCanceled bool
 	// gif 是当前录制会话（nil = 空闲）；captureMu 保护。
 	gif *gifRecording
 }

@@ -104,6 +104,7 @@ func (a *App) beginCaptureSelection() (context.Context, error) {
 	a.captureState = CaptureStateSelecting
 	a.selectionCtx = ctx
 	a.selectionCancel = cancel
+	a.selectionCanceled = false
 	a.captureMu.Unlock()
 	a.emitCaptureStatus()
 	return ctx, nil
@@ -116,6 +117,7 @@ func (a *App) CancelCaptureSelection() error {
 		a.captureMu.Unlock()
 		return errCaptureNotSelecting
 	}
+	a.selectionCanceled = true
 	cancel := a.selectionCancel
 	a.captureMu.Unlock()
 	if cancel != nil {
@@ -263,6 +265,7 @@ func (a *App) finishCaptureSelection(ctx context.Context) {
 	a.captureState = CaptureStateIdle
 	a.selectionCtx = nil
 	a.selectionCancel = nil
+	a.selectionCanceled = false
 	a.captureMu.Unlock()
 	if cancel != nil {
 		cancel()
@@ -352,7 +355,7 @@ func (a *App) startGifRecording(ctx context.Context, cfg config.CaptureConfig, r
 	}
 
 	a.captureMu.Lock()
-	if ctx.Err() != nil || a.captureState != CaptureStateSelecting || a.selectionCtx != ctx {
+	if ctx.Err() != nil || a.selectionCanceled || a.captureState != CaptureStateSelecting || a.selectionCtx != ctx {
 		a.captureMu.Unlock()
 		// 取消发生在 selector 返回之后、recording 提交之前：撤掉已准备的资源，
 		// 不启动采集循环，也不能留下 .part、剪贴板或 capture:done。
