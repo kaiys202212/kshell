@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/yangk/kshell/internal/applang"
@@ -22,12 +24,21 @@ var (
 	errCaptureNotSelecting = errors.New("err.capture.not_selecting")
 )
 
-// 注入点：单测替换框选/停止条，避免真弹原生窗口。
+// 注入点：单测替换框选/停止条/编码器，避免真弹原生窗口与真实 LZW 编码。
 var (
 	captureSelectRegion = capture.SelectRegion
 	newStopBar          = capture.NewStopBar
 	newRegionBorder     = capture.NewRegionBorder
+	newGifWriter        = func(w io.Writer, width, height int, opts capture.GifOptions) (gifWriter, error) {
+		return capture.NewGifWriter(w, width, height, opts)
+	}
 )
+
+// gifWriter 是录制编码器的测试接缝：生产实现为 *capture.GifWriter。
+type gifWriter interface {
+	AddFrame(img *image.RGBA, at time.Time) error
+	Close(endAt time.Time) error
+}
 
 // screenshotCommitHook 是测试注入点（nil = 无）：在区域截图 commitScreenshotSelection
 // 前调用，用于确定性复现「选区已确认、提交前取消」的竞态；生产路径恒为 nil。
@@ -45,11 +56,18 @@ type gifRecording struct {
 	stopCh   chan struct{}
 	done     chan struct{}
 	stopOnce sync.Once
+	// shutdown 标记退出中止（区别于手动/超时停止）：中止时即使已编码出帧也删除
+	// .part、不发成功结果。
+	shutdown atomic.Bool
+	// stopAt 记录首次停止请求时间（手动或超时一致），作为媒体结束时间下界，
+	// 不取 drain 完成时间，避免收尾耗时被计进 GIF 时长。
+	stopAt time.Time
 
 	outPath  string
 	partPath string
 	file     *os.File
 
+	// 统计字段只在采集 goroutine join 之后由收尾者读取，写入方为采集/编码 goroutine。
 	frames  int
 	dropped int
 	first   *image.RGBA // 已缩放的首帧（剪贴板 PNG 用）
@@ -152,8 +170,17 @@ func (a *App) StopGifRecording() error {
 	a.captureState = CaptureStateFinalizing
 	a.captureMu.Unlock()
 	a.emitCaptureStatus()
-	rec.stopOnce.Do(func() { close(rec.stopCh) })
+	a.requestGifStop(rec)
 	return nil
+}
+
+// requestGifStop 记录首次停止时间并关闭 stopCh；手动停止与超时停止共用，
+// 由 stopOnce 保证 stopAt 只写一次、close(stopCh) 只执行一次。
+func (a *App) requestGifStop(rec *gifRecording) {
+	rec.stopOnce.Do(func() {
+		rec.stopAt = captureNow()
+		close(rec.stopCh)
+	})
 }
 
 // abortCaptureOnShutdown 在退出时收口抓取：框选直接取消、录制放弃并删除 .part
@@ -169,8 +196,9 @@ func (a *App) abortCaptureOnShutdown() {
 		if rec == nil {
 			return
 		}
+		rec.shutdown.Store(true)
 		rec.fail(errors.New("err.capture.aborted"))
-		rec.stopOnce.Do(func() { close(rec.stopCh) })
+		a.requestGifStop(rec)
 		select {
 		case <-rec.done:
 		case <-time.After(time.Second):
@@ -444,7 +472,7 @@ func (a *App) startGifRecording(ctx context.Context, cfg config.CaptureConfig, r
 	rec.file = f
 
 	dw, dh := capture.FitSize(region.W, region.H, cfg.GIF.MaxWidth)
-	w, err := capture.NewGifWriter(f, dw, dh, capture.GifOptions{Loop: cfg.GIF.Loop, Colors: cfg.GIF.Colors})
+	w, err := newGifWriter(f, dw, dh, capture.GifOptions{Loop: cfg.GIF.Loop, Colors: cfg.GIF.Colors})
 	if err != nil {
 		f.Close()
 		_ = os.Remove(rec.partPath)
@@ -515,8 +543,12 @@ func (a *App) startGifRecording(ctx context.Context, cfg config.CaptureConfig, r
 	return nil
 }
 
-// runGifLoop 是采集 + 编码循环：按 fps 抓帧、缩放、入编码器；超时或停止后收尾。
-func (a *App) runGifLoop(rec *gifRecording, writer *capture.GifWriter) {
+// runGifLoop 是有界录制管线：采集 goroutine 按绝对槽位抓帧并投递到容量 1 队列，
+// 编码 goroutine 串行编码（去重/量化/LZW），两者通过 stopCh 停止；本函数是唯一
+// 收尾者——join 采集、drain 最新帧、以 max(stopAt,lastAcceptedAt) 结束媒体时间轴，
+// 再关闭文件、重命名、写剪贴板并推送结果。编码耗时不再阻塞抓帧，落后时只保留
+// 最新帧（背压丢帧计入 Dropped）。
+func (a *App) runGifLoop(rec *gifRecording, writer gifWriter) {
 	defer close(rec.done)
 	fps := rec.cfg.GIF.FPS
 	if fps <= 0 {
@@ -529,29 +561,58 @@ func (a *App) runGifLoop(rec *gifRecording, writer *capture.GifWriter) {
 	if rec.bar != nil {
 		barRect = rec.bar.Rect()
 	}
-	consecutiveFail := 0
 
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	timeout := time.NewTimer(rec.limit)
-	defer timeout.Stop()
+	frames := make(chan recordFrame, 1)
+	collectDone := make(chan struct{})
+	var encErr error
+	// lastAccepted 由采集 goroutine 写、join 后由收尾者读，无需锁。
+	lastAccepted := rec.started
 
-loop:
-	for {
-		select {
-		case <-rec.stopCh:
-			break loop
-		case <-timeout.C:
-			break loop
-		case <-ticker.C:
+	go func() {
+		defer close(collectDone)
+		defer close(frames)
+		next := rec.started
+		seq := uint64(0)
+		consecutiveFail := 0
+		limit := rec.started.Add(rec.limit)
+
+		for {
+			select {
+			case <-rec.stopCh:
+				return
+			default:
+			}
+			now := captureNow()
+			if !now.Before(limit) {
+				a.requestGifStop(rec)
+				return
+			}
+			// 抓帧/编码落后时跳过已过期槽位，累计 missed，保持绝对时间轴对齐。
+			if missed := dueSlot(next, now, interval); missed > 0 {
+				rec.dropped += missed
+				next = next.Add(time.Duration(missed) * interval)
+			}
+			if now.Before(next) {
+				// 未到下一槽：睡眠到槽位或提前被 stop 唤醒。
+				timer := time.NewTimer(next.Sub(now))
+				select {
+				case <-rec.stopCh:
+					timer.Stop()
+					return
+				case <-timer.C:
+				}
+				continue
+			}
 			frame, err := sys.Capture(rec.region, rec.cfg.IncludeCursor)
 			if err != nil {
 				consecutiveFail++
 				rec.dropped++
 				if consecutiveFail > 3 {
 					rec.fail(err)
-					break loop
+					a.requestGifStop(rec)
+					return
 				}
+				next = next.Add(interval)
 				continue
 			}
 			consecutiveFail = 0
@@ -565,17 +626,41 @@ loop:
 			}
 			at := frame.CapturedAt
 			if at.IsZero() {
-				at = captureNow()
+				at = now
 			}
-			if werr := writer.AddFrame(img, at); werr != nil {
-				rec.fail(werr)
-				break loop
+			seq++
+			if offerLatest(frames, recordFrame{img: img, capturedAt: at, seq: seq}) {
+				rec.dropped++
 			}
-			rec.frames++
+			lastAccepted = at
+			next = next.Add(interval)
 		}
-	}
+	}()
 
-	encErr := writer.Close(captureNow())
+	// 编码 goroutine：串行消费最新帧，落后时由 offerLatest 丢弃旧帧。
+	for f := range frames {
+		if werr := writer.AddFrame(f.img, f.capturedAt); werr != nil {
+			rec.fail(werr)
+			a.requestGifStop(rec)
+			// 停止采集后继续 drain，避免采集方阻塞在投递上。
+			for range frames {
+			}
+			break
+		}
+		rec.frames++
+	}
+	<-collectDone
+
+	// 媒体结束时间下界取停止请求时刻，绝不取 drain 完成时间；若最后一帧
+	// 时间戳晚于停止请求（停止前刚投递），则以最后一帧结束时间收尾。
+	endAt := rec.stopAt
+	if endAt.IsZero() {
+		endAt = captureNow()
+	}
+	if lastAccepted.After(endAt) {
+		endAt = lastAccepted
+	}
+	encErr = writer.Close(endAt)
 	_ = rec.file.Close()
 	rec.fail(encErr)
 	a.finishGif(rec)
@@ -633,7 +718,7 @@ func (a *App) finishGif(rec *gifRecording) {
 	a.captureMu.Unlock()
 	defer a.setCaptureState(CaptureStateIdle)
 
-	if rec.failure() != nil || rec.frames == 0 {
+	if rec.failure() != nil || rec.frames == 0 || rec.shutdown.Load() {
 		_ = os.Remove(rec.partPath)
 		err := rec.failure()
 		if err == nil {

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"image"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -681,6 +682,206 @@ func TestStopGifRecordingRejectsWhenIdle(t *testing.T) {
 	a := recordTestApp(t, t.TempDir())
 	if err := a.StopGifRecording(); !errors.Is(err, errCaptureNotRecording) {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// stubGifWriter 是 gifWriter 测试接缝：可选让 AddFrame 阻塞，用于制造编码滞后；
+// 记录 Close 次数与结束时间，验证收尾恰好一次且媒体结束时间取停止请求时刻。
+type stubGifWriter struct {
+	addEntered chan struct{}
+	addRelease chan struct{}
+
+	mu     sync.Mutex
+	adds   int
+	closes int
+	endAt  time.Time
+}
+
+func (s *stubGifWriter) AddFrame(_ *image.RGBA, _ time.Time) error {
+	s.mu.Lock()
+	s.adds++
+	s.mu.Unlock()
+	if s.addEntered != nil {
+		select {
+		case s.addEntered <- struct{}{}:
+		default:
+		}
+	}
+	if s.addRelease != nil {
+		<-s.addRelease
+	}
+	return nil
+}
+
+func (s *stubGifWriter) Close(endAt time.Time) error {
+	s.mu.Lock()
+	s.closes++
+	s.endAt = endAt
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *stubGifWriter) counts() (adds, closes int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.adds, s.closes
+}
+
+func stubGifWriterFactory(t *testing.T, w gifWriter) {
+	t.Helper()
+	orig := newGifWriter
+	newGifWriter = func(io.Writer, int, int, capture.GifOptions) (gifWriter, error) { return w, nil }
+	t.Cleanup(func() { newGifWriter = orig })
+}
+
+// TestGifManualStopAndTimeout 覆盖手动停止与超时停止并发：Close、Rename、
+// clipboardWrite、capture:done 均最多一次，且不留 .part。
+func TestGifManualStopAndTimeout(t *testing.T) {
+	dir := t.TempDir()
+	bar := &fakeStopBar{}
+	border := &fakeRegionBorder{}
+	stubRecordDeps(t, nil, true, bar, border)
+	writer := &stubGifWriter{}
+	stubGifWriterFactory(t, writer)
+	a := recordTestApp(t, dir)
+	// 上限很短，让超时与手动停止都能在一个窗口内触发。
+	a.opts.Config.Capture.GIF.MaxSeconds = 1
+
+	var mu sync.Mutex
+	doneEvents, errEvents, clipEvents := 0, 0, 0
+	origClip := clipboardWrite
+	clipboardWrite = func(ClipboardBundle) error {
+		mu.Lock()
+		clipEvents++
+		mu.Unlock()
+		return nil
+	}
+	t.Cleanup(func() { clipboardWrite = origClip })
+	a.opts.Emit = func(name string, _ ...any) {
+		switch name {
+		case "capture:done":
+			mu.Lock()
+			doneEvents++
+			mu.Unlock()
+		case "capture:error":
+			mu.Lock()
+			errEvents++
+			mu.Unlock()
+		}
+	}
+
+	if err := a.CaptureGifRegion(); err != nil {
+		t.Fatal(err)
+	}
+	waitState(t, a, CaptureStateRecording, 2*time.Second)
+	// 等首帧编码启动后立即手动停止。
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if adds, _ := writer.counts(); adds > 0 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if err := a.StopGifRecording(); err != nil {
+		t.Fatalf("StopGifRecording: %v", err)
+	}
+	waitState(t, a, CaptureStateIdle, 4*time.Second)
+
+	adds, closes := writer.counts()
+	if adds == 0 {
+		t.Fatal("应至少编码一帧")
+	}
+	if closes != 1 {
+		t.Fatalf("writer Close 次数 = %d, want 1", closes)
+	}
+	mu.Lock()
+	gotDone, gotErr, gotClip := doneEvents, errEvents, clipEvents
+	mu.Unlock()
+	if gotDone != 1 {
+		t.Fatalf("capture:done 次数 = %d, want 1", gotDone)
+	}
+	if gotErr != 0 {
+		t.Fatalf("成功停止不应有 capture:error，got %d", gotErr)
+	}
+	if gotClip != 1 {
+		t.Fatalf("clipboardWrite 次数 = %d, want 1", gotClip)
+	}
+	files, _ := os.ReadDir(dir)
+	gifCount := 0
+	for _, f := range files {
+		if strings.HasSuffix(f.Name(), ".part") {
+			t.Fatalf("残留 .part: %s", f.Name())
+		}
+		if strings.HasSuffix(f.Name(), ".gif") {
+			gifCount++
+		}
+	}
+	if gifCount != 1 {
+		t.Fatalf("GIF 文件数 = %d, want 1（files=%v）", gifCount, files)
+	}
+}
+
+// TestGifStopTail 覆盖「停止时编码被阻塞」：媒体结束时间仍取停止请求时刻，
+// 不取 drain 完成时间；且收尾只 Close 一次。
+func TestGifStopTail(t *testing.T) {
+	dir := t.TempDir()
+	bar := &fakeStopBar{}
+	stubRecordDeps(t, nil, true, bar, &fakeRegionBorder{})
+	writer := &stubGifWriter{
+		addEntered: make(chan struct{}, 4),
+		addRelease: make(chan struct{}),
+	}
+	stubGifWriterFactory(t, writer)
+	a := recordTestApp(t, dir)
+	a.opts.Config.Capture.GIF.MaxSeconds = 30 // 避免超时干扰
+
+	if err := a.CaptureGifRegion(); err != nil {
+		t.Fatal(err)
+	}
+	waitState(t, a, CaptureStateRecording, 2*time.Second)
+	// 等编码进入阻塞的 AddFrame。
+	select {
+	case <-writer.addEntered:
+	case <-time.After(2 * time.Second):
+		close(writer.addRelease)
+		t.Fatal("编码未进入阻塞 AddFrame")
+	}
+
+	stopRequested := time.Now()
+	if err := a.StopGifRecording(); err != nil {
+		t.Fatalf("StopGifRecording: %v", err)
+	}
+	// 停止后人为让编码继续阻塞一段时间，媒体结束时间不得随之后移。
+	time.Sleep(150 * time.Millisecond)
+	close(writer.addRelease)
+	waitState(t, a, CaptureStateIdle, 4*time.Second)
+
+	_, closes := writer.counts()
+	if closes != 1 {
+		t.Fatalf("writer Close 次数 = %d, want 1", closes)
+	}
+	writer.mu.Lock()
+	endAt := writer.endAt
+	writer.mu.Unlock()
+	// endAt 应贴近停止请求时刻（±100ms），且明显早于 drain 完成后的当前时刻。
+	if endAt.Before(stopRequested.Add(-100 * time.Millisecond)) {
+		t.Fatalf("结束时间早于停止请求：endAt=%v stop=%v", endAt, stopRequested)
+	}
+	if endAt.After(stopRequested.Add(100 * time.Millisecond)) {
+		t.Fatalf("结束时间应取停止请求时刻而非 drain 完成：endAt=%v stop=%v", endAt, stopRequested)
+	}
+	files, _ := os.ReadDir(dir)
+	gifCount := 0
+	for _, f := range files {
+		if strings.HasSuffix(f.Name(), ".part") {
+			t.Fatalf("残留 .part: %s", f.Name())
+		}
+		if strings.HasSuffix(f.Name(), ".gif") {
+			gifCount++
+		}
+	}
+	if gifCount != 1 {
+		t.Fatalf("GIF 文件数 = %d, want 1（files=%v）", gifCount, files)
 	}
 }
 
