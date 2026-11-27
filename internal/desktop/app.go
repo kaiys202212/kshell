@@ -268,6 +268,9 @@ type App struct {
 	selectionCancel context.CancelFunc
 	// selectionCanceled 由取消入口在锁内置位，供录制提交锁内判定用户已取消。
 	selectionCanceled bool
+	// lastCapturePath 是最近一次成功结果的绝对路径，ReadCaptureData/RevealCapture
+	// 仅授权该路径（受限预览/定位）；captureMu 保护。
+	lastCapturePath string
 	// gif 是当前录制会话（nil = 空闲）；captureMu 保护。
 	gif *gifRecording
 }

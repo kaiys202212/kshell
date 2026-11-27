@@ -1019,3 +1019,143 @@ func TestCommitScreenshotSelectionCallsCancelOnce(t *testing.T) {
 		}
 	})
 }
+
+// stubRevealCapture 替换系统定位接缝，记录调用参数。
+func stubRevealCapture(t *testing.T) *[]string {
+	t.Helper()
+	var calls []string
+	orig := revealCaptureOS
+	revealCaptureOS = func(abs string, isDir bool) error {
+		calls = append(calls, abs)
+		return nil
+	}
+	t.Cleanup(func() { revealCaptureOS = orig })
+	return &calls
+}
+
+// TestCaptureResultPathTempPNGWhenSaveDisabled 覆盖 SaveScreenshots=false 且剪贴板
+// 成功时仍须返回非空绝对 Path，且文件为系统临时目录下的 PNG（不在用户输出目录）。
+func TestCaptureResultPathTempPNGWhenSaveDisabled(t *testing.T) {
+	dir := t.TempDir()
+	var bundle ClipboardBundle
+	stubCapture(t, fakeCapturer{monitors: monPrimary(), pos: image.Pt(5, 5)}, &bundle, nil)
+	a, _, _ := captureTestApp(t, dir)
+	a.opts.Config.Capture.SaveScreenshots = false
+
+	res, err := a.CaptureScreenshot()
+	if err != nil {
+		t.Fatalf("CaptureScreenshot: %v", err)
+	}
+	if !res.Copied {
+		t.Fatal("应标记已复制")
+	}
+	if !filepath.IsAbs(res.Path) {
+		t.Fatalf("Path 应为绝对路径: %q", res.Path)
+	}
+	if !strings.HasSuffix(res.Path, ".png") {
+		t.Fatalf("应为 PNG: %q", res.Path)
+	}
+	if fi, err := os.Stat(res.Path); err != nil || fi.Size() == 0 {
+		t.Fatalf("临时 PNG 不可读: %v", err)
+	}
+	// 不在用户输出目录下。
+	if underPath(dir, res.Path) {
+		t.Fatalf("SaveScreenshots=false 不应写入用户输出目录: %q（dir=%q）", res.Path, dir)
+	}
+	// 最近结果已记录。
+	if got := a.lastCapturePath; got != res.Path {
+		t.Fatalf("lastCapturePath = %q, want %q", got, res.Path)
+	}
+	t.Cleanup(func() { _ = os.Remove(res.Path) })
+}
+
+// TestReadCaptureDataAuthorizedRecent 覆盖最近结果可读、旧结果/相邻文件/穿越/目录/
+// 缺失文件均拒绝。
+func TestReadCaptureDataAuthorizedRecent(t *testing.T) {
+	dir := t.TempDir()
+	stubCapture(t, fakeCapturer{monitors: monPrimary(), pos: image.Pt(5, 5)}, nil, nil)
+	a, _, _ := captureTestApp(t, dir)
+
+	first, err := a.CaptureScreenshot()
+	if err != nil {
+		t.Fatalf("CaptureScreenshot: %v", err)
+	}
+	// 最近结果可读且 MIME 正确。
+	fb, err := a.ReadCaptureData(first.Path)
+	if err != nil {
+		t.Fatalf("ReadCaptureData(最近): %v", err)
+	}
+	if fb.Mime != "image/png" || fb.Base64 == "" || fb.Size == 0 {
+		t.Fatalf("最近结果载荷异常: %+v", fb)
+	}
+
+	// 相邻文件（同目录另一个文件）不可读。
+	sibling := filepath.Join(filepath.Dir(first.Path), "sibling.png")
+	if werr := os.WriteFile(sibling, []byte("x"), 0o644); werr == nil {
+		if _, err := a.ReadCaptureData(sibling); !errors.Is(err, errCaptureResultUnavailable) {
+			t.Fatalf("相邻文件应拒绝，err = %v", err)
+		}
+	}
+
+	// 穿越路径拒绝。
+	if _, err := a.ReadCaptureData(filepath.Join(first.Path, "..", "..", "etc", "passwd")); !errors.Is(err, errCaptureResultUnavailable) {
+		t.Fatalf("穿越路径应拒绝，err = %v", err)
+	}
+	// 空路径拒绝。
+	if _, err := a.ReadCaptureData(""); !errors.Is(err, errCaptureResultUnavailable) {
+		t.Fatalf("空路径应拒绝，err = %v", err)
+	}
+	// 目录拒绝。
+	if _, err := a.ReadCaptureData(filepath.Dir(first.Path)); !errors.Is(err, errCaptureResultUnavailable) {
+		t.Fatalf("目录应拒绝，err = %v", err)
+	}
+
+	// 产生新结果后，旧结果不再授权。
+	second, err := a.CaptureScreenshot()
+	if err != nil {
+		t.Fatalf("CaptureScreenshot(second): %v", err)
+	}
+	if second.Path == first.Path {
+		t.Fatal("两次截图路径不应相同")
+	}
+	if _, err := a.ReadCaptureData(first.Path); !errors.Is(err, errCaptureResultUnavailable) {
+		t.Fatalf("旧结果应失效，err = %v", err)
+	}
+	if _, err := a.ReadCaptureData(second.Path); err != nil {
+		t.Fatalf("最新结果应可读: %v", err)
+	}
+
+	// 缺失文件：删掉最新结果后拒绝。
+	_ = os.Remove(second.Path)
+	if _, err := a.ReadCaptureData(second.Path); !errors.Is(err, errCaptureResultUnavailable) {
+		t.Fatalf("缺失文件应拒绝，err = %v", err)
+	}
+}
+
+// TestRevealCaptureOnlyRecent 覆盖 RevealCapture 仅对最近路径调用 revealCaptureOS，
+// 越权路径不得触发系统定位。
+func TestRevealCaptureOnlyRecent(t *testing.T) {
+	dir := t.TempDir()
+	stubCapture(t, fakeCapturer{monitors: monPrimary(), pos: image.Pt(5, 5)}, nil, nil)
+	calls := stubRevealCapture(t)
+	a, _, _ := captureTestApp(t, dir)
+
+	res, err := a.CaptureScreenshot()
+	if err != nil {
+		t.Fatalf("CaptureScreenshot: %v", err)
+	}
+	if err := a.RevealCapture(res.Path); err != nil {
+		t.Fatalf("RevealCapture(最近): %v", err)
+	}
+	if len(*calls) != 1 || !samePath((*calls)[0], res.Path) {
+		t.Fatalf("最近路径应触发一次定位，calls=%v", *calls)
+	}
+	// 越权路径不得调用。
+	before := len(*calls)
+	if err := a.RevealCapture(filepath.Join(dir, "nope.png")); !errors.Is(err, errCaptureResultUnavailable) {
+		t.Fatalf("越权路径应拒绝，err = %v", err)
+	}
+	if len(*calls) != before {
+		t.Fatalf("越权路径不应调用系统定位，calls=%v", *calls)
+	}
+}

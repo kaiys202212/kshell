@@ -893,12 +893,16 @@ interface AppBindings {
   WeixinUnbind(): Promise<void>;
   WeixinStatus(): Promise<WeixinStatusView>;
   CaptureScreenshot(): Promise<CaptureResult>;
+  CaptureScreenshotRegion(): Promise<void>;
   CaptureGifRegion(): Promise<void>;
   CancelGifRegion(): Promise<void>;
+  CancelCaptureSelection(): Promise<void>;
   StopGifRecording(): Promise<void>;
   GetCaptureSettings(): Promise<CaptureSettingsView>;
   SetCaptureSettings(input: CaptureSettingsInput): Promise<void>;
   OpenCapturesDir(): Promise<void>;
+  ReadCaptureData(path: string): Promise<FileBytes>;
+  RevealCapture(path: string): Promise<void>;
 }
 
 declare global {
@@ -2989,6 +2993,34 @@ export async function captureScreenshot(): Promise<CaptureResult> {
   const a = app();
   if (!a) throw new Error(ERR_NO_BINDING);
   return a.CaptureScreenshot();
+}
+
+// captureScreenshotRegion 启动「框选 → 区域截图」异步入口；结果经 capture:done 推送。
+export async function captureScreenshotRegion(): Promise<void> {
+  const a = app();
+  if (!a) throw new Error(ERR_NO_BINDING);
+  await a.CaptureScreenshotRegion();
+}
+
+// cancelCaptureSelection 取消当前框选（截图/录制共用）；无绑定时静默返回。
+export async function cancelCaptureSelection(): Promise<void> {
+  const a = app();
+  if (!a) return;
+  await a.CancelCaptureSelection();
+}
+
+// readCaptureData 读取最近一次成功抓取结果（PNG/GIF）供预览；无绑定时返回 null。
+export async function readCaptureData(path: string): Promise<FileBytes | null> {
+  const a = app();
+  if (!a) throw new Error(ERR_NO_BINDING);
+  return a.ReadCaptureData(path);
+}
+
+// revealCapture 在系统文件管理器中定位最近抓取结果；无绑定时抛稳定错误。
+export async function revealCapture(path: string): Promise<void> {
+  const a = app();
+  if (!a) throw new Error(ERR_NO_BINDING);
+  await a.RevealCapture(path);
 }
 
 export async function captureGifRegion(): Promise<void> {

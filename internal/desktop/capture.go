@@ -3,6 +3,7 @@ package desktop
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"image"
 	"image/png"
 	"log"
@@ -27,9 +28,94 @@ const (
 
 // 抓取相关稳定错误 key（前端 translateBackend 翻译）。
 var (
-	errCaptureDisabled = errors.New("err.capture.disabled")
-	errCaptureBusy     = errors.New("err.capture.busy")
+	errCaptureDisabled          = errors.New("err.capture.disabled")
+	errCaptureBusy              = errors.New("err.capture.busy")
+	errCaptureResultUnavailable = errors.New("err.capture.result_unavailable")
 )
+
+// revealCaptureOS 是 RevealCapture 的系统定位接缝（单测替换，避免真开资源管理器）。
+var revealCaptureOS = revealInOS
+
+// emitCaptureDone 是成功结果的统一出口：校验 Path 为非空绝对路径且是存在的
+// 可读文件，规范化后记录为「最近结果」再推送 capture:done。任何成功路径
+//（截图同步 API、GIF 收尾）都必须经此，保证前端拿到的 Path 一定可读且可授权
+// 预览/定位；校验失败不得再发成功事件。
+func (a *App) emitCaptureDone(res CaptureResult) error {
+	raw := strings.TrimSpace(res.Path)
+	if raw == "" {
+		return errCaptureResultUnavailable
+	}
+	abs, err := filepath.Abs(raw)
+	if err != nil {
+		return fmt.Errorf("%w|%v", errCaptureResultUnavailable, err)
+	}
+	fi, err := os.Stat(abs)
+	if err != nil || fi.IsDir() {
+		return fmt.Errorf("%w|产物不是可读文件", errCaptureResultUnavailable)
+	}
+	res.Path = filepath.Clean(abs)
+	a.captureMu.Lock()
+	a.lastCapturePath = res.Path
+	a.captureMu.Unlock()
+	a.Emit("capture:done", res)
+	return nil
+}
+
+// resolveRecentCapture 校验 path 是否为当前「最近成功结果」并返回真实路径。
+// 双重比对：先词法 Clean 与 lastCapturePath 比较，再 resolveRealPath 后比较，
+// 拦 Windows 目录 junction / Unix 符号链接越界；任何不一致一律拒绝。
+func (a *App) resolveRecentCapture(path string) (string, error) {
+	req := strings.TrimSpace(path)
+	if req == "" {
+		return "", errCaptureResultUnavailable
+	}
+	a.captureMu.Lock()
+	recent := a.lastCapturePath
+	a.captureMu.Unlock()
+	if recent == "" {
+		return "", errCaptureResultUnavailable
+	}
+	cleaned := filepath.Clean(req)
+	abs, err := filepath.Abs(cleaned)
+	if err != nil {
+		return "", errCaptureResultUnavailable
+	}
+	if !samePath(abs, recent) {
+		return "", errCaptureResultUnavailable
+	}
+	resolved, err := resolveRealPath(abs)
+	if err != nil {
+		return "", errCaptureResultUnavailable
+	}
+	recentResolved, err := resolveRealPath(recent)
+	if err != nil || !samePath(resolved, recentResolved) {
+		return "", errCaptureResultUnavailable
+	}
+	fi, err := os.Stat(resolved)
+	if err != nil || fi.IsDir() {
+		return "", errCaptureResultUnavailable
+	}
+	return resolved, nil
+}
+
+// ReadCaptureData 读取最近一次成功抓取结果（PNG/GIF）供预览；仅授权最近结果，
+// 复用 readFileBytesLimited 与 MIME 推断（20MiB 上限）。
+func (a *App) ReadCaptureData(path string) (FileBytes, error) {
+	resolved, err := a.resolveRecentCapture(path)
+	if err != nil {
+		return FileBytes{}, err
+	}
+	return readFileBytesLimited(resolved, maxPreviewBytes)
+}
+
+// RevealCapture 在系统文件管理器中定位最近一次成功抓取结果。
+func (a *App) RevealCapture(path string) error {
+	resolved, err := a.resolveRecentCapture(path)
+	if err != nil {
+		return err
+	}
+	return revealCaptureOS(resolved, false)
+}
 
 // CaptureResult 是截图/录制的产出摘要（路径、尺寸、字节与耗时）。
 type CaptureResult struct {

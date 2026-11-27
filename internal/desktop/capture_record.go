@@ -762,6 +762,12 @@ func (a *App) finishGif(rec *gifRecording) {
 
 	log.Printf("GIF 录制完成 %dx%d 帧=%d 丢帧=%d 耗时=%dms 字节=%d 已复制=%v 路径=%q",
 		res.Width, res.Height, res.Frames, res.Dropped, res.DurationMs, res.Bytes, res.Copied, res.Path)
+	// 成功事件统一经 emitCaptureDone：校验 Path 契约并记录最近结果；校验失败
+	// 不得再发成功 toast/done，按失败收口（文件保留在磁盘，用户仍可手动打开）。
+	if err := a.emitCaptureDone(res); err != nil {
+		log.Printf("GIF 结果路径校验失败: %v", err)
+		a.reportCaptureError("gif", err)
+		return
+	}
 	_ = captureToast(applang.T("toast.gif_saved"), filepath.Base(res.Path))
-	a.Emit("capture:done", res)
 }

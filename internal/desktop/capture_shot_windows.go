@@ -5,6 +5,8 @@ package desktop
 import (
 	"fmt"
 	"log"
+	"os"
+	"path/filepath"
 
 	"github.com/yangk/kshell/internal/applang"
 	"github.com/yangk/kshell/internal/capture"
@@ -68,39 +70,63 @@ func (a *App) captureScreenshotAt(cfg config.CaptureConfig, rect capture.Rect) (
 	res.Height = frame.Image.Bounds().Dy()
 	res.Bytes = int64(len(pngBytes)) // 体积如实上报，与是否落盘无关
 	dir := a.captureDir(cfg)
-	var saved string
+
+	var saveErr error
 	if cfg.SaveScreenshots {
-		saved, err = a.saveCapturePNG(pngBytes, dir)
+		// 用户开启落盘：写到输出目录。
+		saved, err := a.saveCapturePNG(pngBytes, dir)
 		if err != nil {
 			return res, err
 		}
 		res.Path = saved
+	} else {
+		// 未开启落盘：仍写系统临时 PNG，作为 Agent 附件的稳定数据源（不入用户
+		// 输出目录，交由 OS 临时目录机制清理）。写失败先记下，交给剪贴板兜底判断。
+		if saved, serr := a.saveCapturePNG(pngBytes, filepath.Join(os.TempDir(), "kshell-captures")); serr == nil {
+			res.Path = saved
+		} else {
+			saveErr = serr
+		}
 	}
 
 	// 剪贴板：DIB + PNG 同时写入，最大化兼容粘贴目标。
 	if err := clipboardWrite(ClipboardBundle{PNG: pngBytes, DIB: dib}); err != nil {
-		log.Printf("截图写剪贴板失败（已落盘文件=%q）: %v", saved, err)
-		if saved == "" {
-			// 未开启落盘时至少要保住结果：退化为强制落盘并回报路径。
-			if fallback, ferr := a.saveCapturePNG(pngBytes, dir); ferr == nil {
-				saved = fallback
-				res.Path = fallback
+		log.Printf("截图写剪贴板失败（已落盘文件=%q）: %v", res.Path, err)
+		// 剪贴板失败且还没有任何可读产物时，至少保住结果：强制落盘并回报路径。
+		if res.Path == "" {
+			fallback, ferr := a.saveCapturePNG(pngBytes, dir)
+			if ferr != nil {
+				if saveErr != nil {
+					return res, saveErr
+				}
+				return res, ferr
 			}
+			res.Path = fallback
 		}
 	} else {
 		res.Copied = true
+	}
+	// 文件和剪贴板都失败时不得发成功 done：至少要有可读产物供预览/附件使用。
+	if res.Path == "" && !res.Copied {
+		if saveErr != nil {
+			return res, saveErr
+		}
+		return res, fmt.Errorf("%w|截图无可读产物", capture.ErrCaptureFailed)
 	}
 
 	res.DurationMs = captureNow().Sub(start).Milliseconds()
 	log.Printf("截图完成 %dx%d png=%dB 抓帧=%dms 编码=%dms 总计=%dms 已复制=%v 路径=%q",
 		res.Width, res.Height, len(pngBytes), frameMs, encodeMs, res.DurationMs, res.Copied, res.Path)
 
+	// 成功路径统一经 emitCaptureDone：校验非空绝对路径 + 最近结果授权。
+	if err := a.emitCaptureDone(res); err != nil {
+		return res, err
+	}
 	title := applang.T("toast.capture_saved")
 	body := applang.T("toast.capture_copied")
 	if !res.Copied {
-		body = saved
+		body = res.Path
 	}
 	_ = captureToast(title, body)
-	a.Emit("capture:done", res)
 	return res, nil
 }
