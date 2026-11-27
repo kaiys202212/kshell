@@ -12,15 +12,10 @@ import (
 	"github.com/yangk/kshell/internal/config"
 )
 
-// captureScreenshot 是 Windows 截图实现：隐藏主窗 → 抓光标所在显示器 →
-// PNG + DIB → 落盘（可选）→ 剪贴板 → 通知。全程耗时写日志。
+// captureScreenshot 是 Windows 整屏截图：解析光标所在显示器后委托
+// captureScreenshotAt，不重复实现抓帧/编码/落盘/剪贴板/通知逻辑。
 func (a *App) captureScreenshot(cfg config.CaptureConfig) (CaptureResult, error) {
-	start := captureNow()
 	res := CaptureResult{Kind: "screenshot"}
-
-	restore := a.hideForCapture(cfg)
-	defer restore()
-
 	sys := captureSystem()
 	ms, err := sys.Monitors()
 	if err != nil {
@@ -42,9 +37,21 @@ func (a *App) captureScreenshot(cfg config.CaptureConfig) (CaptureResult, error)
 	if target.Empty() {
 		return res, fmt.Errorf("%w|没有可抓取的显示器", capture.ErrNoMonitor)
 	}
+	return a.captureScreenshotAt(cfg, target)
+}
+
+// captureScreenshotAt 对给定精确矩形抓图：隐藏主窗 → 抓帧 → PNG + DIB →
+// 落盘（可选）→ 剪贴板 → 通知。整屏与区域截图共享此实现，保证抓帧、编码、
+// 落盘、剪贴板、toast 与 capture:done 事件完全一致。
+func (a *App) captureScreenshotAt(cfg config.CaptureConfig, rect capture.Rect) (CaptureResult, error) {
+	start := captureNow()
+	res := CaptureResult{Kind: "screenshot"}
+
+	restore := a.hideForCapture(cfg)
+	defer restore()
 
 	frameStart := captureNow()
-	frame, err := sys.Capture(target, cfg.IncludeCursor)
+	frame, err := captureSystem().Capture(rect, cfg.IncludeCursor)
 	if err != nil {
 		return res, err
 	}

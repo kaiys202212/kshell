@@ -289,6 +289,109 @@ func (a *App) abortGif(err error) {
 	a.reportCaptureError("gif", err)
 }
 
+// CaptureScreenshotRegion 异步启动框选 → 区域截图；立即返回，结果经
+// capture:done / capture:error 推送。入口校验与录制一致，复用可取消框选。
+func (a *App) CaptureScreenshotRegion() error {
+	if !capture.Supported {
+		return capture.ErrUnsupported
+	}
+	cfg := a.snapshot().Config.Capture
+	if !cfg.Enabled {
+		return errCaptureDisabled
+	}
+	ctx, err := a.beginCaptureSelection()
+	if err != nil {
+		return err
+	}
+	go a.screenshotSelectFlow(ctx, cfg)
+	return nil
+}
+
+// screenshotSelectFlow 隐藏主窗 → 框选 → 精确抓图。主窗必须保持隐藏到抓图
+// 完成（与录制同策略）：成功/失败/取消都由 defer 统一恢复，避免截进 kshell 自身。
+// 确认选区后在 captureMu 内从 selecting 切到 capturing 并清空框选句柄，锁外
+// 推送状态；抓图完成后复位 idle。取消保持 selecting 直到 selector 退出，由
+// finishCaptureSelection 收口，不抓帧、不落盘、不通知。
+func (a *App) screenshotSelectFlow(ctx context.Context, cfg config.CaptureConfig) {
+	restore := a.hideForCapture(cfg)
+	defer func() {
+		// 先恢复本轮窗口再释放状态，旧会话的收尾不会落进新会话。
+		restore()
+		a.finishCaptureSelection(ctx)
+	}()
+
+	if ctx.Err() != nil || !a.captureSelectionCurrent(ctx) {
+		return
+	}
+	sys := captureSystem()
+	ms, err := sys.Monitors()
+	if err != nil {
+		a.abortScreenshot(err)
+		return
+	}
+	initial := capture.Rect{}
+	if pos, perr := sys.CursorPosition(); perr == nil {
+		if mon, ok := capture.MonitorAt(ms, pos); ok {
+			initial = mon.Bounds
+		}
+	}
+	if initial.Empty() && len(ms) > 0 {
+		initial = ms[0].Bounds
+	}
+	if initial.Empty() {
+		a.abortScreenshot(fmt.Errorf("%w|没有可抓取的显示器", capture.ErrNoMonitor))
+		return
+	}
+
+	region, ok, err := captureSelectRegion(ctx, initial, applang.T("overlay.capture_hint"))
+	// selector 返回后、抓图前，同时核对取消信号和会话身份。
+	if ctx.Err() != nil || !a.captureSelectionCurrent(ctx) {
+		return
+	}
+	if err != nil {
+		a.abortScreenshot(err)
+		return
+	}
+	if !ok || region.Empty() {
+		return
+	}
+	// 提交：selecting → capturing。必须在抓图完成前完成状态转移，且不得调用
+	// finishCaptureSelection（它会把状态提前改回 idle，破坏抓取中状态）。
+	if !a.commitScreenshotSelection(ctx) {
+		return
+	}
+	if _, err := a.captureScreenshotAt(cfg, region); err != nil {
+		// 提交窗口内的取消已由 commit 静默吞掉；此处只报告真实错误。
+		a.abortScreenshot(err)
+	}
+	a.setCaptureState(CaptureStateIdle)
+}
+
+// commitScreenshotSelection 在 captureMu 内把框选会话提交为抓取中：校验取消
+// 与身份后切换 capturing 并清空 selection 句柄，锁外推送状态。返回 false 表示
+// 提交前用户已取消，调用方应静默收口。
+func (a *App) commitScreenshotSelection(ctx context.Context) bool {
+	a.captureMu.Lock()
+	if ctx.Err() != nil || a.selectionCanceled || a.captureState != CaptureStateSelecting || a.selectionCtx != ctx {
+		a.captureMu.Unlock()
+		return false
+	}
+	a.captureState = CaptureStateCapturing
+	a.selectionCtx = nil
+	a.selectionCancel = nil
+	a.selectionCanceled = false
+	a.captureMu.Unlock()
+	a.emitCaptureStatus()
+	return true
+}
+
+// abortScreenshot 记录并通知区域截图失败；状态由 screenshotSelectFlow 在
+// 窗口恢复后统一收口。
+func (a *App) abortScreenshot(err error) {
+	log.Printf("区域截图失败: %v", err)
+	a.reportCaptureError("screenshot", err)
+}
+
 // startGifRecording 建立文件/编码器/停止条并启动采集循环。
 // restore 移交录制会话负责（成功时由 finishGif 调用）；失败路径由
 // gifSelectFlow 的 defer 统一恢复，此处不回滚，避免重复恢复。

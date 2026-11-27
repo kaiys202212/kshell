@@ -25,6 +25,7 @@ type fakeCapturer struct {
 	captureErr     error // 仅抓帧失败（录制丢帧路径用）
 	captureEntered chan struct{}
 	captureRelease chan struct{}
+	captureRect    chan capture.Rect // 记录抓帧矩形（缓冲 1，非阻塞）
 }
 
 func (f fakeCapturer) Monitors() ([]capture.Monitor, error) {
@@ -37,6 +38,12 @@ func (f fakeCapturer) Monitors() ([]capture.Monitor, error) {
 func (f fakeCapturer) CursorPosition() (image.Point, error) { return f.pos, f.err }
 
 func (f fakeCapturer) Capture(r capture.Rect, _ bool) (*capture.Frame, error) {
+	if f.captureRect != nil {
+		select {
+		case f.captureRect <- r:
+		default:
+		}
+	}
 	if f.captureEntered != nil {
 		close(f.captureEntered)
 	}
@@ -343,5 +350,255 @@ func TestCaptureDirPrefersConfiguredOutput(t *testing.T) {
 	}
 	if got := a.captureDir(config.CaptureConfig{}); got != "C:/layout/captures" {
 		t.Fatalf("应回落 Layout.Captures: %s", got)
+	}
+}
+
+func TestCaptureScreenshotRegionWritesSelectedRect(t *testing.T) {
+	dir := t.TempDir()
+	rectCh := make(chan capture.Rect, 1)
+	var bundle ClipboardBundle
+	var toasts []string
+	stubCapture(t, fakeCapturer{monitors: monPrimary(), pos: image.Pt(5, 5), captureRect: rectCh}, &bundle, &toasts)
+	a, events, mu := captureTestApp(t, dir)
+
+	want := capture.Rect{X: -640, Y: 120, W: 320, H: 200}
+	origSel := captureSelectRegion
+	captureSelectRegion = func(ctx context.Context, initial capture.Rect, hint string) (capture.Rect, bool, error) {
+		return want, true, nil
+	}
+	t.Cleanup(func() { captureSelectRegion = origSel })
+
+	var doneRes CaptureResult
+	var doneMu sync.Mutex
+	origEmit := a.opts.Emit
+	a.opts.Emit = func(name string, data ...any) {
+		origEmit(name, data...)
+		if name == "capture:done" && len(data) > 0 {
+			if r, ok := data[0].(CaptureResult); ok {
+				doneMu.Lock()
+				doneRes = r
+				doneMu.Unlock()
+			}
+		}
+	}
+
+	if err := a.CaptureScreenshotRegion(); err != nil {
+		t.Fatalf("CaptureScreenshotRegion: %v", err)
+	}
+	waitState(t, a, CaptureStateIdle, 3*time.Second)
+
+	select {
+	case got := <-rectCh:
+		if got != want {
+			t.Fatalf("抓帧矩形 = %+v, want %+v", got, want)
+		}
+	default:
+		t.Fatal("未调用 Capture")
+	}
+
+	doneMu.Lock()
+	got := doneRes
+	doneMu.Unlock()
+	if got.Width != 320 || got.Height != 200 {
+		t.Fatalf("结果尺寸 = %dx%d, want 320x200", got.Width, got.Height)
+	}
+	if !got.Copied {
+		t.Fatal("应标记已复制")
+	}
+
+	files, _ := os.ReadDir(dir)
+	found := false
+	for _, f := range files {
+		if strings.HasSuffix(f.Name(), ".png") {
+			found = true
+			if fi, err := os.Stat(filepath.Join(dir, f.Name())); err != nil || fi.Size() == 0 {
+				t.Fatalf("PNG 文件异常: %v", err)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("未生成 PNG: %v", files)
+	}
+
+	mu.Lock()
+	doneCount := 0
+	for _, e := range *events {
+		if e == "capture:done" {
+			doneCount++
+		}
+	}
+	mu.Unlock()
+	if doneCount != 1 {
+		t.Fatalf("capture:done 次数 = %d, want 1", doneCount)
+	}
+}
+
+func TestCaptureScreenshotRegionCancelNoCapture(t *testing.T) {
+	dir := t.TempDir()
+	rectCh := make(chan capture.Rect, 1)
+	var bundle ClipboardBundle
+	stubCapture(t, fakeCapturer{monitors: monPrimary(), pos: image.Pt(5, 5), captureRect: rectCh}, &bundle, nil)
+	a, events, mu := captureTestApp(t, dir)
+
+	origSel := captureSelectRegion
+	captureSelectRegion = func(ctx context.Context, initial capture.Rect, hint string) (capture.Rect, bool, error) {
+		return capture.Rect{}, false, nil
+	}
+	t.Cleanup(func() { captureSelectRegion = origSel })
+
+	if err := a.CaptureScreenshotRegion(); err != nil {
+		t.Fatalf("CaptureScreenshotRegion: %v", err)
+	}
+	waitState(t, a, CaptureStateIdle, 3*time.Second)
+
+	select {
+	case r := <-rectCh:
+		t.Fatalf("取消后不应抓帧: %+v", r)
+	default:
+	}
+	if len(bundle.PNG) != 0 || len(bundle.DIB) != 0 {
+		t.Fatal("取消不应写剪贴板")
+	}
+	files, _ := os.ReadDir(dir)
+	for _, f := range files {
+		if strings.HasSuffix(f.Name(), ".png") {
+			t.Fatalf("取消不应落盘: %s", f.Name())
+		}
+	}
+	mu.Lock()
+	doneCount, errCount := 0, 0
+	for _, e := range *events {
+		if e == "capture:done" {
+			doneCount++
+		}
+		if e == "capture:error" {
+			errCount++
+		}
+	}
+	mu.Unlock()
+	if doneCount != 0 || errCount != 0 {
+		t.Fatalf("取消不应有 done/error: done=%d error=%d", doneCount, errCount)
+	}
+}
+
+func TestCaptureScreenshotRegionEmitsCapturingBeforeFrame(t *testing.T) {
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	stubCapture(t, fakeCapturer{
+		monitors:       monPrimary(),
+		pos:            image.Pt(5, 5),
+		captureEntered: entered,
+		captureRelease: release,
+	}, nil, nil)
+	a, _, _ := captureTestApp(t, t.TempDir())
+
+	origSel := captureSelectRegion
+	captureSelectRegion = func(ctx context.Context, initial capture.Rect, hint string) (capture.Rect, bool, error) {
+		return capture.Rect{X: 0, Y: 0, W: 10, H: 10}, true, nil
+	}
+	t.Cleanup(func() { captureSelectRegion = origSel })
+
+	status := make(chan CaptureSettingsView, 1)
+	a.opts.Emit = func(name string, data ...any) {
+		if name != "capture:status" || len(data) == 0 {
+			return
+		}
+		if view, ok := data[0].(CaptureSettingsView); ok && view.State == CaptureStateCapturing {
+			select {
+			case status <- view:
+			default:
+			}
+		}
+	}
+
+	if err := a.CaptureScreenshotRegion(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		close(release)
+		t.Fatal("区域截图未进入阻塞抓帧")
+	}
+	select {
+	case <-status:
+	case <-time.After(500 * time.Millisecond):
+		close(release)
+		waitState(t, a, CaptureStateIdle, 2*time.Second)
+		t.Fatal("抓帧已阻塞，但未先收到 capturing 状态事件")
+	}
+	close(release)
+	waitState(t, a, CaptureStateIdle, 2*time.Second)
+}
+
+func TestCaptureScreenshotRegionRealErrorReportsAndIdle(t *testing.T) {
+	dir := t.TempDir()
+	stubCapture(t, fakeCapturer{monitors: monPrimary(), pos: image.Pt(5, 5)}, nil, nil)
+	a, _, _ := captureTestApp(t, dir)
+
+	origSel := captureSelectRegion
+	captureSelectRegion = func(ctx context.Context, initial capture.Rect, hint string) (capture.Rect, bool, error) {
+		return capture.Rect{}, false, errors.New("selector boom")
+	}
+	t.Cleanup(func() { captureSelectRegion = origSel })
+
+	var errCount, doneCount int
+	a.opts.Emit = func(name string, data ...any) {
+		switch name {
+		case "capture:error":
+			errCount++
+		case "capture:done":
+			doneCount++
+		}
+	}
+
+	if err := a.CaptureScreenshotRegion(); err != nil {
+		t.Fatal(err)
+	}
+	waitState(t, a, CaptureStateIdle, 3*time.Second)
+	if errCount != 1 {
+		t.Fatalf("capture:error 次数 = %d, want 1", errCount)
+	}
+	if doneCount != 0 {
+		t.Fatalf("错误不应有 capture:done, got %d", doneCount)
+	}
+}
+
+func TestCaptureScreenshotRegionCaptureFailureReportsAndIdle(t *testing.T) {
+	dir := t.TempDir()
+	rectCh := make(chan capture.Rect, 1)
+	stubCapture(t, fakeCapturer{
+		monitors:    monPrimary(),
+		pos:         image.Pt(5, 5),
+		captureErr:  errors.New("capture boom"),
+		captureRect: rectCh,
+	}, nil, nil)
+	a, _, _ := captureTestApp(t, dir)
+
+	origSel := captureSelectRegion
+	captureSelectRegion = func(ctx context.Context, initial capture.Rect, hint string) (capture.Rect, bool, error) {
+		return capture.Rect{X: 0, Y: 0, W: 10, H: 10}, true, nil
+	}
+	t.Cleanup(func() { captureSelectRegion = origSel })
+
+	var errCount, doneCount int
+	a.opts.Emit = func(name string, data ...any) {
+		switch name {
+		case "capture:error":
+			errCount++
+		case "capture:done":
+			doneCount++
+		}
+	}
+
+	if err := a.CaptureScreenshotRegion(); err != nil {
+		t.Fatal(err)
+	}
+	waitState(t, a, CaptureStateIdle, 3*time.Second)
+	if errCount != 1 {
+		t.Fatalf("capture:error 次数 = %d, want 1", errCount)
+	}
+	if doneCount != 0 {
+		t.Fatalf("抓帧失败不应有 capture:done, got %d", doneCount)
 	}
 }
