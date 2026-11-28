@@ -246,7 +246,9 @@ func (a *App) onGifHotkey() {
 	case CaptureStateRecording:
 		_ = a.StopGifRecording()
 	default:
+		// 其它状态（含截图编辑页）不打断用户：明确回报忙碌，而不是静默吞掉。
 		log.Printf("录制热键被忽略：当前状态 %s", a.currentCaptureState())
+		a.reportCaptureError("gif", errCaptureBusy)
 	}
 }
 

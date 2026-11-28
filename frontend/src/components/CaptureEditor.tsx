@@ -211,20 +211,27 @@ export default function CaptureEditor({ width, height, image, onCancel, onCommit
     if (committing) return;
     setCommitting(true);
     try {
-      const canvas = baseRef.current;
-      if (!canvas) throw new Error('err.capture.edit_invalid_image');
-      // 文字输入未提交时先落地，避免「点了完成但最后一段文字没算进去」。
-      if (textInput?.value.trim()) {
-        commitShape({
+      // 导出走独立离屏 canvas：原图 + 已生效标注 + 尚未提交的文字，一次性合成。
+      // 不依赖 React 已把最新 state 画到可见画布，避免「最后一段文字没进图」。
+      const extras: Shape[] = [];
+      const pendingText = textInput?.value.trim();
+      if (textInput && pendingText) {
+        extras.push({
           kind: 'text',
           x: textInput.x,
           y: textInput.y,
-          text: textInput.value.trim(),
+          text: pendingText,
           color,
           fontSize: TEXT_FONT_SIZE,
         });
-        setTextInput(null);
       }
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('err.capture.edit_invalid_image');
+      ctx.drawImage(image, 0, 0, width, height);
+      drawShapes(ctx, extras.length > 0 ? [...visibleShapes, ...extras] : visibleShapes, sourceRef.current);
       const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
       if (!blob) throw new Error('err.capture.edit_invalid_image');
       const bytes = new Uint8Array(await blob.arrayBuffer());

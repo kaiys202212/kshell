@@ -29,6 +29,12 @@ async function decodeImage(pngBase64: string): Promise<CanvasImageSource> {
   throw new Error('err.capture.edit_invalid_image');
 }
 
+// 待编辑结果已被新截图覆盖或已提交：编辑器再留着也无法提交，只能收起。
+function isExpired(e: unknown): boolean {
+  const raw = e instanceof Error ? e.message : typeof e === 'string' ? e : '';
+  return raw.includes('err.capture.edit_expired');
+}
+
 export default function CaptureEditorHost() {
   const notify = useAppStore((s) => s.notify);
   const [editing, setEditing] = useState<EditingState | null>(null);
@@ -46,6 +52,8 @@ export default function CaptureEditorHost() {
         });
       } catch (e) {
         notify(backendError(e), 'error');
+        // 拉图/解码失败时后端仍停在 editing，不取消会让后续截图全部 busy。
+        void cancelScreenshotEdit(seq).catch(() => {});
       }
     },
     [notify],
@@ -71,6 +79,8 @@ export default function CaptureEditorHost() {
 
   return (
     <CaptureEditor
+      // 每次截图都是新编辑：seq 变则重置标注栈与画布，避免旧标注落进新图。
+      key={view.Seq}
       width={view.Width}
       height={view.Height}
       image={image}
@@ -80,8 +90,17 @@ export default function CaptureEditorHost() {
       }}
       onCommit={async (pngBase64) => {
         // 抛错时组件保持打开可重试；成功由后端推 capture:done 生成附件 chip。
-        await commitScreenshotEdit(view.Seq, pngBase64);
-        close();
+        try {
+          await commitScreenshotEdit(view.Seq, pngBase64);
+          close();
+        } catch (e) {
+          if (isExpired(e)) {
+            notify(backendError(e), 'error');
+            close();
+            return;
+          }
+          throw e;
+        }
       }}
     />
   );

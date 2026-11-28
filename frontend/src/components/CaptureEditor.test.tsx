@@ -156,6 +156,21 @@ describe('CaptureEditor', () => {
     expect(screen.getByTestId('capture-undo')).toBeDisabled();
   });
 
+  it('点完成时输入框里未提交的文字也进入导出图', async () => {
+    const { onCommit } = renderEditor();
+    fireEvent.click(screen.getByTestId('capture-tool-text'));
+    const overlay = screen.getByTestId('capture-overlay-canvas');
+    vi.spyOn(overlay, 'getBoundingClientRect').mockReturnValue(rect());
+
+    fireEvent.pointerDown(overlay, { clientX: 10, clientY: 20, pointerId: 1 });
+    const input = await screen.findByTestId('capture-text-input');
+    fireEvent.change(input, { target: { value: '未提交' } });
+    // 不按 Enter，直接点完成：不能因 React 尚未重绘而丢字。
+    fireEvent.click(screen.getByTestId('capture-editor-done'));
+
+    await waitFor(() => expect(onCommit).toHaveBeenCalledTimes(1));
+    expect(ctxStub.fillText).toHaveBeenCalledWith('未提交', expect.any(Number), expect.any(Number));
+  });
   it('Esc 在无输入时触发取消', () => {
     const { onCancel } = renderEditor();
     fireEvent.keyDown(screen.getByTestId('capture-editor'), { key: 'Escape' });

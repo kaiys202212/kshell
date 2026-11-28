@@ -7,7 +7,6 @@ import (
 	"image/png"
 	"log"
 	"strings"
-	"time"
 )
 
 // pendingScreenshotEdit 是一次「已抓帧、未确认」的截图。确认前不落盘、不写
@@ -17,7 +16,6 @@ type pendingScreenshotEdit struct {
 	png    []byte
 	width  int
 	height int
-	at     time.Time
 }
 
 // ScreenshotEditView 是编辑器拉取图片的载荷。PNG 用 base64 显式编码，避免
@@ -42,7 +40,6 @@ func (a *App) beginScreenshotEdit(png []byte, width, height int) uint64 {
 		png:    png,
 		width:  width,
 		height: height,
-		at:     captureNow(),
 	}
 	a.captureState = CaptureStateEditing
 	a.captureMu.Unlock()
