@@ -903,6 +903,9 @@ interface AppBindings {
   OpenCapturesDir(): Promise<void>;
   ReadCaptureData(path: string): Promise<FileBytes>;
   RevealCapture(path: string): Promise<void>;
+  GetScreenshotEdit(seq: number): Promise<ScreenshotEditView>;
+  CommitScreenshotEdit(seq: number, pngBase64: string): Promise<CaptureResult>;
+  CancelScreenshotEdit(seq: number): Promise<void>;
 }
 
 declare global {
@@ -3073,4 +3076,40 @@ export function onCaptureDone(cb: (res: CaptureResult) => void): () => void {
 
 export function onCaptureError(cb: (payload: { Key: string; Kind: string }) => void): () => void {
   return EventsOn('capture:error', (payload: { Key: string; Kind: string }) => cb(payload ?? { Key: '', Kind: '' }));
+}
+
+/** 待编辑截图的只读载荷（PNG 为 base64）。 */
+export interface ScreenshotEditView {
+  Seq: number;
+  Width: number;
+  Height: number;
+  PNG: string;
+}
+
+// getScreenshotEdit 拉取待编辑截图；seq 过期（被新截图覆盖/已取消）时后端返回
+// err.capture.edit_expired。
+export async function getScreenshotEdit(seq: number): Promise<ScreenshotEditView> {
+  const a = app();
+  if (!a) throw new Error(ERR_NO_BINDING);
+  return a.GetScreenshotEdit(seq);
+}
+
+// commitScreenshotEdit 提交编辑器合成结果：后端落盘 + 写剪贴板 + 推 capture:done。
+export async function commitScreenshotEdit(seq: number, pngBase64: string): Promise<CaptureResult> {
+  const a = app();
+  if (!a) throw new Error(ERR_NO_BINDING);
+  return a.CommitScreenshotEdit(seq, pngBase64);
+}
+
+// cancelScreenshotEdit 放弃本次截图（不产生文件、不动剪贴板）；无绑定时静默返回。
+export async function cancelScreenshotEdit(seq: number): Promise<void> {
+  const a = app();
+  if (!a) return;
+  await a.CancelScreenshotEdit(seq);
+}
+
+// onCaptureEdit 订阅「截图已就绪，等待编辑」事件；payload 只有 seq 与尺寸，
+// 图片经 getScreenshotEdit 拉取（避免事件通道传大 base64）。
+export function onCaptureEdit(cb: (p: { Seq: number; Width: number; Height: number }) => void): () => void {
+  return EventsOn('capture:edit', (p: { Seq: number; Width: number; Height: number }) => cb(p));
 }

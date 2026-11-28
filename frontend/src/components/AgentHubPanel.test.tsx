@@ -3668,6 +3668,19 @@ describe('AgentHub 思考链卡片', () => {
       await waitFor(() => expect(api.revealCapture).toHaveBeenCalledWith('D:\\captures\\shot-1.png'));
     });
 
+    it('最近结果条：点 × 后整条收起，不触碰磁盘文件', async () => {
+      render(<AgentHubPanel />);
+      fireCapture({ Path: 'D:\captures\shot-1.png' });
+      const bar = await screen.findByTestId('hub-capture-latest');
+      expect(bar.textContent).toContain('shot-1.png');
+
+      fireEvent.click(screen.getByTestId('hub-capture-dismiss'));
+      await waitFor(() => expect(screen.queryByTestId('hub-capture-latest')).toBeNull());
+      // 收起只是面板状态，不应触发任何抓取文件的后端调用
+      expect(api.readCaptureData).not.toHaveBeenCalled();
+      expect(api.revealCapture).not.toHaveBeenCalled();
+    });
+
     it('空 Path 的 capture:done 被忽略，不生成 chip', async () => {
       render(<AgentHubPanel />);
       fireCapture({ Path: '' });

@@ -1628,6 +1628,15 @@ export default function AgentHubPanel({ hidden = false, onCollapse }: AgentHubPa
             >
               {t('ui.hub.capture_reveal')}
             </button>
+            <button
+              type="button"
+              data-testid="hub-capture-dismiss"
+              aria-label={t('ui.hub.capture_dismiss')}
+              className="rounded px-1 hover:text-foreground"
+              onClick={() => setLatestCapture(null)}
+            >
+              ×
+            </button>
           </div>
         )}
         <textarea

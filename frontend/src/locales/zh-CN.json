@@ -304,7 +304,9 @@
       "gif_writer_closed": "GIF 编码器已关闭",
       "gif_frame_nil": "空帧",
       "clipboard_unsupported": "当前平台的剪贴板写入不受支持",
-      "result_unavailable": "抓取结果已不可用"
+      "result_unavailable": "抓取结果已不可用",
+      "edit_expired": "这张截图已失效（可能已被新截图替换或已取消）",
+      "edit_invalid_image": "截图内容无效，请重试"
     }
   },
   "update": {
@@ -391,6 +393,26 @@
     }
   },
   "ui": {
+    "capture": {
+      "editor": {
+        "title": "截图编辑",
+        "rect": "矩形",
+        "arrow": "箭头",
+        "pen": "画笔",
+        "text": "文字",
+        "mosaic": "马赛克",
+        "undo": "撤销",
+        "redo": "重做",
+        "cancel": "取消",
+        "done": "完成",
+        "color": "颜色",
+        "width_thin": "细线",
+        "width_medium": "中线",
+        "width_thick": "粗线",
+        "text_placeholder": "输入文字…",
+        "hint": "Enter 完成 · Esc 取消 · Ctrl+Z 撤销 · Ctrl+Y 重做"
+      }
+    },
     "toolsync": {
       "title": "模型设置：{name}",
       "loading": "加载中…",
@@ -1380,7 +1402,8 @@
       "capture_latest": "最近结果",
       "capture_preview": "预览",
       "capture_reveal": "打开所在文件夹",
-      "capture_default_prompt": "请分析这张截图 / 录制内容。"
+      "capture_default_prompt": "请分析这张截图 / 录制内容。",
+      "capture_dismiss": "关闭这条最近结果"
     },
     "requirements": {
       "title": "需求",
