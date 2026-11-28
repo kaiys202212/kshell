@@ -4,12 +4,16 @@ package desktop
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"errors"
 	"image"
 	"os"
 	"sync"
 	"testing"
+	"time"
+
+	"github.com/yangk/kshell/internal/capture"
 )
 
 // editTestApp 构造带事件记录的 App：capture:edit / capture:status 断言用。
@@ -229,5 +233,59 @@ func TestCommitScreenshotEditRejectsStaleSeq(t *testing.T) {
 	a.beginScreenshotEdit(mustPNG(t, 3, 3), 3, 3)
 	if _, err := a.CommitScreenshotEdit(first, base64.StdEncoding.EncodeToString(mustPNG(t, 2, 2))); !errors.Is(err, errCaptureEditExpired) {
 		t.Fatalf("err=%v want edit_expired", err)
+	}
+}
+
+func TestScreenshotHotkeyInEditingStartsNewSelection(t *testing.T) {
+	stubCapture(t, fakeCapturer{monitors: monPrimary(), pos: image.Pt(5, 5)}, nil, nil)
+	a, _, _ := editTestApp(t)
+	a.beginScreenshotEdit(mustPNG(t, 4, 3), 4, 3)
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	origSel := captureSelectRegion
+	captureSelectRegion = func(ctx context.Context, initial capture.Rect, hint string) (capture.Rect, bool, error) {
+		close(entered)
+		<-release
+		return capture.Rect{}, false, ctx.Err()
+	}
+	t.Cleanup(func() { captureSelectRegion = origSel })
+
+	a.onScreenshotHotkey()
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		close(release)
+		t.Fatal("editing 时热键未重新进入框选")
+	}
+	if got := a.currentCaptureState(); got != CaptureStateSelecting {
+		t.Fatalf("state=%q want selecting", got)
+	}
+	a.captureMu.Lock()
+	p := a.pendingShot
+	a.captureMu.Unlock()
+	if p != nil {
+		t.Fatal("重新框选应丢弃待编辑截图")
+	}
+	close(release)
+	waitState(t, a, CaptureStateIdle, 2*time.Second)
+}
+
+func TestEnsureMainWindowVisibleShowsAndUnminimises(t *testing.T) {
+	a, _, _ := editTestApp(t)
+	a.ctx = context.Background()
+	var shows, unmin int
+	origShow, origUnmin := windowShow, windowUnminimise
+	windowShow = func(context.Context) { shows++ }
+	windowUnminimise = func(context.Context) { unmin++ }
+	t.Cleanup(func() { windowShow, windowUnminimise = origShow, origUnmin })
+	a.setWindowHidden(true)
+
+	a.ensureMainWindowVisible()
+	if shows != 1 || unmin != 1 {
+		t.Fatalf("show=%d unminimise=%d, want 1/1", shows, unmin)
+	}
+	if a.windowHidden {
+		t.Fatal("应同步清除 windowHidden 标记")
 	}
 }

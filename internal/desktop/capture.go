@@ -450,19 +450,39 @@ func (a *App) cleanupStaleParts() {
 	}
 }
 
-// onScreenshotHotkey 是截图热键回调（已在独立 goroutine 中执行）：框选进行中
-// 再次触发应取消当前框选（与录制热键一致），而不是报忙碌错误；其余情况交给
-// 区域截图入口，立即入口错误（不支持/未启用/忙）在此报告，异步错误由
+// onScreenshotHotkey 是截图热键回调（已在独立 goroutine 中执行）：框选/编辑
+// 进行中再次触发应取消当前会话（与录制热键一致），而不是报忙碌错误；其余情况
+// 交给区域截图入口，立即入口错误（不支持/未启用/忙）在此报告，异步错误由
 // screenshotSelectFlow 统一报告一次。托盘复用同一回调，不另设逻辑。
 func (a *App) onScreenshotHotkey() {
-	if a.currentCaptureState() == CaptureStateSelecting {
+	switch a.currentCaptureState() {
+	case CaptureStateSelecting:
 		_ = a.CancelCaptureSelection()
 		return
+	case CaptureStateEditing:
+		// 编辑器里的标注还没确认，按热键视为「重新截一张」：丢弃当前待编辑图
+		// 再进框选，与「框选中再按热键=取消」的语义保持一致。
+		a.discardPendingEdit("截图热键")
 	}
 	if err := a.CaptureScreenshotRegion(); err != nil {
 		log.Printf("热键区域截图入口失败: %v", err)
 		a.reportCaptureError("screenshot", err)
 	}
+}
+
+// discardPendingEdit 丢弃待编辑截图并回 idle（不发结果事件、不弹通知）。
+func (a *App) discardPendingEdit(reason string) {
+	a.captureMu.Lock()
+	p := a.pendingShot
+	if p == nil || a.captureState != CaptureStateEditing {
+		a.captureMu.Unlock()
+		return
+	}
+	a.pendingShot = nil
+	a.captureState = CaptureStateIdle
+	a.captureMu.Unlock()
+	log.Printf("%s：丢弃未确认的截图 seq=%d", reason, p.seq)
+	a.emitCaptureStatus()
 }
 
 // reportCaptureError 统一失败出口：日志 + 状态事件 + 系统通知。
