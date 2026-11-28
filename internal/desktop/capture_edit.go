@@ -1,8 +1,12 @@
 package desktop
 
 import (
+	"bytes"
 	"encoding/base64"
+	"fmt"
+	"image/png"
 	"log"
+	"strings"
 	"time"
 )
 
@@ -80,6 +84,66 @@ func (a *App) ensureMainWindowVisible() {
 	windowShow(ctx)
 	windowUnminimise(ctx)
 	a.setWindowHidden(false)
+}
+
+// CommitScreenshotEdit 校验并保存编辑器合成结果：落盘（或临时 PNG）+ 剪贴板 +
+// capture:done。成功后释放 pending 回 idle；校验/保存失败保持 editing，让用户
+// 在编辑器里重试，不丢已画的标注。
+func (a *App) CommitScreenshotEdit(seq uint64, pngBase64 string) (CaptureResult, error) {
+	cfg := a.snapshot().Config.Capture
+	a.captureMu.Lock()
+	p := a.pendingShot
+	if p == nil || p.seq != seq || a.captureState != CaptureStateEditing {
+		a.captureMu.Unlock()
+		return CaptureResult{}, errCaptureEditExpired
+	}
+	// 先占位到 capturing，阻止保存期间的并发入口；pending 留到成功后再释放。
+	a.captureState = CaptureStateCapturing
+	width, height := p.width, p.height
+	a.captureMu.Unlock()
+	a.emitCaptureStatus()
+
+	start := captureNow()
+	data, err := base64.StdEncoding.DecodeString(strings.TrimSpace(pngBase64))
+	if err != nil {
+		return a.failScreenshotCommit(seq, fmt.Errorf("%w|base64 解码: %v", errCaptureEditInvalidImage, err))
+	}
+	img, derr := png.Decode(bytes.NewReader(data))
+	if derr != nil {
+		return a.failScreenshotCommit(seq, fmt.Errorf("%w|PNG 非法: %v", errCaptureEditInvalidImage, derr))
+	}
+	if img.Bounds().Dx() != width || img.Bounds().Dy() != height {
+		return a.failScreenshotCommit(seq, fmt.Errorf("%w|尺寸不符: 提交 %dx%d 期望 %dx%d",
+			errCaptureEditInvalidImage, img.Bounds().Dx(), img.Bounds().Dy(), width, height))
+	}
+
+	res, ferr := a.finishScreenshot(cfg, data, img, start)
+	if ferr != nil {
+		return a.failScreenshotCommit(seq, ferr)
+	}
+
+	a.captureMu.Lock()
+	if a.pendingShot != nil && a.pendingShot.seq == seq {
+		a.pendingShot = nil
+	}
+	a.captureState = CaptureStateIdle
+	a.captureMu.Unlock()
+	a.emitCaptureStatus()
+	return res, nil
+}
+
+// failScreenshotCommit 把状态回滚到 editing（pending 仍在时），让编辑器保持打开
+// 可重试；pending 已被新截图覆盖时只能回 idle，旧页面会被 seq 校验挡下。
+func (a *App) failScreenshotCommit(seq uint64, err error) (CaptureResult, error) {
+	a.captureMu.Lock()
+	if a.pendingShot != nil && a.pendingShot.seq == seq {
+		a.captureState = CaptureStateEditing
+	} else {
+		a.captureState = CaptureStateIdle
+	}
+	a.captureMu.Unlock()
+	a.emitCaptureStatus()
+	return CaptureResult{}, err
 }
 
 // CancelScreenshotEdit 丢弃 pending 并回 idle。不产生文件、不写剪贴板、

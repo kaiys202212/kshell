@@ -3,7 +3,11 @@
 package desktop
 
 import (
+	"bytes"
 	"encoding/base64"
+	"errors"
+	"image"
+	"os"
 	"sync"
 	"testing"
 )
@@ -126,4 +130,104 @@ func (a *App) setCaptureStateForTest(s string) {
 	a.captureMu.Lock()
 	a.captureState = s
 	a.captureMu.Unlock()
+}
+
+// mustPNG 生成指定尺寸的合法 PNG（全透明），供提交校验用。
+func mustPNG(t *testing.T, w, h int) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	data, err := encodePNGBestSpeed(img)
+	if err != nil {
+		t.Fatalf("编码测试 PNG: %v", err)
+	}
+	return data
+}
+
+func TestCommitScreenshotEditSavesAndCopies(t *testing.T) {
+	var bundle ClipboardBundle
+	var toasts []string
+	stubCapture(t, fakeCapturer{monitors: monPrimary(), pos: image.Pt(5, 5)}, &bundle, &toasts)
+	dir := t.TempDir()
+	a, events, mu := captureTestApp(t, dir)
+
+	pngBytes := mustPNG(t, 4, 3)
+	seq := a.beginScreenshotEdit(pngBytes, 4, 3)
+	res, err := a.CommitScreenshotEdit(seq, base64.StdEncoding.EncodeToString(pngBytes))
+	if err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+	if res.Path == "" || res.Width != 4 || res.Height != 3 || !res.Copied {
+		t.Fatalf("res=%+v", res)
+	}
+	if _, err := os.Stat(res.Path); err != nil {
+		t.Fatalf("落盘文件不存在: %v", err)
+	}
+	data, err := os.ReadFile(res.Path)
+	if err != nil || !bytes.Equal(data, pngBytes) {
+		t.Fatalf("落盘内容不一致: %v", err)
+	}
+	if !bytes.Equal(bundle.PNG, pngBytes) {
+		t.Fatal("剪贴板内容不一致")
+	}
+	if len(toasts) != 1 {
+		t.Fatalf("成功应弹一次 toast: %v", toasts)
+	}
+	if got := a.currentCaptureState(); got != CaptureStateIdle {
+		t.Fatalf("state=%q want idle", got)
+	}
+	a.captureMu.Lock()
+	pending := a.pendingShot
+	a.captureMu.Unlock()
+	if pending != nil {
+		t.Fatal("pending 应释放")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	done := 0
+	for _, e := range *events {
+		if e == "capture:done" {
+			done++
+		}
+	}
+	if done != 1 {
+		t.Fatalf("capture:done=%d want 1", done)
+	}
+}
+
+func TestCommitScreenshotEditRejectsSizeMismatch(t *testing.T) {
+	a, _, _ := editTestApp(t)
+	seq := a.beginScreenshotEdit(mustPNG(t, 4, 3), 100, 100)
+	_, err := a.CommitScreenshotEdit(seq, base64.StdEncoding.EncodeToString(mustPNG(t, 4, 3)))
+	if !errors.Is(err, errCaptureEditInvalidImage) {
+		t.Fatalf("err=%v want edit_invalid_image", err)
+	}
+	if got := a.currentCaptureState(); got != CaptureStateEditing {
+		t.Fatalf("校验失败应保持 editing，实际 %q", got)
+	}
+	a.captureMu.Lock()
+	p := a.pendingShot
+	a.captureMu.Unlock()
+	if p == nil {
+		t.Fatal("校验失败应保留 pending 供重试")
+	}
+}
+
+func TestCommitScreenshotEditRejectsBadBase64(t *testing.T) {
+	a, _, _ := editTestApp(t)
+	seq := a.beginScreenshotEdit(mustPNG(t, 2, 2), 2, 2)
+	if _, err := a.CommitScreenshotEdit(seq, "!!!not-base64!!!"); !errors.Is(err, errCaptureEditInvalidImage) {
+		t.Fatalf("err=%v want edit_invalid_image", err)
+	}
+	if got := a.currentCaptureState(); got != CaptureStateEditing {
+		t.Fatalf("state=%q want editing", got)
+	}
+}
+
+func TestCommitScreenshotEditRejectsStaleSeq(t *testing.T) {
+	a, _, _ := editTestApp(t)
+	first := a.beginScreenshotEdit(mustPNG(t, 2, 2), 2, 2)
+	a.beginScreenshotEdit(mustPNG(t, 3, 3), 3, 3)
+	if _, err := a.CommitScreenshotEdit(first, base64.StdEncoding.EncodeToString(mustPNG(t, 2, 2))); !errors.Is(err, errCaptureEditExpired) {
+		t.Fatalf("err=%v want edit_expired", err)
+	}
 }
