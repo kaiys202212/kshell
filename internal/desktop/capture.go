@@ -24,6 +24,9 @@ const (
 	CaptureStateSelecting  = "selecting"
 	CaptureStateRecording  = "recording"
 	CaptureStateFinalizing = "finalizing"
+	// CaptureStateEditing：截图已抓到但未确认，等待编辑器的 Get/Commit/Cancel。
+	// 此状态下不落盘、不写剪贴板，也没有任何产物路径。
+	CaptureStateEditing = "editing"
 )
 
 // 抓取相关稳定错误 key（前端 translateBackend 翻译）。
@@ -31,6 +34,9 @@ var (
 	errCaptureDisabled          = errors.New("err.capture.disabled")
 	errCaptureBusy              = errors.New("err.capture.busy")
 	errCaptureResultUnavailable = errors.New("err.capture.result_unavailable")
+	// 编辑器相关：pending 已失效（被新截图覆盖/已取消）或提交内容非法。
+	errCaptureEditExpired      = errors.New("err.capture.edit_expired")
+	errCaptureEditInvalidImage = errors.New("err.capture.edit_invalid_image")
 )
 
 // revealCaptureOS 是 RevealCapture 的系统定位接缝（单测替换，避免真开资源管理器）。

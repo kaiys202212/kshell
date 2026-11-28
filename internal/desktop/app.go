@@ -273,6 +273,10 @@ type App struct {
 	lastCapturePath string
 	// gif 是当前录制会话（nil = 空闲）；captureMu 保护。
 	gif *gifRecording
+	// pendingShot 是等待编辑器确认的截图（内存单槽，nil = 无）；captureMu 保护。
+	// 只保留最新一张：新截图覆盖旧的，旧 seq 立即失效，避免过期页面写盘。
+	pendingShot    *pendingScreenshotEdit
+	pendingShotSeq uint64
 }
 
 // NewApp 创建绑定对象；真实依赖延迟到 Startup 装配（包级初始化时还拿不到用户目录）。
