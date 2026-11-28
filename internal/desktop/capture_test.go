@@ -87,6 +87,12 @@ func captureTestApp(t *testing.T, dir string) (*App, *[]string, *sync.Mutex) {
 	t.Helper()
 	var mu sync.Mutex
 	var events []string
+	// 抓取链路会调 windowShow/windowUnminimise；测试进程没有真实 Wails ctx，
+	// 必须默认注入 no-op，避免 runtime 报「invalid context」干扰用例。
+	origShow, origUnmin := windowShow, windowUnminimise
+	windowShow = func(context.Context) {}
+	windowUnminimise = func(context.Context) {}
+	t.Cleanup(func() { windowShow, windowUnminimise = origShow, origUnmin })
 	a := NewAppWith(Options{
 		Config: config.Config{Capture: config.CaptureConfig{
 			Enabled:         true,
@@ -354,7 +360,7 @@ func TestCaptureDirPrefersConfiguredOutput(t *testing.T) {
 	}
 }
 
-func TestCaptureScreenshotRegionWritesSelectedRect(t *testing.T) {
+func TestCaptureScreenshotRegionEntersEditingWithoutArtifacts(t *testing.T) {
 	dir := t.TempDir()
 	rectCh := make(chan capture.Rect, 1)
 	var bundle ClipboardBundle
@@ -369,24 +375,10 @@ func TestCaptureScreenshotRegionWritesSelectedRect(t *testing.T) {
 	}
 	t.Cleanup(func() { captureSelectRegion = origSel })
 
-	var doneRes CaptureResult
-	var doneMu sync.Mutex
-	origEmit := a.opts.Emit
-	a.opts.Emit = func(name string, data ...any) {
-		origEmit(name, data...)
-		if name == "capture:done" && len(data) > 0 {
-			if r, ok := data[0].(CaptureResult); ok {
-				doneMu.Lock()
-				doneRes = r
-				doneMu.Unlock()
-			}
-		}
-	}
-
 	if err := a.CaptureScreenshotRegion(); err != nil {
 		t.Fatalf("CaptureScreenshotRegion: %v", err)
 	}
-	waitState(t, a, CaptureStateIdle, 3*time.Second)
+	waitState(t, a, CaptureStateEditing, 3*time.Second)
 
 	select {
 	case got := <-rectCh:
@@ -397,40 +389,41 @@ func TestCaptureScreenshotRegionWritesSelectedRect(t *testing.T) {
 		t.Fatal("未调用 Capture")
 	}
 
-	doneMu.Lock()
-	got := doneRes
-	doneMu.Unlock()
-	if got.Width != 320 || got.Height != 200 {
-		t.Fatalf("结果尺寸 = %dx%d, want 320x200", got.Width, got.Height)
+	// 编辑器确认前：不落盘、不写剪贴板、不弹 toast、不发 capture:done。
+	if len(bundle.PNG) != 0 || len(bundle.DIB) != 0 {
+		t.Fatal("进入编辑前不得写剪贴板")
 	}
-	if !got.Copied {
-		t.Fatal("应标记已复制")
+	if len(toasts) != 0 {
+		t.Fatalf("进入编辑前不得弹 toast: %v", toasts)
 	}
-
 	files, _ := os.ReadDir(dir)
-	found := false
 	for _, f := range files {
 		if strings.HasSuffix(f.Name(), ".png") {
-			found = true
-			if fi, err := os.Stat(filepath.Join(dir, f.Name())); err != nil || fi.Size() == 0 {
-				t.Fatalf("PNG 文件异常: %v", err)
-			}
+			t.Fatalf("进入编辑前不得落盘: %s", f.Name())
 		}
 	}
-	if !found {
-		t.Fatalf("未生成 PNG: %v", files)
+	a.captureMu.Lock()
+	p := a.pendingShot
+	a.captureMu.Unlock()
+	if p == nil {
+		t.Fatal("应保留待编辑截图")
 	}
-
+	if p.width != 320 || p.height != 200 {
+		t.Fatalf("pending 尺寸 = %dx%d, want 320x200", p.width, p.height)
+	}
 	mu.Lock()
-	doneCount := 0
+	var editCount, doneCount int
 	for _, e := range *events {
-		if e == "capture:done" {
+		switch e {
+		case "capture:edit":
+			editCount++
+		case "capture:done":
 			doneCount++
 		}
 	}
 	mu.Unlock()
-	if doneCount != 1 {
-		t.Fatalf("capture:done 次数 = %d, want 1", doneCount)
+	if editCount != 1 || doneCount != 0 {
+		t.Fatalf("事件 capture:edit=%d capture:done=%d, want 1/0", editCount, doneCount)
 	}
 }
 
@@ -529,11 +522,11 @@ func TestCaptureScreenshotRegionEmitsCapturingBeforeFrame(t *testing.T) {
 	case <-status:
 	case <-time.After(500 * time.Millisecond):
 		close(release)
-		waitState(t, a, CaptureStateIdle, 2*time.Second)
+		waitState(t, a, CaptureStateEditing, 2*time.Second)
 		t.Fatal("抓帧已阻塞，但未先收到 capturing 状态事件")
 	}
 	close(release)
-	waitState(t, a, CaptureStateIdle, 2*time.Second)
+	waitState(t, a, CaptureStateEditing, 2*time.Second)
 }
 
 func TestCaptureScreenshotRegionRealErrorReportsAndIdle(t *testing.T) {
@@ -883,6 +876,11 @@ func TestCaptureScreenshotRegionRestoresWindowBeforeIdle(t *testing.T) {
 			a.opts.Config.Capture.HideWindow = true
 			a.setWindowHidden(false)
 
+			// 区域截图成功后停在 editing（等待编辑器确认），失败/取消回 idle。
+			finalState := CaptureStateIdle
+			if tc.selectOK && tc.captureErr == nil {
+				finalState = CaptureStateEditing
+			}
 			var orderMu sync.Mutex
 			var order []string
 			showCh := make(chan struct{})
@@ -907,7 +905,7 @@ func TestCaptureScreenshotRegionRestoresWindowBeforeIdle(t *testing.T) {
 					return
 				}
 				view, ok := data[0].(CaptureSettingsView)
-				if !ok || view.State != CaptureStateIdle {
+				if !ok || view.State != finalState {
 					return
 				}
 				orderMu.Lock()

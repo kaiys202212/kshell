@@ -366,21 +366,31 @@ func (a *App) CaptureScreenshotRegion() error {
 	return nil
 }
 
-// screenshotSelectFlow 隐藏主窗 → 框选 → 精确抓图。主窗必须保持隐藏到抓图
-// 完成（与录制同策略）：成功/失败/取消都由 defer 统一恢复，避免截进 kshell 自身。
-// 确认选区后在 captureMu 内从 selecting 切到 capturing 并清空框选句柄，锁外
-// 推送状态；抓图完成后复位 idle。取消保持 selecting 直到 selector 退出，由
-// finishCaptureSelection 收口，不抓帧、不落盘、不通知。
+// screenshotSelectFlow 隐藏主窗 → 框选 → 精确抓图 → 进入编辑态。主窗必须保持
+// 隐藏到抓帧完成（与录制同策略），避免截进 kshell 自身。抓帧成功后先恢复主窗
+// 再发布 editing：编辑器渲染在主窗内，窗口不可见时用户看不到任何东西。
+// 取消保持 selecting 直到 selector 退出，由 finishCaptureSelection 收口；
+// 抓图失败按既有失败出口报告并回 idle。
 func (a *App) screenshotSelectFlow(ctx context.Context, cfg config.CaptureConfig) {
 	restore := a.hideForCapture(cfg)
-	committed := false
-	defer func() {
-		// 先恢复本轮窗口再释放状态：committed 时抓图已完成，收尾只需回 idle；
-		// 否则交回 finishCaptureSelection（内部做会话身份校验，旧会话不会误伤新会话）。
+	restored := false
+	doRestore := func() {
+		if restored {
+			return
+		}
+		restored = true
 		restore()
-		if committed {
+	}
+	committed := false
+	editing := false
+	defer func() {
+		doRestore()
+		switch {
+		case editing:
+			// 状态已由 beginScreenshotEdit 落到 editing，这里不再改状态。
+		case committed:
 			a.setCaptureState(CaptureStateIdle)
-		} else {
+		default:
 			a.finishCaptureSelection(ctx)
 		}
 	}()
@@ -429,10 +439,17 @@ func (a *App) screenshotSelectFlow(ctx context.Context, cfg config.CaptureConfig
 		return
 	}
 	committed = true
-	if _, err := a.captureScreenshotAt(cfg, region); err != nil {
+	pngBytes, img, err := a.grabScreenshot(cfg, region)
+	if err != nil {
 		// 提交窗口内的取消已由 commit 静默吞掉；此处只报告真实错误。
 		a.abortScreenshot(err)
+		return
 	}
+	// 主窗恢复后再发布 editing（抓帧阶段必须保持隐藏）。
+	doRestore()
+	a.ensureMainWindowVisible()
+	a.beginScreenshotEdit(pngBytes, img.Bounds().Dx(), img.Bounds().Dy())
+	editing = true
 }
 
 // commitScreenshotSelection 在 captureMu 内把框选会话提交为抓取中：校验取消

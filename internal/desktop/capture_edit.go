@@ -68,6 +68,20 @@ func (a *App) GetScreenshotEdit(seq uint64) (ScreenshotEditView, error) {
 	}, nil
 }
 
+// ensureMainWindowVisible 在发布 editing 前确保主窗可见：截图时主窗可能被
+// HideWindow 隐藏或已最小化，编辑器渲染在主窗内，窗口不可见等于什么都没发生。
+func (a *App) ensureMainWindowVisible() {
+	a.mu.Lock()
+	ctx := a.ctx
+	a.mu.Unlock()
+	if ctx == nil {
+		return
+	}
+	windowShow(ctx)
+	windowUnminimise(ctx)
+	a.setWindowHidden(false)
+}
+
 // CancelScreenshotEdit 丢弃 pending 并回 idle。不产生文件、不写剪贴板、
 // 不发结果事件（取消不是失败，用户已知自己取消了）。
 func (a *App) CancelScreenshotEdit(seq uint64) error {

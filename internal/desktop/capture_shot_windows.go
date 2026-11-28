@@ -4,9 +4,11 @@ package desktop
 
 import (
 	"fmt"
+	"image"
 	"log"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/yangk/kshell/internal/applang"
 	"github.com/yangk/kshell/internal/capture"
@@ -41,34 +43,45 @@ func (a *App) captureScreenshot(cfg config.CaptureConfig) (CaptureResult, error)
 	return a.captureScreenshotAt(cfg, target)
 }
 
-// captureScreenshotAt 对给定精确矩形抓图：隐藏主窗 → 抓帧 → PNG + DIB →
-// 落盘（可选）→ 剪贴板 → 通知。整屏与区域截图共享此实现，保证抓帧、编码、
-// 落盘、剪贴板、toast 与 capture:done 事件完全一致。
+// captureScreenshotAt 对给定精确矩形抓图并立即完成（整屏截图/设置页「立即
+// 截图测试」用，不进入编辑器）：隐藏主窗 → 抓帧 → 落盘/剪贴板/通知。
 func (a *App) captureScreenshotAt(cfg config.CaptureConfig, rect capture.Rect) (CaptureResult, error) {
 	start := captureNow()
-	res := CaptureResult{Kind: "screenshot"}
-
 	restore := a.hideForCapture(cfg)
 	defer restore()
 
-	frameStart := captureNow()
+	pngBytes, img, err := a.grabScreenshot(cfg, rect)
+	if err != nil {
+		return CaptureResult{Kind: "screenshot"}, err
+	}
+	return a.finishScreenshot(cfg, pngBytes, img, start)
+}
+
+// grabScreenshot 只做抓帧 + PNG 编码，不落盘、不写剪贴板。调用方负责在抓帧
+// 前隐藏主窗（避免截进 kshell 自身）；区域截图与整屏截图共用本实现。
+func (a *App) grabScreenshot(cfg config.CaptureConfig, rect capture.Rect) ([]byte, image.Image, error) {
 	frame, err := captureSystem().Capture(rect, cfg.IncludeCursor)
 	if err != nil {
-		return res, err
+		return nil, nil, err
 	}
-	frameMs := captureNow().Sub(frameStart).Milliseconds()
-
-	encodeStart := captureNow()
 	pngBytes, err := encodePNGBestSpeed(frame.Image)
 	if err != nil {
-		return res, fmt.Errorf("%w|PNG 编码: %v", capture.ErrCaptureFailed, err)
+		return nil, nil, fmt.Errorf("%w|PNG 编码: %v", capture.ErrCaptureFailed, err)
 	}
-	dib := buildDIB(frame.Image)
-	encodeMs := captureNow().Sub(encodeStart).Milliseconds()
+	return pngBytes, frame.Image, nil
+}
 
-	res.Width = frame.Image.Bounds().Dx()
-	res.Height = frame.Image.Bounds().Dy()
-	res.Bytes = int64(len(pngBytes)) // 体积如实上报，与是否落盘无关
+// finishScreenshot 是截图产出的统一收尾：落盘（或临时 PNG）→ 剪贴板 → 通知
+// → capture:done。整屏截图与编辑器提交都经此，保证两条链路产物一致。
+func (a *App) finishScreenshot(cfg config.CaptureConfig, pngBytes []byte, img image.Image, start time.Time) (CaptureResult, error) {
+	bounds := img.Bounds()
+	res := CaptureResult{
+		Kind:   "screenshot",
+		Width:  bounds.Dx(),
+		Height: bounds.Dy(),
+		Bytes:  int64(len(pngBytes)), // 体积如实上报，与是否落盘无关
+	}
+	dib := buildDIB(img)
 	dir := a.captureDir(cfg)
 
 	var saveErr error
@@ -115,8 +128,8 @@ func (a *App) captureScreenshotAt(cfg config.CaptureConfig, rect capture.Rect) (
 	}
 
 	res.DurationMs = captureNow().Sub(start).Milliseconds()
-	log.Printf("截图完成 %dx%d png=%dB 抓帧=%dms 编码=%dms 总计=%dms 已复制=%v 路径=%q",
-		res.Width, res.Height, len(pngBytes), frameMs, encodeMs, res.DurationMs, res.Copied, res.Path)
+	log.Printf("截图完成 %dx%d png=%dB 总计=%dms 已复制=%v 路径=%q",
+		res.Width, res.Height, len(pngBytes), res.DurationMs, res.Copied, res.Path)
 
 	// 成功路径统一经 emitCaptureDone：校验非空绝对路径 + 最近结果授权。
 	if err := a.emitCaptureDone(res); err != nil {
