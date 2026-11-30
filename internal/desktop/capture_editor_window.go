@@ -295,6 +295,12 @@ func (a *App) recordEditorPlacement(rect capture.Rect) {
 	if mon.Bounds.W == 0 {
 		return
 	}
+	// 偏移以工作区左上角为原点到：与 enter 的 work.X+remembered.X 一致；
+	// 任务栏在左/上时 WorkArea 与 Bounds 原点不同，用错原点会导致每次循环漂移。
+	work := mon.WorkArea
+	if work.Empty() {
+		work = mon.Bounds
+	}
 	var table map[string]imgPoint
 	if editorPlacementsLoad != nil {
 		table = editorPlacementsLoad()
@@ -302,7 +308,7 @@ func (a *App) recordEditorPlacement(rect capture.Rect) {
 	if table == nil {
 		table = map[string]imgPoint{}
 	}
-	table[monitorSignature(mon.Bounds)] = imgPoint{X: rect.X - mon.Bounds.X, Y: rect.Y - mon.Bounds.Y}
+	table[monitorSignature(mon.Bounds)] = imgPoint{X: rect.X - work.X, Y: rect.Y - work.Y}
 	if err := editorPlacementsSave(table); err != nil {
 		log.Printf("截图浮窗位置记忆落盘失败: %v", err)
 	}

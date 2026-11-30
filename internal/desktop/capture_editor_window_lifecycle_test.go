@@ -210,3 +210,40 @@ func TestExitHidesWhenWasHidden(t *testing.T) {
 		t.Fatal("windowHidden 标志应被置位")
 	}
 }
+
+// 任务栏在左/上时 WorkArea 与 Bounds 原点不同：位置记忆必须相对工作区原点存，
+// 与 enter 的 work.X+remembered.X 一致，否则每轮循环都会漂移。
+func TestExitPersistsPlacementRelativeToWorkArea(t *testing.T) {
+	a, _, _ := editTestApp(t)
+	stubEditorSeams(t)
+	const hwnd = uintptr(0x5555)
+	captureWindowHwnd = func() uintptr { return hwnd }
+	captureSystem = func() capture.Capturer {
+		return fakeCapturer{monitors: []capture.Monitor{{
+			ID: "mon-0", Bounds: capture.Rect{X: 0, Y: 0, W: 1920, H: 1080},
+			// 左侧任务栏：工作区原点右移 100。
+			WorkArea: capture.Rect{X: 100, Y: 0, W: 1820, H: 1080}, Primary: true, Scale: 1,
+		}}}
+	}
+	captureWindowRectFn = func(h uintptr) (capture.Rect, bool) {
+		return capture.Rect{X: 300, Y: 200, W: 300, H: 200}, true
+	}
+	var saved map[string]imgPoint
+	editorPlacementsSave = func(m map[string]imgPoint) error { saved = m; return nil }
+	editorPlacementsLoad = func() map[string]imgPoint { return map[string]imgPoint{} }
+	captureWindowSetPos = func(uintptr, editorRect, bool) bool { return true }
+	captureWindowTopmost = func(uintptr, bool) {}
+	windowMaximise = func(context.Context) {}
+	windowSetMinSize = func(context.Context, int, int) {}
+	windowShow = func(context.Context) {}
+	windowHide = func(context.Context) {}
+
+	a.ctx = context.Background()
+	a.editorWindow = &captureWindowSnapshot{rect: capture.Rect{X: 0, Y: 0, W: 1280, H: 800}, minW: 960, minH: 640}
+	a.exitCaptureEditorWindow()
+
+	got := saved[monitorSignature(capture.Rect{X: 0, Y: 0, W: 1920, H: 1080})]
+	if got.X != 200 || got.Y != 200 {
+		t.Fatalf("偏移应相对工作区原点(100,0)：want {200,200}, got %+v", got)
+	}
+}
