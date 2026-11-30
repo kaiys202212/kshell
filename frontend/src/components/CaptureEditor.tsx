@@ -291,10 +291,13 @@ export default function CaptureEditor({ width, height, image, onCancel, onCommit
       role="dialog"
       aria-modal="true"
       aria-label={t('ui.capture.editor.title')}
-      className="fixed inset-0 z-[60] flex flex-col bg-black/75 outline-none"
+      className="fixed inset-0 z-[60] flex flex-col bg-[#0f1115] outline-none"
       onKeyDown={onKeyDown}
     >
-      <div className="flex flex-wrap items-center justify-center gap-1.5 border-b border-white/10 bg-black/50 px-3 py-2">
+      <div
+        data-testid="capture-editor-toolbar"
+        className="kshell-drag flex flex-wrap items-center justify-center gap-1.5 border-b border-white/10 bg-black/50 px-3 py-2"
+      >
         {tools.map((item) => {
           const Icon = item.icon;
           return (
@@ -308,7 +311,7 @@ export default function CaptureEditor({ width, height, image, onCancel, onCommit
               disabled={committing}
               onClick={() => setTool(item.kind)}
               className={cn(
-                'rounded p-1.5 text-white/80 hover:bg-white/10 hover:text-white',
+                'kshell-no-drag rounded p-1.5 text-white/80 hover:bg-white/10 hover:text-white',
                 tool === item.kind && 'bg-white/20 text-white',
               )}
             >
@@ -326,7 +329,7 @@ export default function CaptureEditor({ width, height, image, onCancel, onCommit
             aria-label={t('ui.capture.editor.color')}
             aria-pressed={color === c}
             onClick={() => setColor(c)}
-            className={cn('h-5 w-5 rounded-full border border-white/40', color === c && 'ring-2 ring-white')}
+            className={cn('kshell-no-drag h-5 w-5 rounded-full border border-white/40', color === c && 'ring-2 ring-white')}
             style={{ backgroundColor: c }}
           />
         ))}
@@ -340,7 +343,7 @@ export default function CaptureEditor({ width, height, image, onCancel, onCommit
             aria-label={t(`ui.capture.editor.width_${i === 0 ? 'thin' : i === 1 ? 'medium' : 'thick'}`)}
             aria-pressed={lineWidth === w}
             onClick={() => setLineWidth(w)}
-            className={cn('flex h-6 w-6 items-center justify-center rounded hover:bg-white/10', lineWidth === w && 'bg-white/20')}
+            className={cn('kshell-no-drag flex h-6 w-6 items-center justify-center rounded hover:bg-white/10', lineWidth === w && 'bg-white/20')}
           >
             <span className="block rounded-full bg-white" style={{ width: 4 + i * 4, height: 4 + i * 4 }} />
           </button>
@@ -353,7 +356,7 @@ export default function CaptureEditor({ width, height, image, onCancel, onCommit
           aria-label={t('ui.capture.editor.undo')}
           disabled={undoIndex === 0}
           onClick={undo}
-          className="rounded p-1.5 text-white/80 hover:bg-white/10 hover:text-white disabled:opacity-30"
+          className="kshell-no-drag rounded p-1.5 text-white/80 hover:bg-white/10 hover:text-white disabled:opacity-30"
         >
           <Undo2 size={16} />
         </button>
@@ -364,7 +367,7 @@ export default function CaptureEditor({ width, height, image, onCancel, onCommit
           aria-label={t('ui.capture.editor.redo')}
           disabled={undoIndex >= shapes.length}
           onClick={redo}
-          className="rounded p-1.5 text-white/80 hover:bg-white/10 hover:text-white disabled:opacity-30"
+          className="kshell-no-drag rounded p-1.5 text-white/80 hover:bg-white/10 hover:text-white disabled:opacity-30"
         >
           <Redo2 size={16} />
         </button>
@@ -374,7 +377,7 @@ export default function CaptureEditor({ width, height, image, onCancel, onCommit
           data-testid="capture-editor-cancel"
           onClick={onCancel}
           disabled={committing}
-          className="flex items-center gap-1 rounded px-2 py-1 text-sm text-white/80 hover:bg-white/10 hover:text-white"
+          className="kshell-no-drag flex items-center gap-1 rounded px-2 py-1 text-sm text-white/80 hover:bg-white/10 hover:text-white"
         >
           <X size={14} />
           {t('ui.capture.editor.cancel')}
@@ -384,7 +387,7 @@ export default function CaptureEditor({ width, height, image, onCancel, onCommit
           data-testid="capture-editor-done"
           onClick={() => void finish()}
           disabled={committing}
-          className="flex items-center gap-1 rounded bg-primary px-3 py-1 text-sm font-medium text-primary-foreground hover:opacity-90 disabled:opacity-60"
+          className="kshell-no-drag flex items-center gap-1 rounded bg-primary px-3 py-1 text-sm font-medium text-primary-foreground hover:opacity-90 disabled:opacity-60"
         >
           <Check size={14} />
           {t('ui.capture.editor.done')}

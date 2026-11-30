@@ -219,6 +219,9 @@ func (a *App) abortCaptureOnShutdown() {
 	switch state {
 	case CaptureStateSelecting:
 		_ = a.CancelCaptureSelection()
+	case CaptureStateEditing:
+		// 退出时正处于编辑浮窗：恢复主窗原状，避免下次启动窗口卡在小尺寸。
+		a.exitCaptureEditorWindow()
 	case CaptureStateRecording, CaptureStateFinalizing:
 		if rec == nil {
 			return
@@ -374,6 +377,8 @@ func (a *App) CaptureScreenshotRegion() error {
 // 取消保持 selecting 直到 selector 退出，由 finishCaptureSelection 收口；
 // 抓图失败按既有失败出口报告并回 idle。
 func (a *App) screenshotSelectFlow(ctx context.Context, cfg config.CaptureConfig) {
+	// 进入截图前记录主窗原状（隐藏/最大化/矩形），供离开编辑器时恢复。
+	windowSnap := a.captureWindowState()
 	restore := a.hideForCapture(cfg)
 	restored := false
 	doRestore := func() {
@@ -447,9 +452,9 @@ func (a *App) screenshotSelectFlow(ctx context.Context, cfg config.CaptureConfig
 		a.abortScreenshot(err)
 		return
 	}
-	// 主窗恢复后再发布 editing（抓帧阶段必须保持隐藏）。
+	// 主窗恢复后再发布 editing（抓帧阶段必须保持隐藏）。改造为贴合图片的浮窗。
 	doRestore()
-	a.ensureMainWindowVisible()
+	a.enterCaptureEditorWindow(windowSnap, img.Bounds().Dx(), img.Bounds().Dy(), region)
 	a.beginScreenshotEdit(pngBytes, img.Bounds().Dx(), img.Bounds().Dy())
 	editing = true
 }

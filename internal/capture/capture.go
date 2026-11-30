@@ -37,11 +37,14 @@ func (r Rect) Inside(p image.Point) bool {
 }
 
 // Monitor 是一个显示器（物理像素）：Bounds 供抓帧，Scale 仅供展示。
+// WorkArea 是排除任务栏等保留区后的可用区域，供浮窗定位/夹紧（Windows 取 RcWork；
+// 其它平台无此信息时回落为 Bounds）。
 type Monitor struct {
-	ID      string  `json:"ID"`
-	Bounds  Rect    `json:"Bounds"`
-	Primary bool    `json:"Primary"`
-	Scale   float64 `json:"Scale"`
+	ID       string  `json:"ID"`
+	Bounds   Rect    `json:"Bounds"`
+	WorkArea Rect    `json:"WorkArea"`
+	Primary  bool    `json:"Primary"`
+	Scale    float64 `json:"Scale"`
 }
 
 // Frame 是一帧抓取结果；Image 为 RGBA（不透明）。

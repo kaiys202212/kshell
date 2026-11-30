@@ -134,11 +134,16 @@ func enumMonitorsImpl(hMon uintptr, _ uintptr, _ unsafe.Pointer, _ uintptr) uint
 	if b.Empty() {
 		return 1
 	}
+	work := mi.RcWork.rect()
+	if work.Empty() {
+		work = b // 拿不到工作区就回落为整屏
+	}
 	enumMonitorsCut = append(enumMonitorsCut, Monitor{
-		ID:      fmt.Sprintf("mon-%d", len(enumMonitorsCut)),
-		Bounds:  b,
-		Primary: mi.DwFlags&monitorInfoFPrimary != 0,
-		Scale:   monitorScale(hMon),
+		ID:       fmt.Sprintf("mon-%d", len(enumMonitorsCut)),
+		Bounds:   b,
+		WorkArea: work,
+		Primary:  mi.DwFlags&monitorInfoFPrimary != 0,
+		Scale:    monitorScale(hMon),
 	})
 	return 1
 }

@@ -176,4 +176,14 @@ describe('CaptureEditor', () => {
     fireEvent.keyDown(screen.getByTestId('capture-editor'), { key: 'Escape' });
     expect(onCancel).toHaveBeenCalledTimes(1);
   });
+
+  it('浮窗化：工具条是拖动区，按钮是 no-drag 保证点得动', () => {
+    renderEditor();
+    const toolbar = screen.getByTestId('capture-editor-toolbar');
+    expect(toolbar).toHaveClass('kshell-drag');
+    // 可点元素必须显式 no-drag，否则在无框窗口里会被拖拽吃掉点击。
+    expect(screen.getByTestId('capture-tool-rect')).toHaveClass('kshell-no-drag');
+    expect(screen.getByTestId('capture-editor-done')).toHaveClass('kshell-no-drag');
+    expect(screen.getByTestId('capture-editor-cancel')).toHaveClass('kshell-no-drag');
+  });
 });

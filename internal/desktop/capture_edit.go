@@ -125,6 +125,7 @@ func (a *App) CommitScreenshotEdit(seq uint64, pngBase64 string) (CaptureResult,
 	}
 	a.captureState = CaptureStateIdle
 	a.captureMu.Unlock()
+	a.exitCaptureEditorWindow()
 	a.emitCaptureStatus()
 	return res, nil
 }
@@ -133,12 +134,17 @@ func (a *App) CommitScreenshotEdit(seq uint64, pngBase64 string) (CaptureResult,
 // 可重试；pending 已被新截图覆盖时只能回 idle，旧页面会被 seq 校验挡下。
 func (a *App) failScreenshotCommit(seq uint64, err error) (CaptureResult, error) {
 	a.captureMu.Lock()
-	if a.pendingShot != nil && a.pendingShot.seq == seq {
+	reopen := a.pendingShot != nil && a.pendingShot.seq == seq
+	if reopen {
 		a.captureState = CaptureStateEditing
 	} else {
 		a.captureState = CaptureStateIdle
 	}
 	a.captureMu.Unlock()
+	if !reopen {
+		// pending 已被新截图覆盖，编辑器无法再提交：退出浮窗恢复主窗。
+		a.exitCaptureEditorWindow()
+	}
 	a.emitCaptureStatus()
 	return CaptureResult{}, err
 }
@@ -155,6 +161,7 @@ func (a *App) CancelScreenshotEdit(seq uint64) error {
 	a.pendingShot = nil
 	a.captureState = CaptureStateIdle
 	a.captureMu.Unlock()
+	a.exitCaptureEditorWindow()
 	a.emitCaptureStatus()
 	return nil
 }

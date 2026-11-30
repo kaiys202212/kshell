@@ -208,6 +208,9 @@ type App struct {
 	// windowHidden 跟踪主窗口是否已收进托盘（wails v2.16 无 WindowIsVisible 可查）：
 	// 通知 dispatcher 据此决定要不要弹独立置顶气泡。
 	windowHidden bool
+	// editorWindow 记录当前截图编辑器浮窗的快照（非 nil = 正处于浮窗编辑态）：
+	// 离开编辑器时据此恢复主窗原状；exitCaptureEditorWindow 幂等的依据。mu 保护。
+	editorWindow *captureWindowSnapshot
 	// notifyDedup 是 agent 通知去重器（懒创建，mu 保护）：每个实例独立，
 	// 同 (termKey,event,summary) 在窗口内只放行一条，防气泡连刷。
 	notifyDedup *notifyDeduper

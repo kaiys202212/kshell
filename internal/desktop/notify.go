@@ -32,6 +32,15 @@ var windowIsForeground = defaultWindowIsForeground
 // windowUnminimise 是 runtime.WindowUnminimise 的包级变量抽象：气泡点击恢复主窗用。
 var windowUnminimise = runtime.WindowUnminimise
 
+// windowMaximise / windowMinimise / windowSetMinSize 是 runtime 对应函数的包级变量
+// 抽象：截图编辑器浮窗改造与恢复主窗最小尺寸时用，测试可注入。
+var (
+	windowMaximise   = runtime.WindowMaximise
+	windowMinimise   = runtime.WindowMinimise
+	windowUnmaximise = runtime.WindowUnmaximise
+	windowSetMinSize = runtime.WindowSetMinSize
+)
+
 // notifyToast 是 showAgentToast 的包级变量抽象：测试注入用（已停用系统 toast 路径，保留便于断言未调用）。
 var notifyToast = showAgentToast
 

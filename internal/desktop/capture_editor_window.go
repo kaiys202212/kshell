@@ -1,0 +1,309 @@
+package desktop
+
+import (
+	"fmt"
+	"image"
+	"log"
+
+	"github.com/yangk/kshell/internal/capture"
+)
+
+// imgPoint 是相对显示器工作区左上角的偏移（物理像素）。
+type imgPoint struct{ X, Y int }
+
+// editorRect 是浮窗目标矩形（虚拟屏绝对物理像素）。
+type editorRect struct{ X, Y, W, H int }
+
+// captureWindowSnapshot 是进入截图前记录的主窗状态，离开编辑器时据此恢复原状。
+type captureWindowSnapshot struct {
+	hidden     bool         // 截图前是否已收进托盘/隐藏
+	maximised  bool         // 截图前是否最大化
+	minimised  bool         // 截图前是否最小化
+	rect       capture.Rect // 截图前窗口矩形（物理像素）
+	minW, minH int          // 恢复时还原的最小尺寸（main.go 的 960×640）
+}
+
+// 主窗最小尺寸（对齐 main.go 的 MinWidth/MinHeight）；浮窗可能更小，进入前需放宽。
+const (
+	captureEditorMinW = 960
+	captureEditorMinH = 640
+	// captureEditorChromeLogical 是工具条+提示条的估算高度（逻辑像素）；按显示器 Scale 换算。
+	captureEditorChromeLogical = 64
+)
+
+// 平台注入接缝：windows 实现注入真实 Win32 操作；其它平台注入 no-op。
+// 全部是函数变量，便于单测替换，避免真操作窗口。
+var (
+	// captureWindowHwnd 返回主窗句柄（0 表示取不到）。
+	captureWindowHwnd func() uintptr
+	// captureWindowRectFn 读取指定窗口的物理像素矩形。
+	captureWindowRectFn func(hwnd uintptr) (capture.Rect, bool)
+	// captureWindowZoomed 报告窗口是否最大化（IsZoomed）。
+	captureWindowZoomed func(hwnd uintptr) bool
+	// captureWindowIconic 报告窗口是否最小化（IsIconic）。
+	captureWindowIconic func(hwnd uintptr) bool
+	// captureWindowSetPos 把窗口移到 r（topmost 控制置顶），成功返回 true。
+	captureWindowSetPos func(hwnd uintptr, r editorRect, topmost bool) bool
+	// captureWindowTopmost 开/关置顶而不改几何。
+	captureWindowTopmost func(hwnd uintptr, on bool)
+	// editorPlacementsLoad/Save 读写位置记忆（按显示器签名分桶）。
+	editorPlacementsLoad func() map[string]imgPoint
+	editorPlacementsSave func(map[string]imgPoint) error
+)
+
+// monitorSignature 返回显示器的稳定签名："WxH+X+Y"。
+// 按几何而非枚举序号，显示器布局变化时旧键自然失配，位置记忆自动回退居中。
+func monitorSignature(m capture.Rect) string {
+	return fmt.Sprintf("%dx%d+%d+%d", m.W, m.H, m.X, m.Y)
+}
+
+// computeEditorWindowRect 计算截图编辑器浮窗的目标矩形（虚拟屏绝对物理像素）。
+//
+// 规则（见设计文档 §5）：
+//   - 尺寸按图片 1:1；仅当图片超过工作区时等比缩小（scale<=1）。
+//   - 窗口总高 = 显示图片高 + chromeH（工具条/提示条，物理像素）。
+//   - 位置：有记忆偏移则用 work 左上角 + 偏移；否则工作区居中。
+//   - 最终夹紧进工作区，保证不溢出（含窗口比工作区还大时贴左上）。
+func computeEditorWindowRect(imgW, imgH int, work capture.Rect, remembered *imgPoint, chromeH int) editorRect {
+	if imgW <= 0 || imgH <= 0 {
+		return editorRect{X: work.X, Y: work.Y, W: 1, H: 1}
+	}
+	if chromeH < 0 {
+		chromeH = 0
+	}
+	availW := work.W
+	availH := work.H - chromeH
+	if availH < 1 {
+		availH = 1
+	}
+	scale := 1.0
+	if s := float64(availW) / float64(imgW); s < scale {
+		scale = s
+	}
+	if s := float64(availH) / float64(imgH); s < scale {
+		scale = s
+	}
+	dispW := int(float64(imgW)*scale + 0.5)
+	dispH := int(float64(imgH)*scale + 0.5)
+	if dispW < 1 {
+		dispW = 1
+	}
+	if dispH < 1 {
+		dispH = 1
+	}
+	winW := dispW
+	winH := dispH + chromeH
+
+	var x, y int
+	if remembered != nil {
+		x = work.X + remembered.X
+		y = work.Y + remembered.Y
+	} else {
+		x = work.X + (work.W-winW)/2
+		y = work.Y + (work.H-winH)/2
+	}
+	// 夹紧进工作区：窗口比工作区还大时贴左上（max 0）。
+	if maxX := work.Right() - winW; x > maxX {
+		x = maxX
+	}
+	if x < work.X {
+		x = work.X
+	}
+	if maxY := work.Bottom() - winH; y > maxY {
+		y = maxY
+	}
+	if y < work.Y {
+		y = work.Y
+	}
+	return editorRect{X: x, Y: y, W: winW, H: winH}
+}
+
+// monitorFor 返回包含 p 的显示器（p 为物理像素屏坐标）；p 不在任何屏时回落首个。
+func monitorFor(ms []capture.Monitor, p imgPoint) capture.Monitor {
+	if m, ok := capture.MonitorAt(ms, image.Pt(p.X, p.Y)); ok {
+		return m
+	}
+	if len(ms) > 0 {
+		return ms[0]
+	}
+	return capture.Monitor{}
+}
+
+// captureWindowState 记录进入截图前的主窗状态，供 exit 恢复。
+// ctx/hwnd 缺失时返回零值快照（enter/exit 仍安全，只是不改窗口）。
+func (a *App) captureWindowState() captureWindowSnapshot {
+	snap := captureWindowSnapshot{minW: captureEditorMinW, minH: captureEditorMinH}
+	a.mu.Lock()
+	snap.hidden = a.windowHidden
+	a.mu.Unlock()
+	if captureWindowHwnd == nil {
+		return snap
+	}
+	hwnd := captureWindowHwnd()
+	if hwnd == 0 {
+		return snap
+	}
+	if captureWindowZoomed != nil {
+		snap.maximised = captureWindowZoomed(hwnd)
+	}
+	if captureWindowIconic != nil {
+		snap.minimised = captureWindowIconic(hwnd)
+	}
+	if captureWindowRectFn != nil {
+		if r, ok := captureWindowRectFn(hwnd); ok {
+			snap.rect = r
+		}
+	}
+	return snap
+}
+
+// enterCaptureEditorWindow 把主窗改造为贴合图片的浮窗（frameless 自绘，工具条即拖动区）。
+// 复用现有编辑器 overlay：小窗铺满后看不到 kshell 界面。失败时回退到旧的全屏 overlay。
+func (a *App) enterCaptureEditorWindow(snap captureWindowSnapshot, imgW, imgH int, region capture.Rect) {
+	a.mu.Lock()
+	ctx := a.ctx
+	a.mu.Unlock()
+
+	hwnd := uintptr(0)
+	if captureWindowHwnd != nil {
+		hwnd = captureWindowHwnd()
+	}
+	if ctx == nil || hwnd == 0 {
+		// 取不到窗口（测试/异常）：回退旧行为，保证编辑器至少可见。
+		a.ensureMainWindowVisible()
+		return
+	}
+
+	// 记录快照：无论后续几何是否成功，exit 都按它恢复。
+	a.mu.Lock()
+	a.editorWindow = &snap
+	a.mu.Unlock()
+
+	// 解除最小化/最大化：最大化窗口 SetWindowPos 不会缩小，必须先还原。
+	if snap.minimised {
+		windowUnminimise(ctx)
+	}
+	if snap.maximised {
+		windowUnmaximise(ctx)
+	}
+	if windowSetMinSize != nil {
+		windowSetMinSize(ctx, 1, 1)
+	}
+
+	// 框选所在显示器（相对 region 中心判定），用其 WorkArea 定位并夹紧。
+	ms, _ := captureSystem().Monitors()
+	mon := monitorFor(ms, imgPoint{X: region.X + region.W/2, Y: region.Y + region.H/2})
+	work := mon.WorkArea
+	if work.Empty() {
+		work = mon.Bounds
+	}
+	if work.Empty() {
+		// 拿不到显示器几何：回退全屏 overlay。
+		a.ensureMainWindowVisible()
+		return
+	}
+	var remembered *imgPoint
+	if editorPlacementsLoad != nil {
+		if p, ok := editorPlacementsLoad()[monitorSignature(mon.Bounds)]; ok {
+			remembered = &p
+		}
+	}
+	scale := mon.Scale
+	if scale <= 0 {
+		scale = 1
+	}
+	chromeH := int(float64(captureEditorChromeLogical)*scale + 0.5)
+	r := computeEditorWindowRect(imgW, imgH, work, remembered, chromeH)
+
+	if captureWindowSetPos != nil && !captureWindowSetPos(hwnd, r, true) {
+		log.Printf("截图浮窗几何应用失败，回退全屏 overlay")
+		a.ensureMainWindowVisible()
+		return
+	}
+	a.setWindowHidden(false)
+	log.Printf("截图浮窗已进入：显示器=%s 目标=%+v 图片=%dx%d", monitorSignature(mon.Bounds), r, imgW, imgH)
+}
+
+// exitCaptureEditorWindow 从浮窗恢复主窗原状（幂等）：记录当前位置、关置顶、还原
+// 最小尺寸/最大化/矩形、按快照恢复隐藏。未进入浮窗时直接返回，不做任何窗口操作。
+func (a *App) exitCaptureEditorWindow() {
+	a.mu.Lock()
+	snap := a.editorWindow
+	ctx := a.ctx
+	a.mu.Unlock()
+	if snap == nil {
+		return
+	}
+	// 先摘标记再操作，避免重入时重复恢复。
+	a.mu.Lock()
+	a.editorWindow = nil
+	a.mu.Unlock()
+
+	hwnd := uintptr(0)
+	if captureWindowHwnd != nil {
+		hwnd = captureWindowHwnd()
+	}
+
+	// 记录当前位置（按窗口所在显示器分桶），供下次该显示器复用。
+	if hwnd != 0 && captureWindowRectFn != nil {
+		if r, ok := captureWindowRectFn(hwnd); ok {
+			a.recordEditorPlacement(r)
+		}
+	}
+
+	if hwnd != 0 && captureWindowTopmost != nil {
+		captureWindowTopmost(hwnd, false)
+	}
+	if ctx != nil && windowSetMinSize != nil {
+		windowSetMinSize(ctx, snap.minW, snap.minH)
+	}
+	// 恢复窗口几何/最大化。
+	if ctx != nil {
+		if snap.maximised {
+			windowMaximise(ctx)
+		} else if hwnd != 0 && captureWindowSetPos != nil {
+			captureWindowSetPos(hwnd, editorRect{
+				X: snap.rect.X, Y: snap.rect.Y, W: snap.rect.W, H: snap.rect.H,
+			}, false)
+		}
+	}
+	// 恢复可见性：原本隐藏就重新隐藏，否则显示。
+	if ctx != nil {
+		if snap.hidden {
+			windowHide(ctx)
+			a.setWindowHidden(true)
+		} else {
+			windowShow(ctx)
+			a.setWindowHidden(false)
+		}
+	}
+	log.Printf("截图浮窗已退出：恢复最大化=%v 隐藏=%v 矩形=%+v", snap.maximised, snap.hidden, snap.rect)
+}
+
+// recordEditorPlacement 把当前窗口位置按所在显示器记入位置表并落盘。
+func (a *App) recordEditorPlacement(rect capture.Rect) {
+	if editorPlacementsSave == nil {
+		return
+	}
+	ms, err := captureSystem().Monitors()
+	if err != nil || len(ms) == 0 {
+		return
+	}
+	cx := rect.X + rect.W/2
+	cy := rect.Y + rect.H/2
+	mon := monitorFor(ms, imgPoint{X: cx, Y: cy})
+	if mon.Bounds.W == 0 {
+		return
+	}
+	var table map[string]imgPoint
+	if editorPlacementsLoad != nil {
+		table = editorPlacementsLoad()
+	}
+	if table == nil {
+		table = map[string]imgPoint{}
+	}
+	table[monitorSignature(mon.Bounds)] = imgPoint{X: rect.X - mon.Bounds.X, Y: rect.Y - mon.Bounds.Y}
+	if err := editorPlacementsSave(table); err != nil {
+		log.Printf("截图浮窗位置记忆落盘失败: %v", err)
+	}
+}

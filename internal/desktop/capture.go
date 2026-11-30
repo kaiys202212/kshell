@@ -482,6 +482,7 @@ func (a *App) discardPendingEdit(reason string) {
 	a.captureState = CaptureStateIdle
 	a.captureMu.Unlock()
 	log.Printf("%s：丢弃未确认的截图 seq=%d", reason, p.seq)
+	a.exitCaptureEditorWindow()
 	a.emitCaptureStatus()
 }
 

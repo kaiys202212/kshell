@@ -1,0 +1,212 @@
+//go:build windows
+
+package desktop
+
+import (
+	"context"
+	"testing"
+
+	"github.com/yangk/kshell/internal/capture"
+)
+
+// restoreSeams 重置并返回清理函数，避免用例间串扰。
+func stubEditorSeams(t *testing.T) {
+	t.Helper()
+	origHwnd := captureWindowHwnd
+	origRect := captureWindowRectFn
+	origZoom := captureWindowZoomed
+	origIconic := captureWindowIconic
+	origPos := captureWindowSetPos
+	origTop := captureWindowTopmost
+	origLoad := editorPlacementsLoad
+	origSave := editorPlacementsSave
+	origMonitors := captureSystem
+	origMax := windowMaximise
+	origMin := windowMinimise
+	origUnmin := windowUnminimise
+	origUnmax := windowUnmaximise
+	origSetMin := windowSetMinSize
+	origHide, origShow := windowHide, windowShow
+	origMinimised := windowIsMinimised
+	// 默认认为窗口未最小化，避免真实 runtime 调 ctx 报错。
+	windowIsMinimised = func(context.Context) bool { return false }
+	windowUnmaximise = func(context.Context) {}
+	t.Cleanup(func() {
+		windowIsMinimised = origMinimised
+		windowUnmaximise = origUnmax
+		captureWindowHwnd = origHwnd
+		captureWindowRectFn = origRect
+		captureWindowZoomed = origZoom
+		captureWindowIconic = origIconic
+		captureWindowSetPos = origPos
+		captureWindowTopmost = origTop
+		editorPlacementsLoad = origLoad
+		editorPlacementsSave = origSave
+		captureSystem = origMonitors
+		windowMaximise = origMax
+		windowMinimise = origMin
+		windowUnminimise = origUnmin
+		windowSetMinSize = origSetMin
+		windowHide, windowShow = origHide, origShow
+	})
+}
+
+func TestCaptureWindowStateReads(t *testing.T) {
+	// 必须先构造 App：captureTestApp 会把 captureWindowHwnd 覆盖为返回 0 的桩，
+	// 之后再 stubEditorSeams 覆盖为自己的桩才算数。
+	a, _, _ := editTestApp(t)
+	stubEditorSeams(t)
+	const hwnd = uintptr(0x1234)
+	captureWindowHwnd = func() uintptr { return hwnd }
+	captureWindowZoomed = func(h uintptr) bool { return h == hwnd }
+	captureWindowRectFn = func(h uintptr) (capture.Rect, bool) {
+		return capture.Rect{X: 10, Y: 20, W: 1280, H: 800}, true
+	}
+	a.setWindowHidden(true)
+
+	snap := a.captureWindowState()
+	if !snap.hidden || !snap.maximised {
+		t.Fatalf("snapshot hidden/max 不符: %+v", snap)
+	}
+	if snap.rect.X != 10 || snap.rect.W != 1280 {
+		t.Fatalf("snapshot rect 不符: %+v", snap.rect)
+	}
+	if snap.minW != 960 || snap.minH != 640 {
+		t.Fatalf("snapshot min 不符: %+v", snap)
+	}
+}
+
+func TestEnterExitRestoresSnapshot(t *testing.T) {
+	a, _, _ := editTestApp(t)
+	stubEditorSeams(t)
+	const hwnd = uintptr(0x2222)
+	captureWindowHwnd = func() uintptr { return hwnd }
+	captureSystem = func() capture.Capturer {
+		return fakeCapturer{monitors: []capture.Monitor{{
+			ID: "mon-0", Bounds: capture.Rect{X: 0, Y: 0, W: 1920, H: 1080},
+			WorkArea: capture.Rect{X: 0, Y: 0, W: 1920, H: 1040}, Primary: true, Scale: 1,
+		}}}
+	}
+	var applied []editorRect
+	captureWindowSetPos = func(h uintptr, r editorRect, topmost bool) bool {
+		applied = append(applied, r)
+		return true
+	}
+	var topmostCalls []bool
+	captureWindowTopmost = func(h uintptr, on bool) { topmostCalls = append(topmostCalls, on) }
+	var maximised int
+	windowMaximise = func(context.Context) { maximised++ }
+	windowUnminimise = func(context.Context) {}
+	windowMinimise = func(context.Context) {}
+	windowSetMinSize = func(context.Context, int, int) {}
+	editorPlacementsLoad = func() map[string]imgPoint { return nil }
+	editorPlacementsSave = func(map[string]imgPoint) error { return nil }
+	windowShow = func(context.Context) {}
+	windowHide = func(context.Context) {}
+
+	a.ctx = context.Background()
+	snap := captureWindowSnapshot{
+		hidden: false, maximised: true,
+		rect: capture.Rect{X: 5, Y: 5, W: 1280, H: 800}, minW: 960, minH: 640,
+	}
+	a.enterCaptureEditorWindow(snap, 300, 200, capture.Rect{X: 0, Y: 0, W: 100, H: 100})
+	if len(applied) != 1 {
+		t.Fatalf("enter 应应用一次几何: %v", applied)
+	}
+	if applied[0].W != 300 {
+		t.Fatalf("小图浮窗宽应 1:1=300: %+v", applied[0])
+	}
+	if a.editorWindow == nil {
+		t.Fatal("enter 后应记录快照")
+	}
+
+	a.exitCaptureEditorWindow()
+	if a.editorWindow != nil {
+		t.Fatal("exit 后应清空快照")
+	}
+	if maximised != 1 {
+		t.Fatalf("原最大化应被恢复: maximise 调用 %d 次", maximised)
+	}
+	if len(topmostCalls) == 0 || topmostCalls[len(topmostCalls)-1] != false {
+		t.Fatalf("exit 应关闭置顶: %v", topmostCalls)
+	}
+}
+
+func TestExitIdempotent(t *testing.T) {
+	a, _, _ := editTestApp(t)
+	stubEditorSeams(t)
+	called := 0
+	captureWindowHwnd = func() uintptr { called++; return 0 }
+	// 未进入浮窗：exit 不应触发任何窗口操作。
+	a.exitCaptureEditorWindow()
+	if called != 0 {
+		t.Fatalf("未 enter 时 exit 不应访问窗口: hwnd 调用 %d 次", called)
+	}
+}
+
+func TestExitPersistsPlacement(t *testing.T) {
+	a, _, _ := editTestApp(t)
+	stubEditorSeams(t)
+	const hwnd = uintptr(0x3333)
+	captureWindowHwnd = func() uintptr { return hwnd }
+	captureSystem = func() capture.Capturer {
+		return fakeCapturer{monitors: []capture.Monitor{{
+			ID: "mon-0", Bounds: capture.Rect{X: 0, Y: 0, W: 1920, H: 1080},
+			WorkArea: capture.Rect{X: 0, Y: 0, W: 1920, H: 1040}, Primary: true, Scale: 1,
+		}}}
+	}
+	// 当前窗口停在 (200,150)。
+	captureWindowRectFn = func(h uintptr) (capture.Rect, bool) {
+		return capture.Rect{X: 200, Y: 150, W: 300, H: 200}, true
+	}
+	var saved map[string]imgPoint
+	editorPlacementsSave = func(m map[string]imgPoint) error { saved = m; return nil }
+	editorPlacementsLoad = func() map[string]imgPoint { return map[string]imgPoint{} }
+	captureWindowSetPos = func(uintptr, editorRect, bool) bool { return true }
+	captureWindowTopmost = func(uintptr, bool) {}
+	windowMaximise = func(context.Context) {}
+	windowSetMinSize = func(context.Context, int, int) {}
+	windowShow = func(context.Context) {}
+	windowHide = func(context.Context) {}
+
+	a.ctx = context.Background()
+	a.editorWindow = &captureWindowSnapshot{rect: capture.Rect{X: 0, Y: 0, W: 1280, H: 800}, minW: 960, minH: 640}
+	a.exitCaptureEditorWindow()
+
+	sig := monitorSignature(capture.Rect{X: 0, Y: 0, W: 1920, H: 1080})
+	got, ok := saved[sig]
+	if !ok {
+		t.Fatalf("应记录当前显示器位置, saved=%v", saved)
+	}
+	if got.X != 200 || got.Y != 150 {
+		t.Fatalf("位置偏移不符: %+v", got)
+	}
+}
+
+func TestExitHidesWhenWasHidden(t *testing.T) {
+	a, _, _ := editTestApp(t)
+	stubEditorSeams(t)
+	const hwnd = uintptr(0x4444)
+	captureWindowHwnd = func() uintptr { return hwnd }
+	captureWindowRectFn = func(uintptr) (capture.Rect, bool) { return capture.Rect{}, false }
+	captureWindowTopmost = func(uintptr, bool) {}
+	captureWindowSetPos = func(uintptr, editorRect, bool) bool { return true }
+	editorPlacementsLoad = func() map[string]imgPoint { return nil }
+	editorPlacementsSave = func(map[string]imgPoint) error { return nil }
+	windowSetMinSize = func(context.Context, int, int) {}
+	windowMaximise = func(context.Context) {}
+	var hided, showed int
+	windowHide = func(context.Context) { hided++ }
+	windowShow = func(context.Context) { showed++ }
+	captureSystem = func() capture.Capturer { return fakeCapturer{} }
+
+	a.ctx = context.Background()
+	a.editorWindow = &captureWindowSnapshot{hidden: true, rect: capture.Rect{X: 0, Y: 0, W: 1280, H: 800}, minW: 960, minH: 640}
+	a.exitCaptureEditorWindow()
+	if hided != 1 || showed != 0 {
+		t.Fatalf("原隐藏应在退出后重新隐藏: hide=%d show=%d", hided, showed)
+	}
+	if !a.windowHidden {
+		t.Fatal("windowHidden 标志应被置位")
+	}
+}

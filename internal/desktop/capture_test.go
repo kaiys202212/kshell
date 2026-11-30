@@ -92,7 +92,15 @@ func captureTestApp(t *testing.T, dir string) (*App, *[]string, *sync.Mutex) {
 	origShow, origUnmin := windowShow, windowUnminimise
 	windowShow = func(context.Context) {}
 	windowUnminimise = func(context.Context) {}
-	t.Cleanup(func() { windowShow, windowUnminimise = origShow, origUnmin })
+	// 截图流程会走 enterCaptureEditorWindow；测试进程没有真实主窗，禁止它操作真实
+	// Win32（可能命中用户正在运行的桌面版）。返回 0 句柄即走 ensureMainWindowVisible
+	// 回退（已用上方 no-op 覆盖），不触碰真实窗口。
+	origHwnd := captureWindowHwnd
+	captureWindowHwnd = func() uintptr { return 0 }
+	t.Cleanup(func() {
+		windowShow, windowUnminimise = origShow, origUnmin
+		captureWindowHwnd = origHwnd
+	})
 	a := NewAppWith(Options{
 		Config: config.Config{Capture: config.CaptureConfig{
 			Enabled:         true,
