@@ -108,6 +108,9 @@ func stubRecordDeps(t *testing.T, frameErr error, selectOK bool, bar *fakeStopBa
 
 func recordTestApp(t *testing.T, dir string) *App {
 	t.Helper()
+	origHwnd := captureWindowHwnd
+	captureWindowHwnd = func() uintptr { return 0 }
+	t.Cleanup(func() { captureWindowHwnd = origHwnd })
 	a := NewAppWith(Options{
 		Config: config.Config{Capture: config.CaptureConfig{
 			Enabled:         true,
@@ -147,7 +150,8 @@ func TestGifRecordingStartStop(t *testing.T) {
 	if err := a.StopGifRecording(); err != nil {
 		t.Fatalf("StopGifRecording: %v", err)
 	}
-	waitState(t, a, CaptureStateIdle, 3*time.Second)
+	// 成功后进入 gifpreview（不写剪贴板、不发 done），等用户选择去向。
+	waitState(t, a, CaptureStateGifPreview, 3*time.Second)
 
 	files, _ := os.ReadDir(dir)
 	var gifPath string
@@ -165,14 +169,26 @@ func TestGifRecordingStartStop(t *testing.T) {
 	if fi, err := os.Stat(gifPath); err != nil || fi.Size() == 0 {
 		t.Fatalf("GIF 文件为空: %v", err)
 	}
+	if bar.closed == 0 {
+		t.Fatal("停止条未关闭")
+	}
+	if len(bundle.Files) != 0 {
+		t.Fatalf("预览态不应写剪贴板: %v", bundle.Files)
+	}
+	// 选择「添加到输入框」→ 写剪贴板 + done + 回 idle。
+	res, err := a.CommitGifPreview(DeliverAttach)
+	if err != nil {
+		t.Fatalf("CommitGifPreview: %v", err)
+	}
+	if res.Deliver != DeliverAttach || !res.Copied {
+		t.Fatalf("res=%+v", res)
+	}
+	waitState(t, a, CaptureStateIdle, 2*time.Second)
 	if len(bundle.Files) != 1 || bundle.Files[0] != gifPath {
 		t.Fatalf("剪贴板文件列表 = %v want %s", bundle.Files, gifPath)
 	}
 	if len(bundle.PNG) == 0 || len(bundle.DIB) == 0 {
 		t.Fatal("剪贴板应带头帧 PNG/DIB")
-	}
-	if bar.closed == 0 {
-		t.Fatal("停止条未关闭")
 	}
 	// 录制边框：按选区创建且在收尾时关闭（截图里能看到边界）。
 	if border.region != (capture.Rect{X: 0, Y: 0, W: 32, H: 24}) {
@@ -233,11 +249,13 @@ func TestGifStopBarClampedIntoWorkArea(t *testing.T) {
 		t.Fatalf("停止条越出工作区: bar=%+v work=%+v", bar.rect, work)
 	}
 	_ = a.StopGifRecording()
-	waitState(t, a, CaptureStateIdle, 3*time.Second)
+	waitState(t, a, CaptureStateGifPreview, 3*time.Second)
+	_ = a.CloseGifPreview()
+	waitState(t, a, CaptureStateIdle, 2*time.Second)
 }
 
 // 边框只是视觉提示：创建失败（如颜色键透明设置失败）不得阻断录制，
-// 收尾照常产出 GIF 并回到 idle。
+// 收尾照常产出 GIF 并进入 gifpreview。
 func TestGifRecordingContinuesWhenBorderFails(t *testing.T) {
 	dir := t.TempDir()
 	bar := &fakeStopBar{}
@@ -258,7 +276,7 @@ func TestGifRecordingContinuesWhenBorderFails(t *testing.T) {
 	if err := a.StopGifRecording(); err != nil {
 		t.Fatalf("StopGifRecording: %v", err)
 	}
-	waitState(t, a, CaptureStateIdle, 3*time.Second)
+	waitState(t, a, CaptureStateGifPreview, 3*time.Second)
 
 	files, _ := os.ReadDir(dir)
 	var gifPath string
@@ -276,6 +294,8 @@ func TestGifRecordingContinuesWhenBorderFails(t *testing.T) {
 	if bar.closed == 0 {
 		t.Fatal("停止条未关闭")
 	}
+	_ = a.CloseGifPreview()
+	waitState(t, a, CaptureStateIdle, 2*time.Second)
 }
 
 func TestCaptureGifRegionEmitsSelectingBeforeSelector(t *testing.T) {
@@ -690,7 +710,7 @@ func TestGifRecordingAutoStopsAtLimit(t *testing.T) {
 	if err := a.CaptureGifRegion(); err != nil {
 		t.Fatal(err)
 	}
-	waitState(t, a, CaptureStateIdle, 4*time.Second)
+	waitState(t, a, CaptureStateGifPreview, 4*time.Second)
 	files, _ := os.ReadDir(dir)
 	found := false
 	for _, f := range files {
@@ -701,6 +721,8 @@ func TestGifRecordingAutoStopsAtLimit(t *testing.T) {
 	if !found {
 		t.Fatal("超时自动停止后应生成 GIF")
 	}
+	_ = a.CloseGifPreview()
+	waitState(t, a, CaptureStateIdle, 2*time.Second)
 }
 
 func TestAbortCaptureOnShutdownDeletesPart(t *testing.T) {
@@ -733,6 +755,174 @@ func TestStopGifRecordingRejectsWhenIdle(t *testing.T) {
 	if err := a.StopGifRecording(); !errors.Is(err, errCaptureNotRecording) {
 		t.Fatalf("err = %v", err)
 	}
+}
+
+// 成功录制应进入 gifpreview：不写剪贴板、不发 done/toast，返回结果前完成落盘。
+func TestGifFinishEntersPreviewState(t *testing.T) {
+	dir := t.TempDir()
+	bar := &fakeStopBar{}
+	bundle := stubRecordDeps(t, nil, true, bar, &fakeRegionBorder{})
+	var toasts int
+	origToast := captureToast
+	captureToast = func(string, string) error { toasts++; return nil }
+	t.Cleanup(func() { captureToast = origToast })
+
+	a := recordTestApp(t, dir)
+	var done int
+	a.opts.Emit = func(name string, _ ...any) {
+		if name == "capture:done" {
+			done++
+		}
+	}
+	if err := a.CaptureGifRegion(); err != nil {
+		t.Fatal(err)
+	}
+	waitState(t, a, CaptureStateRecording, 2*time.Second)
+	time.Sleep(200 * time.Millisecond)
+	if err := a.StopGifRecording(); err != nil {
+		t.Fatalf("StopGifRecording: %v", err)
+	}
+	waitState(t, a, CaptureStateGifPreview, 3*time.Second)
+
+	if len(bundle.Files) != 0 || len(bundle.PNG) != 0 {
+		t.Fatalf("预览态不应写剪贴板: %+v", bundle)
+	}
+	if done != 0 {
+		t.Fatalf("预览态不应发 capture:done，got %d", done)
+	}
+	if toasts != 0 {
+		t.Fatalf("预览态不应弹 toast，got %d", toasts)
+	}
+	a.captureMu.Lock()
+	p := a.pendingGifPreview
+	a.captureMu.Unlock()
+	if p == nil || p.res.Kind != "gif" || p.res.Path == "" {
+		t.Fatalf("应存在 GIF 预览单槽: %+v", p)
+	}
+	_ = a.CloseGifPreview()
+	waitState(t, a, CaptureStateIdle, 2*time.Second)
+}
+
+// 提交 attach：写剪贴板 + done（Deliver=attach）+ toast，回 idle。
+func TestCommitGifPreviewAttachEmitsDone(t *testing.T) {
+	dir := t.TempDir()
+	bar := &fakeStopBar{}
+	bundle := stubRecordDeps(t, nil, true, bar, &fakeRegionBorder{})
+
+	a := recordTestApp(t, dir)
+	var doneRes *CaptureResult
+	a.opts.Emit = func(name string, data ...any) {
+		if name == "capture:done" && len(data) > 0 {
+			if r, ok := data[0].(CaptureResult); ok {
+				doneRes = &r
+			}
+		}
+	}
+	if err := a.CaptureGifRegion(); err != nil {
+		t.Fatal(err)
+	}
+	waitState(t, a, CaptureStateRecording, 2*time.Second)
+	time.Sleep(200 * time.Millisecond)
+	_ = a.StopGifRecording()
+	waitState(t, a, CaptureStateGifPreview, 3*time.Second)
+
+	res, err := a.CommitGifPreview(DeliverAttach)
+	if err != nil {
+		t.Fatalf("CommitGifPreview: %v", err)
+	}
+	if res.Deliver != DeliverAttach || !res.Copied {
+		t.Fatalf("res=%+v", res)
+	}
+	if len(bundle.Files) != 1 || bundle.Files[0] != res.Path {
+		t.Fatalf("剪贴板文件=%v want %s", bundle.Files, res.Path)
+	}
+	if doneRes == nil || doneRes.Deliver != DeliverAttach {
+		t.Fatalf("capture:done 应携带 Deliver=attach: %+v", doneRes)
+	}
+	waitState(t, a, CaptureStateIdle, 2*time.Second)
+	a.captureMu.Lock()
+	p := a.pendingGifPreview
+	a.captureMu.Unlock()
+	if p != nil {
+		t.Fatal("提交后应清空预览单槽")
+	}
+}
+
+// 关闭预览：不发 done、不发 toast，回 idle（文件已落盘保留）。
+func TestCloseGifPreviewNoDoneEvent(t *testing.T) {
+	dir := t.TempDir()
+	bar := &fakeStopBar{}
+	stubRecordDeps(t, nil, true, bar, &fakeRegionBorder{})
+	a := recordTestApp(t, dir)
+	var done, toasts int
+	origToast := captureToast
+	captureToast = func(string, string) error { toasts++; return nil }
+	t.Cleanup(func() { captureToast = origToast })
+	a.opts.Emit = func(name string, _ ...any) {
+		switch name {
+		case "capture:done":
+			done++
+		case "capture:error":
+			done += 100 // 不应出现错误事件
+		}
+	}
+	if err := a.CaptureGifRegion(); err != nil {
+		t.Fatal(err)
+	}
+	waitState(t, a, CaptureStateRecording, 2*time.Second)
+	time.Sleep(200 * time.Millisecond)
+	_ = a.StopGifRecording()
+	waitState(t, a, CaptureStateGifPreview, 3*time.Second)
+
+	if err := a.CloseGifPreview(); err != nil {
+		t.Fatalf("CloseGifPreview: %v", err)
+	}
+	waitState(t, a, CaptureStateIdle, 2*time.Second)
+	if done != 0 {
+		t.Fatalf("关闭预览不应发 capture:done/error，got %d", done)
+	}
+	// 文件仍应保留。
+	files, _ := os.ReadDir(dir)
+	gif := 0
+	for _, f := range files {
+		if strings.HasSuffix(f.Name(), ".gif") {
+			gif++
+		}
+	}
+	if gif != 1 {
+		t.Fatalf("关闭预览不应删除 GIF 文件，gif=%d files=%v", gif, files)
+	}
+}
+
+// gifpreview 下录制热键应回报 busy，不打断预览。
+func TestGifPreviewHotkeyBusy(t *testing.T) {
+	dir := t.TempDir()
+	bar := &fakeStopBar{}
+	stubRecordDeps(t, nil, true, bar, &fakeRegionBorder{})
+	a := recordTestApp(t, dir)
+	if err := a.CaptureGifRegion(); err != nil {
+		t.Fatal(err)
+	}
+	waitState(t, a, CaptureStateRecording, 2*time.Second)
+	time.Sleep(150 * time.Millisecond)
+	_ = a.StopGifRecording()
+	waitState(t, a, CaptureStateGifPreview, 3*time.Second)
+
+	errCount := 0
+	a.opts.Emit = func(name string, _ ...any) {
+		if name == "capture:error" {
+			errCount++
+		}
+	}
+	a.onGifHotkey()
+	if a.currentCaptureState() != CaptureStateGifPreview {
+		t.Fatalf("录制热键不应打断 gifpreview，state=%q", a.currentCaptureState())
+	}
+	if errCount != 1 {
+		t.Fatalf("录制热键在 gifpreview 下应回报一次 busy，got %d", errCount)
+	}
+	_ = a.CloseGifPreview()
+	waitState(t, a, CaptureStateIdle, 2*time.Second)
 }
 
 // stubGifWriter 是 gifWriter 测试接缝：可选让 AddFrame 阻塞，用于制造编码滞后；
@@ -839,7 +1029,7 @@ func TestGifManualStopAndTimeout(t *testing.T) {
 	if err := a.StopGifRecording(); err != nil && !errors.Is(err, errCaptureNotRecording) {
 		t.Fatalf("StopGifRecording: %v", err)
 	}
-	waitState(t, a, CaptureStateIdle, 4*time.Second)
+	waitState(t, a, CaptureStateGifPreview, 4*time.Second)
 
 	adds, closes := writer.counts()
 	if adds == 0 {
@@ -848,6 +1038,21 @@ func TestGifManualStopAndTimeout(t *testing.T) {
 	if closes != 1 {
 		t.Fatalf("writer Close 次数 = %d, want 1", closes)
 	}
+	// 预览态：尚未写剪贴板、未发 done。
+	mu.Lock()
+	preDone, preErr, preClip := doneEvents, errEvents, clipEvents
+	mu.Unlock()
+	if preDone != 0 || preClip != 0 {
+		t.Fatalf("预览态不应发 done/写剪贴板：done=%d clip=%d", preDone, preClip)
+	}
+	if preErr != 0 {
+		t.Fatalf("成功停止不应有 capture:error，got %d", preErr)
+	}
+	// 提交去向：写剪贴板 + done 各一次。
+	if _, err := a.CommitGifPreview(DeliverCopy); err != nil {
+		t.Fatalf("CommitGifPreview: %v", err)
+	}
+	waitState(t, a, CaptureStateIdle, 2*time.Second)
 	mu.Lock()
 	gotDone, gotErr, gotClip := doneEvents, errEvents, clipEvents
 	mu.Unlock()
@@ -908,7 +1113,7 @@ func TestGifStopTail(t *testing.T) {
 	// 停止后人为让编码继续阻塞一段时间，媒体结束时间不得随之后移。
 	time.Sleep(150 * time.Millisecond)
 	close(writer.addRelease)
-	waitState(t, a, CaptureStateIdle, 4*time.Second)
+	waitState(t, a, CaptureStateGifPreview, 4*time.Second)
 
 	_, closes := writer.counts()
 	if closes != 1 {
@@ -937,6 +1142,8 @@ func TestGifStopTail(t *testing.T) {
 	if gifCount != 1 {
 		t.Fatalf("GIF 文件数 = %d, want 1（files=%v）", gifCount, files)
 	}
+	_ = a.CloseGifPreview()
+	waitState(t, a, CaptureStateIdle, 2*time.Second)
 }
 
 // failingCapturer 每 every 次抓帧返回一次错误（其余成功），用于制造「抓帧失败」
@@ -1031,7 +1238,7 @@ func TestGifDropAccounting(t *testing.T) {
 	if err := a.StopGifRecording(); err != nil && !errors.Is(err, errCaptureNotRecording) {
 		t.Fatalf("StopGifRecording: %v", err)
 	}
-	waitState(t, a, CaptureStateIdle, 4*time.Second)
+	waitState(t, a, CaptureStateGifPreview, 4*time.Second)
 
 	if stats == nil {
 		t.Fatal("未拿到录制统计（gifStatsHook 未触发）")
@@ -1049,6 +1256,8 @@ func TestGifDropAccounting(t *testing.T) {
 		t.Fatalf("三类之和 = %d 与 dropped = %d 不一致（missed=%d captureErr=%d bp=%d）",
 			sum, stats.dropped, stats.missedSlots, stats.captureErrors, stats.backpressure)
 	}
+	_ = a.CloseGifPreview()
+	waitState(t, a, CaptureStateIdle, 2*time.Second)
 }
 
 // TestGifTimeoutEntersFinalizing 验证超时自动停止也经过 finalizing，与手动停止
@@ -1075,23 +1284,25 @@ func TestGifTimeoutEntersFinalizing(t *testing.T) {
 	if err := a.CaptureGifRegion(); err != nil {
 		t.Fatal(err)
 	}
-	waitState(t, a, CaptureStateIdle, 6*time.Second)
+	waitState(t, a, CaptureStateGifPreview, 6*time.Second)
 
 	mu.Lock()
-	defer mu.Unlock()
 	sawFinalizing := false
 	for _, s := range states {
 		if s == CaptureStateFinalizing {
 			sawFinalizing = true
 		}
 	}
+	mu.Unlock()
 	if !sawFinalizing {
 		t.Fatalf("超时停止应推送 finalizing，实际状态序列 = %v", states)
 	}
+	_ = a.CloseGifPreview()
+	waitState(t, a, CaptureStateIdle, 2*time.Second)
 }
 
 // TestGifRecordingKeepsWindowHiddenDuringRecording 覆盖 I5：录制期间主窗保持隐藏，
-// 收尾时才恢复（且只恢复一次）。之前主窗在框选结束就被显示，若选区覆盖主窗会被录进 GIF。
+// 若选区覆盖主窗会被录进 GIF。收尾后进入预览浮窗，主窗恢复可见（windowHidden=false）。
 func TestGifRecordingKeepsWindowHiddenDuringRecording(t *testing.T) {
 	dir := t.TempDir()
 	bar := &fakeStopBar{}
@@ -1106,7 +1317,19 @@ func TestGifRecordingKeepsWindowHiddenDuringRecording(t *testing.T) {
 	origHide, origShow := windowHide, windowShow
 	windowHide = func(context.Context) { hides++ }
 	windowShow = func(context.Context) { shows++ }
-	t.Cleanup(func() { windowHide, windowShow = origHide, origShow })
+	// 收尾会改造主窗为预览浮窗（enterCaptureEditorWindow）：测试无真实 hwnd 时回退
+	// 全屏 overlay（ensureMainWindowVisible）。预览路径还会走 runtime，无 Wails ctx 需置空。
+	origHwnd := captureWindowHwnd
+	captureWindowHwnd = func() uintptr { return 0 }
+	origMax, origUnmin, origSetMin := windowMaximise, windowUnminimise, windowSetMinSize
+	windowMaximise = func(context.Context) {}
+	windowUnminimise = func(context.Context) {}
+	windowSetMinSize = func(context.Context, int, int) {}
+	t.Cleanup(func() {
+		windowHide, windowShow = origHide, origShow
+		captureWindowHwnd = origHwnd
+		windowMaximise, windowUnminimise, windowSetMinSize = origMax, origUnmin, origSetMin
+	})
 
 	if err := a.CaptureGifRegion(); err != nil {
 		t.Fatal(err)
@@ -1118,11 +1341,16 @@ func TestGifRecordingKeepsWindowHiddenDuringRecording(t *testing.T) {
 	if shows != 0 {
 		t.Fatalf("录制中不得恢复主窗, got %d", shows)
 	}
-	waitState(t, a, CaptureStateIdle, 4*time.Second)
-	if shows != 1 {
-		t.Fatalf("收尾后应恢复主窗一次, got %d", shows)
+	waitState(t, a, CaptureStateGifPreview, 4*time.Second)
+	if shows < 1 {
+		t.Fatalf("进入预览后主窗应恢复可见, got shows=%d", shows)
 	}
 	if a.windowHidden {
-		t.Fatal("收尾后 windowHidden 应为 false")
+		t.Fatal("进入预览后 windowHidden 应为 false")
+	}
+	_ = a.CloseGifPreview()
+	waitState(t, a, CaptureStateIdle, 2*time.Second)
+	if a.windowHidden {
+		t.Fatal("关闭预览后 windowHidden 应为 false")
 	}
 }

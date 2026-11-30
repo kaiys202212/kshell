@@ -222,6 +222,9 @@ func (a *App) abortCaptureOnShutdown() {
 	case CaptureStateEditing:
 		// 退出时正处于编辑浮窗：恢复主窗原状，避免下次启动窗口卡在小尺寸。
 		a.exitCaptureEditorWindow()
+	case CaptureStateGifPreview:
+		// 退出时正处于 GIF 预览浮窗：恢复主窗原状（文件已落盘，无需删除）。
+		a.exitCaptureEditorWindow()
 	case CaptureStateRecording, CaptureStateFinalizing:
 		if rec == nil {
 			return
@@ -781,7 +784,13 @@ func (a *App) finishGif(rec *gifRecording) {
 	a.captureMu.Lock()
 	a.gif = nil
 	a.captureMu.Unlock()
-	defer a.setCaptureState(CaptureStateIdle)
+	// 成功进入预览浮窗时状态应停在 gifpreview，其余（失败/中止）收口回 idle。
+	enteredPreview := false
+	defer func() {
+		if !enteredPreview {
+			a.setCaptureState(CaptureStateIdle)
+		}
+	}()
 
 	// 测试接缝：此时两个 goroutine 均已 join，统计字段可安全读取。
 	if gifStatsHook != nil {
@@ -817,29 +826,19 @@ func (a *App) finishGif(rec *gifRecording) {
 		res.Bytes = fi.Size()
 	}
 
-	bundle := ClipboardBundle{Files: []string{rec.outPath}}
-	if rec.first != nil {
-		if pm, err := encodePNGBestSpeed(rec.first); err == nil {
-			bundle.PNG = pm
-			bundle.DIB = buildDIB(rec.first)
-		}
-	}
-	if err := clipboardWrite(bundle); err != nil {
-		log.Printf("GIF 写剪贴板失败（文件已保留）: %v", err)
-	} else {
-		res.Copied = true
-	}
-
-	log.Printf("GIF 录制完成 %dx%d 帧=%d 丢帧=%d（跳过槽位=%d 抓帧失败=%d 背压=%d）耗时=%dms 字节=%d 已复制=%v 路径=%q",
+	log.Printf("GIF 录制完成 %dx%d 帧=%d 丢帧=%d（跳过槽位=%d 抓帧失败=%d 背压=%d）耗时=%dms 字节=%d 路径=%q",
 		res.Width, res.Height, res.Frames, res.Dropped,
 		rec.missedSlots, rec.captureErrors, rec.backpressure,
-		res.DurationMs, res.Bytes, res.Copied, res.Path)
-	// 成功事件统一经 emitCaptureDone：校验 Path 契约并记录最近结果；校验失败
-	// 不得再发成功 toast/done，按失败收口（文件保留在磁盘，用户仍可手动打开）。
-	if err := a.emitCaptureDone(res); err != nil {
+		res.DurationMs, res.Bytes, res.Path)
+
+	// 成功：不立即写剪贴板/发 done/toast，改为进入预览浮窗等待用户选择去向。
+	// 先校验结果路径契约（授权 ReadCaptureData 预览与后续落盘一致性），失败按失败收口。
+	if err := a.validateCaptureResultPath(res); err != nil {
 		log.Printf("GIF 结果路径校验失败: %v", err)
 		a.reportCaptureError("gif", err)
 		return
 	}
-	_ = captureToast(applang.T("toast.gif_saved"), filepath.Base(res.Path))
+	if a.enterGifPreview(res, rec.region) {
+		enteredPreview = true
+	}
 }

@@ -60,11 +60,9 @@ var (
 // revealCaptureOS 是 RevealCapture 的系统定位接缝（单测替换，避免真开资源管理器）。
 var revealCaptureOS = revealInOS
 
-// emitCaptureDone 是成功结果的统一出口：校验 Path 为非空绝对路径且是存在的
-// 可读文件，规范化后记录为「最近结果」再推送 capture:done。任何成功路径
-//（截图同步 API、GIF 收尾）都必须经此，保证前端拿到的 Path 一定可读且可授权
-// 预览/定位；校验失败不得再发成功事件。
-func (a *App) emitCaptureDone(res CaptureResult) error {
+// validateCaptureResultPath 校验并规范化 res.Path：非空绝对路径且是存在的可读
+// 文件，成功时把 res.Path 改为规范化的绝对路径。不推送事件、不记录最近结果。
+func validateCaptureResultPath(res *CaptureResult) error {
 	raw := strings.TrimSpace(res.Path)
 	if raw == "" {
 		return errCaptureResultUnavailable
@@ -78,6 +76,23 @@ func (a *App) emitCaptureDone(res CaptureResult) error {
 		return fmt.Errorf("%w|产物不是可读文件", errCaptureResultUnavailable)
 	}
 	res.Path = filepath.Clean(abs)
+	return nil
+}
+
+// validateCaptureResultPath 方法包装（供收尾链路调用）。
+func (a *App) validateCaptureResultPath(res CaptureResult) error {
+	r := res
+	return validateCaptureResultPath(&r)
+}
+
+// emitCaptureDone 是成功结果的统一出口：校验 Path 为非空绝对路径且是存在的
+// 可读文件，规范化后记录为「最近结果」再推送 capture:done。任何成功路径
+//（截图同步 API、编辑器提交、GIF 预览提交）都必须经此，保证前端拿到的 Path 一定
+// 可读且可授权预览/定位；校验失败不得再发成功事件。
+func (a *App) emitCaptureDone(res CaptureResult) error {
+	if err := validateCaptureResultPath(&res); err != nil {
+		return err
+	}
 	a.captureMu.Lock()
 	a.lastCapturePath = res.Path
 	a.captureMu.Unlock()
@@ -483,6 +498,9 @@ func (a *App) onScreenshotHotkey() {
 		// 编辑器里的标注还没确认，按热键视为「重新截一张」：丢弃当前待编辑图
 		// 再进框选，与「框选中再按热键=取消」的语义保持一致。
 		a.discardPendingEdit("截图热键")
+	case CaptureStateGifPreview:
+		// GIF 预览中按截图热键：丢弃当前预览并重新框选（与 editing 一致）。
+		a.discardGifPreview("截图热键")
 	}
 	if err := a.CaptureScreenshotRegion(); err != nil {
 		log.Printf("热键区域截图入口失败: %v", err)

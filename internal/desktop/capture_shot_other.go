@@ -31,3 +31,9 @@ func (a *App) grabScreenshot(cfg config.CaptureConfig, rect capture.Rect) ([]byt
 func (a *App) finishScreenshot(cfg config.CaptureConfig, pngBytes []byte, img image.Image, start time.Time) (CaptureResult, error) {
 	return CaptureResult{}, capture.ErrUnsupported
 }
+
+// finishScreenshotDeliver 非 Windows 空实现：编辑态提交（带去向）与 Windows 共用，
+// 仅为跨平台编译保持签名一致。
+func (a *App) finishScreenshotDeliver(cfg config.CaptureConfig, pngBytes []byte, img image.Image, start time.Time, deliver string) (CaptureResult, error) {
+	return CaptureResult{}, capture.ErrUnsupported
+}

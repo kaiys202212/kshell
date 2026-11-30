@@ -280,6 +280,9 @@ type App struct {
 	// 只保留最新一张：新截图覆盖旧的，旧 seq 立即失效，避免过期页面写盘。
 	pendingShot    *pendingScreenshotEdit
 	pendingShotSeq uint64
+	// pendingGifPreview 是已落盘、等待用户在预览浮窗选择去向的 GIF（内存单槽，
+	// nil = 无）；captureMu 保护。新录制覆盖旧的。
+	pendingGifPreview *gifPreview
 }
 
 // NewApp 创建绑定对象；真实依赖延迟到 Startup 装配（包级初始化时还拿不到用户目录）。
