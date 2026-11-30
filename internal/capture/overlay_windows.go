@@ -54,9 +54,8 @@ const (
 	wmRButtonUp       = 0x0205
 	wmDisplayChange   = 0x007E
 	vkEscape          = 0x1B
-	stopBarTimerID    = 1
-	overlayHintPad    = 6
-	wdaExcludeCapture = 0x11
+	stopBarTimerID = 1
+	overlayHintPad = 6
 )
 
 var postWindowClose = func(hwnd uintptr) {
@@ -101,7 +100,6 @@ var (
 	procSetTimer2                = modUser32.NewProc("SetTimer")
 	procKillTimer2               = modUser32.NewProc("KillTimer")
 	procSetLayeredWindowAttrs    = modUser32.NewProc("SetLayeredWindowAttributes")
-	procSetWindowDisplayAffinity = modUser32.NewProc("SetWindowDisplayAffinity")
 	procBeginPaint2              = modUser32.NewProc("BeginPaint")
 	procEndPaint2                = modUser32.NewProc("EndPaint")
 	procDrawTextW2               = modUser32.NewProc("DrawTextW")
@@ -548,8 +546,9 @@ func (b *stopBar) loop(ready chan<- error) {
 	stopBarMu.Lock()
 	stopBars[hwnd] = b
 	stopBarMu.Unlock()
-	// 优先从抓屏中排除（Win10 2004+）；失败则依赖位置/掩码兜底。
-	procSetWindowDisplayAffinity.Call(hwnd, wdaExcludeCapture)
+	// 不设置显示亲和性（保持 WDA_NONE）：停止条必须在远程桌面 / 投屏 / 游戏串流
+	// 等抓屏端可见，否则用户录制时看不到停止按钮与计时器。它「不进 GIF」由
+	// maskStopBar 在停止条与选区相交时逐帧涂黑兜底，无需把窗口从抓屏中排除。
 	// 创建后再显式顶一次：wsExTopmost 在部分多屏/全屏应用组合下不足以稳定置顶。
 	procSetWindowPos2.Call(hwnd, hwndTopmost, 0, 0, 0, 0,
 		swpNoMove|swpNoSize|swpNoActivate|swpShowWindow)

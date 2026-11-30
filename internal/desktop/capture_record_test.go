@@ -1354,3 +1354,44 @@ func TestGifRecordingKeepsWindowHiddenDuringRecording(t *testing.T) {
 		t.Fatal("关闭预览后 windowHidden 应为 false")
 	}
 }
+
+// 停止条与选区相交时必须逐帧涂黑：这是移除 WDA 后「停止条不进 GIF」的唯一保证。
+// 一旦这条兜底被删/改坏，录制画面就会出现停止条残影。
+func TestMaskStopBarBlackensOverlap(t *testing.T) {
+	region := capture.Rect{X: 100, Y: 100, W: 80, H: 60}
+	newFrame := func() *image.RGBA {
+		img := image.NewRGBA(image.Rect(0, 0, region.W, region.H))
+		for i := range img.Pix {
+			img.Pix[i] = 200
+		}
+		return img
+	}
+
+	// 停止条部分侵入选区：仅相交区域被涂黑，其余保持不变。
+	img := newFrame()
+	bar := capture.Rect{X: 120, Y: 130, W: 40, H: 20} // 帧内坐标：x[20,60) y[30,50)
+	maskStopBar(img, region, bar)
+
+	for y := 0; y < region.H; y++ {
+		for x := 0; x < region.W; x++ {
+			i := y*img.Stride + x*4
+			insideBar := x >= 20 && x < 60 && y >= 30 && y < 50
+			if insideBar {
+				if img.Pix[i] != 0 || img.Pix[i+1] != 0 || img.Pix[i+2] != 0 {
+					t.Fatalf("相交区 (%d,%d) 未涂黑: %v", x, y, img.Pix[i:i+3])
+				}
+			} else if img.Pix[i] != 200 {
+				t.Fatalf("相交区外 (%d,%d) 被误改: %d", x, y, img.Pix[i])
+			}
+		}
+	}
+
+	// 停止条完全在选区外：整帧不得被改动。
+	img = newFrame()
+	maskStopBar(img, region, capture.Rect{X: 0, Y: 0, W: 40, H: 20})
+	for i := range img.Pix {
+		if img.Pix[i] != 200 {
+			t.Fatalf("停止条不在选区内时帧被改动，idx=%d val=%d", i, img.Pix[i])
+		}
+	}
+}

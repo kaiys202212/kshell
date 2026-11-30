@@ -13,8 +13,9 @@ import (
 )
 
 // 录制期间常驻边框：单窗口 + 颜色键透明，只画选区外沿的四条环带。
-// 双重保证不入镜：①环带全部位于选区之外（抓取矩形不含边框）；
-// ②SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE) 优先把窗口整个排除。
+// 环带全部位于选区之外（抓取矩形不含边框），因此不会进入抓取帧，无需掩码兜底。
+// 注意：不要设置 WDA_EXCLUDEFROMCAPTURE——那会把边框从抓屏/串流端整体隐藏，
+// 用户在远程桌面/投屏/游戏串流下录制时就看不到这圈边界。
 
 const (
 	lwaColorKey     = 0x1
@@ -133,10 +134,6 @@ func (b *regionBorder) loop(ready chan<- error) {
 		procDestroyWindow2.Call(hwnd)
 		ready <- fmt.Errorf("%w|设置边框透明失败: %v", ErrCaptureFailed, err)
 		return
-	}
-	// 优先从抓屏中排除（Win10 2004+）；失败时红环仍在选区外，不会入镜。
-	if r, _, err := procSetWindowDisplayAffinity.Call(hwnd, wdaExcludeCapture); r == 0 {
-		log.Printf("录制边框无法从抓屏中排除（回落到环带在选区外）: %v", err)
 	}
 	// 就绪前先同步画完首帧：分层窗口未绘制时可能以黑色合成，
 	// 若直接进入录制会闪一帧黑框。

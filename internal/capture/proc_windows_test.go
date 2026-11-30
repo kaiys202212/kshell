@@ -20,7 +20,6 @@ func TestWin32ProcsResolve(t *testing.T) {
 		{"user32.dll", procDrawTextW2},
 		{"user32.dll", procBeginPaint2},
 		{"user32.dll", procEndPaint2},
-		{"user32.dll", procSetWindowDisplayAffinity},
 		{"user32.dll", procEnumDisplayMonitors},
 		{"user32.dll", procGetMonitorInfoW},
 		{"user32.dll", procGetCursorPos},
