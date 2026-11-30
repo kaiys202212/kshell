@@ -216,6 +216,9 @@ type App struct {
 	// editorShowTimer 是兜底显示定时器。二者均由 mu 保护。
 	editorShowPending bool
 	editorShowTimer   *time.Timer
+	// editorShowSince 是进入浮窗（置待显示）的时刻：显示时打印「进入→显示」耗时，
+	// 供 ~/.kshell/logs/desktop.log 定标前端拉图/解码的真实水位。mu 保护。
+	editorShowSince time.Time
 	// editorWinMu 串行化浮窗的进入/显示/退出：show（前端 ready 或兜底定时器）
 	// 与 exit（提交/取消/热键）来自不同 goroutine，必须保证「显示」不会落在
 	// 「恢复几何并隐藏」之后（否则已取消的预览会把主窗重新亮出来）。

@@ -3130,7 +3130,10 @@ export async function captureEditorReady(): Promise<void> {
       done = true;
       resolve();
     };
-    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(finish);
+    if (typeof requestAnimationFrame === 'function') {
+      // rAF 回调只代表下一帧开始，再等一个宏任务确保提交的 DOM 已渲染。
+      requestAnimationFrame(() => setTimeout(finish, 0));
+    }
     setTimeout(finish, 50);
   });
   await a.CaptureEditorReady();

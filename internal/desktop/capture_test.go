@@ -1192,3 +1192,89 @@ func TestPushRecentCaptureBounded(t *testing.T) {
 		t.Fatalf("截断后仍应最新在前: %q", list[0])
 	}
 }
+
+// 截图成功进入浮窗后必须保持隐藏：不得再走 doRestore() 在旧几何上显示主窗，
+// 直到前端编辑器挂载完成调 CaptureEditorReady 才显示（消除「闪一下变小」）。
+func TestScreenshotFlowWaitsForEditorReadyBeforeShow(t *testing.T) {
+	dir := t.TempDir()
+	stubCapture(t, fakeCapturer{monitors: monPrimary(), pos: image.Pt(5, 5)}, nil, nil)
+	a, _, _ := captureTestApp(t, dir)
+	a.ctx = context.Background()
+	a.opts.Config.Capture.HideWindow = true
+	a.setWindowHidden(false)
+	stubEditorSeams(t)
+
+	// 真实主窗路径：句柄/几何/最小尺寸接缝全部注入，避免触碰真实 Win32。
+	const hwnd = uintptr(0xA001)
+	captureWindowHwnd = func() uintptr { return hwnd }
+	captureWindowZoomed = func(uintptr) bool { return true }
+	captureWindowIconic = func(uintptr) bool { return false }
+	captureWindowRectFn = func(uintptr) (capture.Rect, bool) {
+		return capture.Rect{X: 0, Y: 0, W: 1280, H: 800}, true
+	}
+	captureWindowClearMaximised = func(uintptr) bool { return true }
+	captureWindowTopmost = func(uintptr, bool) {}
+	editorPlacementsLoad = func() map[string]imgPoint { return nil }
+	editorPlacementsSave = func(map[string]imgPoint) error { return nil }
+	windowSetMinSize = func(context.Context, int, int) {}
+
+	var mu sync.Mutex
+	var shows, maximises int
+	var showFlags []bool
+	windowShow = func(context.Context) { mu.Lock(); shows++; mu.Unlock() }
+	windowHide = func(context.Context) {}
+	windowMaximise = func(context.Context) { mu.Lock(); maximises++; mu.Unlock() }
+	captureWindowSetPos = func(_ uintptr, _ editorRect, _, show bool) bool {
+		mu.Lock()
+		showFlags = append(showFlags, show)
+		mu.Unlock()
+		return true
+	}
+
+	origSel := captureSelectRegion
+	captureSelectRegion = func(context.Context, capture.Rect, string) (capture.Rect, bool, error) {
+		return capture.Rect{X: 0, Y: 0, W: 10, H: 10}, true, nil
+	}
+	t.Cleanup(func() { captureSelectRegion = origSel })
+
+	if err := a.CaptureScreenshotRegion(); err != nil {
+		t.Fatalf("CaptureScreenshotRegion: %v", err)
+	}
+	waitState(t, a, CaptureStateEditing, 3*time.Second)
+
+	mu.Lock()
+	if shows != 0 {
+		mu.Unlock()
+		t.Fatalf("前端未就绪不得显示主窗: show=%d", shows)
+	}
+	if len(showFlags) != 1 || showFlags[0] {
+		mu.Unlock()
+		t.Fatalf("enter 定位必须 show=false: %v", showFlags)
+	}
+	mu.Unlock()
+
+	a.CaptureEditorReady()
+	mu.Lock()
+	got := shows
+	mu.Unlock()
+	if got != 1 {
+		t.Fatalf("ready 后应显示一次: show=%d", got)
+	}
+
+	a.captureMu.Lock()
+	var seq uint64
+	if a.pendingShot != nil {
+		seq = a.pendingShot.seq
+	}
+	a.captureMu.Unlock()
+	if seq != 0 {
+		_ = a.CancelScreenshotEdit(seq)
+	}
+	// 用户要求：最大化状态下截图 → 取消预览 → 主窗仍最大化。
+	mu.Lock()
+	got = maximises
+	mu.Unlock()
+	if got != 1 {
+		t.Fatalf("取消预览应恢复最大化: maximise=%d", got)
+	}
+}

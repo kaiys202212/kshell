@@ -1395,3 +1395,99 @@ func TestMaskStopBarBlackensOverlap(t *testing.T) {
 		}
 	}
 }
+
+// 录制结束进入预览前不得恢复主窗（旧 restoreWindow 会在最大化几何上闪一下）：
+// 全程隐藏到前端就绪；关闭预览后按「录制前是否可见」决定显示主窗还是回托盘。
+func TestGifPreviewWaitsForEditorReady(t *testing.T) {
+	cases := []struct {
+		name          string
+		visibleBefore bool
+	}{
+		{"visible_before", true},
+		{"tray_before", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			bar := &fakeStopBar{}
+			stubRecordDeps(t, nil, true, bar, &fakeRegionBorder{})
+			a := recordTestApp(t, dir)
+			a.ctx = context.Background()
+			a.opts.Config.Capture.HideWindow = true
+			a.setWindowHidden(!tc.visibleBefore)
+			stubEditorSeams(t)
+
+			const hwnd = uintptr(0xB001)
+			captureWindowHwnd = func() uintptr { return hwnd }
+			captureWindowZoomed = func(uintptr) bool { return false }
+			captureWindowIconic = func(uintptr) bool { return false }
+			captureWindowRectFn = func(uintptr) (capture.Rect, bool) {
+				return capture.Rect{X: 0, Y: 0, W: 1280, H: 800}, true
+			}
+			captureWindowClearMaximised = func(uintptr) bool { return true }
+			captureWindowSetPos = func(uintptr, editorRect, bool, bool) bool { return true }
+			captureWindowTopmost = func(uintptr, bool) {}
+			editorPlacementsLoad = func() map[string]imgPoint { return nil }
+			editorPlacementsSave = func(map[string]imgPoint) error { return nil }
+			windowSetMinSize = func(context.Context, int, int) {}
+
+			var mu sync.Mutex
+			var shows, hides int
+			windowShow = func(context.Context) { mu.Lock(); shows++; mu.Unlock() }
+			windowHide = func(context.Context) { mu.Lock(); hides++; mu.Unlock() }
+
+			if err := a.CaptureGifRegion(); err != nil {
+				t.Fatal(err)
+			}
+			waitState(t, a, CaptureStateRecording, 2*time.Second)
+			time.Sleep(200 * time.Millisecond)
+			if err := a.StopGifRecording(); err != nil {
+				t.Fatalf("StopGifRecording: %v", err)
+			}
+			waitState(t, a, CaptureStateGifPreview, 3*time.Second)
+
+			mu.Lock()
+			got := shows
+			mu.Unlock()
+			if got != 0 {
+				t.Fatalf("进入预览前不得恢复主窗（restoreWindow 不应被调用）: show=%d", got)
+			}
+			a.mu.Lock()
+			pending := a.editorShowPending
+			a.mu.Unlock()
+			if !pending {
+				t.Fatal("进入预览后应处于待前端就绪状态")
+			}
+
+			a.CaptureEditorReady()
+			mu.Lock()
+			got = shows
+			mu.Unlock()
+			if got != 1 {
+				t.Fatalf("ready 后应显示一次: show=%d", got)
+			}
+
+			_ = a.CloseGifPreview()
+			waitState(t, a, CaptureStateIdle, 2*time.Second)
+
+			mu.Lock()
+			finalShows, finalHides := shows, hides
+			mu.Unlock()
+			if tc.visibleBefore {
+				if finalShows != 2 {
+					t.Fatalf("录制前可见：关闭预览应再次显示主窗: show=%d", finalShows)
+				}
+				if a.windowHidden {
+					t.Fatal("录制前可见：关闭预览后 windowHidden 应为 false")
+				}
+			} else {
+				if finalShows != 1 {
+					t.Fatalf("录制前在托盘：关闭预览不得显示主窗: show=%d", finalShows)
+				}
+				if finalHides == 0 || !a.windowHidden {
+					t.Fatalf("录制前在托盘：关闭预览应收回托盘: hides=%d hidden=%v", finalHides, a.windowHidden)
+				}
+			}
+		})
+	}
+}

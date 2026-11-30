@@ -38,8 +38,8 @@ const (
 	swpShowWindow   = 0x0040
 	editorStateFile = "capture_editor_window.json"
 
-	gwlStyle   = ^uintptr(0) - 15 // GWL_STYLE = -16
-	wsMaximize = 0x01000000       // WS_MAXIMIZE
+	gwlStyle   = ^uintptr(15) // GWL_STYLE = -16（补码，低 32 位 0xFFFFFFF0）
+	wsMaximize = 0x01000000   // WS_MAXIMIZE
 )
 
 func init() {

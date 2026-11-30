@@ -27,6 +27,17 @@ function isExpired(e: unknown): boolean {
   return raw.includes('err.capture.preview_expired');
 }
 
+// preloadGif 预解码 GIF（data URL）：预览挂载时已有首帧可画，避免先亮出一帧空舞台。
+// 解码失败不阻塞预览（后端兜底定时器仍会显示窗口）。
+async function preloadGif(src: string): Promise<void> {
+  if (typeof Image === 'undefined') return;
+  const img = new Image();
+  img.src = src;
+  if (typeof img.decode === 'function') {
+    await img.decode().catch(() => {});
+  }
+}
+
 export default function CapturePreviewHost() {
   const notify = useAppStore((s) => s.notify);
   const [preview, setPreview] = useState<PreviewState | null>(null);
@@ -40,7 +51,9 @@ export default function CapturePreviewHost() {
           setPreview({ res, src: null });
           return;
         }
-        setPreview({ res, src: `data:${bytes.Mime};base64,${bytes.Base64}` });
+        const src = `data:${bytes.Mime};base64,${bytes.Base64}`;
+        await preloadGif(src);
+        setPreview({ res, src });
       } catch (e) {
         notify(backendError(e), 'error');
         // 拉不到数据时后端仍在 gifpreview，关掉避免卡住后续录制。

@@ -62,7 +62,8 @@ var (
 
 // captureEditorShowFallback 是前端未回调 CaptureEditorReady 时的兜底显示延迟：
 // 前端异常时窗口不能永远不出现，最坏退化为「稍晚出现」（旧行为）。
-var captureEditorShowFallback = 1200 * time.Millisecond
+// 留足大图（4K PNG base64 传输 + 解码）的时间，避免抢在渲染完成前显示旧界面。
+var captureEditorShowFallback = 3 * time.Second
 
 // monitorSignature 返回显示器的稳定签名："WxH+X+Y"。
 // 按几何而非枚举序号，显示器布局变化时旧键自然失配，位置记忆自动回退居中。
@@ -219,20 +220,28 @@ func (a *App) enterCaptureEditorWindow(snap captureWindowSnapshot, imgW, imgH in
 	ctx := a.ctx
 	a.mu.Unlock()
 
+	// fallbackFullscreen 回退到旧的全屏 overlay：取消「待就绪」并立刻显示主窗，
+	// 保证编辑器/预览至少可见。
+	fallbackFullscreen := func() bool {
+		a.cancelCaptureEditorShow()
+		a.ensureMainWindowVisible()
+		return false
+	}
+
 	hwnd := uintptr(0)
 	if captureWindowHwnd != nil {
 		hwnd = captureWindowHwnd()
 	}
 	if ctx == nil || hwnd == 0 {
 		// 取不到窗口（测试/异常）：回退旧行为，保证编辑器至少可见。
-		a.ensureMainWindowVisible()
-		return false
+		return fallbackFullscreen()
 	}
 
 	// 记录快照：无论后续几何是否成功，exit 都按它恢复。
 	a.mu.Lock()
 	a.editorWindow = &snap
 	a.editorShowPending = true
+	a.editorShowSince = time.Now()
 	a.mu.Unlock()
 
 	// 解除最小化/最大化：最大化窗口 SetWindowPos 不会缩小，必须先还原。
@@ -241,8 +250,11 @@ func (a *App) enterCaptureEditorWindow(snap captureWindowSnapshot, imgW, imgH in
 	if snap.minimised {
 		windowUnminimise(ctx)
 	}
-	if snap.maximised && !(captureWindowClearMaximised != nil && captureWindowClearMaximised(hwnd)) {
-		windowUnmaximise(ctx)
+	if snap.maximised {
+		if captureWindowClearMaximised == nil || !captureWindowClearMaximised(hwnd) {
+			log.Printf("隐藏态清 WS_MAXIMIZE 失败，回落 Wails Unmaximise（可能闪一下）")
+			windowUnmaximise(ctx)
+		}
 	}
 	// 上面两步都可能让窗口重新可见（Wails Restore 内部 ShowWindow），统一再收起：
 	// 几何改动与前端渲染完成前主窗必须不可见。
@@ -261,8 +273,7 @@ func (a *App) enterCaptureEditorWindow(snap captureWindowSnapshot, imgW, imgH in
 	}
 	if work.Empty() {
 		// 拿不到显示器几何：回退全屏 overlay。
-		a.ensureMainWindowVisible()
-		return false
+		return fallbackFullscreen()
 	}
 	var remembered *imgPoint
 	if editorPlacementsLoad != nil {
@@ -282,8 +293,7 @@ func (a *App) enterCaptureEditorWindow(snap captureWindowSnapshot, imgW, imgH in
 	// show=false：只定位，保持隐藏；等前端就绪再显示。
 	if captureWindowSetPos != nil && !captureWindowSetPos(hwnd, r, true, false) {
 		log.Printf("截图浮窗几何应用失败，回退全屏 overlay")
-		a.ensureMainWindowVisible()
-		return false
+		return fallbackFullscreen()
 	}
 	a.scheduleCaptureEditorShow()
 	log.Printf("截图浮窗已进入（隐藏待就绪）：显示器=%s 目标=%+v 图片=%dx%d", monitorSignature(mon.Bounds), r, imgW, imgH)
@@ -332,6 +342,7 @@ func (a *App) showCaptureEditorWindow() {
 	a.editorShowPending = false
 	t := a.editorShowTimer
 	a.editorShowTimer = nil
+	since := a.editorShowSince
 	ctx := a.ctx
 	a.mu.Unlock()
 	if t != nil {
@@ -342,7 +353,11 @@ func (a *App) showCaptureEditorWindow() {
 	}
 	windowShow(ctx)
 	a.setWindowHidden(false)
-	log.Printf("截图浮窗已显示")
+	if since.IsZero() {
+		log.Printf("截图浮窗已显示")
+	} else {
+		log.Printf("截图浮窗已显示（进入→显示 %s）", time.Since(since).Round(time.Millisecond))
+	}
 }
 
 // CaptureEditorReady 由前端在编辑器/录制预览挂载完成后调用：窗口到这时才显示，

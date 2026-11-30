@@ -88,6 +88,9 @@ type gifRecording struct {
 
 	// restoreWindow 恢复主窗（录制全程保持隐藏，收尾时调用；nil 表示无需恢复）。
 	restoreWindow func()
+	// windowVisibleBefore 记录录制开始时主窗是否可见：关闭 GIF 预览后据此决定
+	// 显示主窗还是回托盘（托盘热键录制的窗口本来就隐藏，不能把它唤到前台）。
+	windowVisibleBefore bool
 }
 
 // fail 记录首个错误（并发安全；后续错误不覆盖首个）。
@@ -262,6 +265,11 @@ func (a *App) onGifHotkey() {
 // 主窗必须保持隐藏到录制收尾（设计决策 8「入口隐藏」）：成功时恢复动作移交
 // finishGif，失败/取消则由本函数 defer 恢复，避免录进 kshell 自身。
 func (a *App) gifSelectFlow(ctx context.Context, cfg config.CaptureConfig) {
+	// 记录录制开始时主窗是否可见：决定关闭 GIF 预览后显示主窗还是回托盘
+	//（托盘热键录制的窗口原本就隐藏，hideForCapture 是 no-op）。
+	a.mu.Lock()
+	windowVisibleBefore := !a.windowHidden
+	a.mu.Unlock()
 	restore := a.hideForCapture(cfg)
 	finished := false
 	defer func() {
@@ -307,7 +315,7 @@ func (a *App) gifSelectFlow(ctx context.Context, cfg config.CaptureConfig) {
 	if !ok || region.Empty() {
 		return
 	}
-	if err := a.startGifRecording(ctx, cfg, region, ms, restore); err != nil {
+	if err := a.startGifRecording(ctx, cfg, region, ms, restore, windowVisibleBefore); err != nil {
 		// 提交回滚时 ctx.Err 可能尚未落地，用户取消必须静默；其它真实错误照常通知。
 		if errors.Is(err, context.Canceled) || a.captureSelectionCanceled() {
 			return
@@ -503,7 +511,7 @@ func (a *App) abortScreenshot(err error) {
 // startGifRecording 建立文件/编码器/停止条并启动采集循环。
 // restore 移交录制会话负责（成功时由 finishGif 调用）；失败路径由
 // gifSelectFlow 的 defer 统一恢复，此处不回滚，避免重复恢复。
-func (a *App) startGifRecording(ctx context.Context, cfg config.CaptureConfig, region capture.Rect, ms []capture.Monitor, restore func()) error {
+func (a *App) startGifRecording(ctx context.Context, cfg config.CaptureConfig, region capture.Rect, ms []capture.Monitor, restore func(), windowVisibleBefore bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -522,8 +530,9 @@ func (a *App) startGifRecording(ctx context.Context, cfg config.CaptureConfig, r
 		limit:         time.Duration(cfg.GIF.MaxSeconds) * time.Second,
 		stopCh:        make(chan struct{}),
 		done:          make(chan struct{}),
-		outPath:       filepath.Join(dir, "rec-"+ts.Format("20060102-150405.000")+".gif"),
-		restoreWindow: restore,
+		outPath:             filepath.Join(dir, "rec-"+ts.Format("20060102-150405.000")+".gif"),
+		restoreWindow:       restore,
+		windowVisibleBefore: windowVisibleBefore,
 	}
 	rec.partPath = rec.outPath + ".part"
 
@@ -776,6 +785,25 @@ func maskStopBar(img *image.RGBA, region, bar capture.Rect) {
 	}
 }
 
+// captureOverlayCloseTimeout 是收尾时等待覆盖层关闭的上限。
+const captureOverlayCloseTimeout = 500 * time.Millisecond
+
+// closeOverlayBounded 有界关闭录制覆盖层（停止条/边框）：Close 会等窗口消息循环
+// 退出，消息泵异常时会永久阻塞。超时后放弃等待并记日志——预览浮窗是 topmost，
+// 会盖住残留窗口，用户的后续操作不受影响。
+func closeOverlayBounded(name string, closeFn func()) {
+	done := make(chan struct{})
+	go func() {
+		closeFn()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(captureOverlayCloseTimeout):
+		log.Printf("%s 关闭超时，放弃等待（窗口可能残留）", name)
+	}
+}
+
 // finishGif 收尾：关闭停止条、重命名、剪贴板、通知、状态复位。
 // 主窗保持隐藏到预览就绪：成功进入预览浮窗后由 CaptureEditorReady / 兜底定时器显示，
 // 提前恢复会让用户在旧几何（最大化）上看到「闪一下变小」；失败/中止路径由 defer 恢复。
@@ -786,15 +814,6 @@ func (a *App) finishGif(rec *gifRecording) {
 			rec.restoreWindow = nil
 		}
 	}
-	if rec.bar != nil {
-		rec.bar.Close()
-	}
-	if rec.border != nil {
-		rec.border.Close()
-	}
-	a.captureMu.Lock()
-	a.gif = nil
-	a.captureMu.Unlock()
 	// 成功进入预览浮窗时状态应停在 gifpreview，其余（失败/中止）恢复主窗并收口回 idle。
 	enteredPreview := false
 	defer func() {
@@ -803,6 +822,17 @@ func (a *App) finishGif(rec *gifRecording) {
 			a.setCaptureState(CaptureStateIdle)
 		}
 	}()
+	// 覆盖层收尾有界：停止条 Close 会等消息循环退出，异常时可能永久阻塞。
+	// 不能让它挡在主窗恢复/进入预览之前（否则应用像消失），超时就放弃等待。
+	if rec.bar != nil {
+		closeOverlayBounded("停止条", rec.bar.Close)
+	}
+	if rec.border != nil {
+		closeOverlayBounded("录制边框", rec.border.Close)
+	}
+	a.captureMu.Lock()
+	a.gif = nil
+	a.captureMu.Unlock()
 
 	// 测试接缝：此时两个 goroutine 均已 join，统计字段可安全读取。
 	if gifStatsHook != nil {
@@ -850,7 +880,7 @@ func (a *App) finishGif(rec *gifRecording) {
 		a.reportCaptureError("gif", err)
 		return
 	}
-	if a.enterGifPreview(res, rec.region) {
+	if a.enterGifPreview(res, rec.region, rec.windowVisibleBefore) {
 		enteredPreview = true
 	}
 }
