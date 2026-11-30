@@ -1,0 +1,111 @@
+// CapturePreviewHost：订阅 capture:gifpreview，拉取待选 GIF 并挂载预览浮窗。
+// 与 CaptureEditorHost 并列放在 App 根节点，任何入口（热键/托盘/AgentHub）录完
+// 都经此弹出预览，让用户选择「添加到输入框 / 仅复制 / 关闭」。
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  closeGifPreview,
+  commitGifPreview,
+  getGifPreview,
+  onCaptureGifPreview,
+  resizeCaptureEditorWindow,
+  type CaptureResult,
+} from '../lib/api';
+import { backendError } from '../lib/errors';
+import { useAppStore } from '../state/store';
+import GifPreview from './GifPreview';
+import type { CaptureDeliver } from './CaptureEditor';
+
+interface PreviewState {
+  res: CaptureResult;
+  src: string | null;
+}
+
+// 预览失效（被新录制覆盖/已提交/已关闭）：浮窗无需再留。
+function isExpired(e: unknown): boolean {
+  const raw = e instanceof Error ? e.message : typeof e === 'string' ? e : '';
+  return raw.includes('err.capture.preview_expired');
+}
+
+export default function CapturePreviewHost() {
+  const notify = useAppStore((s) => s.notify);
+  const [preview, setPreview] = useState<PreviewState | null>(null);
+  const [committing, setCommitting] = useState(false);
+
+  const load = useCallback(
+    async (res: CaptureResult) => {
+      try {
+        const bytes = await getGifPreview();
+        if (!bytes) {
+          setPreview({ res, src: null });
+          return;
+        }
+        setPreview({ res, src: `data:${bytes.Mime};base64,${bytes.Base64}` });
+      } catch (e) {
+        notify(backendError(e), 'error');
+        // 拉不到数据时后端仍在 gifpreview，关掉避免卡住后续录制。
+        void closeGifPreview().catch(() => {});
+        setPreview(null);
+      }
+    },
+    [notify],
+  );
+
+  useEffect(() => {
+    if (typeof onCaptureGifPreview !== 'function') return undefined;
+    return onCaptureGifPreview((res) => {
+      if (!res || !res.Path) return;
+      void load(res);
+    });
+  }, [load]);
+
+  // 用 ref 记住正在提交的预览，避免重复点击。
+  const busyRef = useRef(false);
+
+  const doClose = useCallback(() => {
+    if (busyRef.current) return;
+    setPreview(null);
+    void closeGifPreview().catch((e: unknown) => {
+      if (!isExpired(e)) notify(backendError(e), 'error');
+    });
+  }, [notify]);
+
+  const doCommit = useCallback(
+    async (deliver: CaptureDeliver) => {
+      if (busyRef.current) return;
+      busyRef.current = true;
+      setCommitting(true);
+      try {
+        await commitGifPreview(deliver);
+        setPreview(null);
+      } catch (e) {
+        if (isExpired(e)) {
+          notify(backendError(e), 'error');
+          setPreview(null);
+        } else {
+          notify(backendError(e), 'error');
+        }
+      } finally {
+        busyRef.current = false;
+        setCommitting(false);
+      }
+    },
+    [notify],
+  );
+
+  if (!preview) return null;
+  const { res, src } = preview;
+
+  return (
+    <GifPreview
+      width={res.Width}
+      height={res.Height}
+      src={src}
+      committing={committing}
+      onClose={doClose}
+      onCommit={doCommit}
+      onResize={(w, h) => {
+        void resizeCaptureEditorWindow(w, h).catch(() => {});
+      }}
+    />
+  );
+}

@@ -81,6 +81,7 @@ import NotificationBubble, { handleNotifyFocus } from './components/Notification
 import QuickSwitcher from './components/QuickSwitcher';
 import HelpOverlay from './components/HelpOverlay';
 import CaptureEditorHost from './components/CaptureEditorHost';
+import CapturePreviewHost from './components/CapturePreviewHost';
 import TitleBar from './components/TitleBar';
 import { Toaster } from './components/ui/toaster';
 import { TooltipProvider } from './components/ui/tooltip';
@@ -623,6 +624,7 @@ function App() {
         />
       ) : null}
       <CaptureEditorHost />
+      <CapturePreviewHost />
       <Toaster />
       <NotificationBubble />
     </TooltipProvider>
