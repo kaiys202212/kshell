@@ -84,9 +84,13 @@ func (a *App) ensureMainWindowVisible() {
 }
 
 // CommitScreenshotEdit 校验并保存编辑器合成结果：落盘（或临时 PNG）+ 剪贴板 +
-// capture:done。成功后释放 pending 回 idle；校验/保存失败保持 editing，让用户
-// 在编辑器里重试，不丢已画的标注。
-func (a *App) CommitScreenshotEdit(seq uint64, pngBase64 string) (CaptureResult, error) {
+// capture:done。deliver 决定结果去向（attach/copy），产物与剪贴板行为一致，仅
+// 事件里的 Deliver 字段不同。成功后释放 pending 回 idle；校验/保存失败保持
+// editing，让用户在编辑器里重试，不丢已画的标注。
+func (a *App) CommitScreenshotEdit(seq uint64, pngBase64 string, deliver string) (CaptureResult, error) {
+	if !validDeliver(deliver) {
+		return CaptureResult{}, errCaptureDeliverInvalid
+	}
 	cfg := a.snapshot().Config.Capture
 	a.captureMu.Lock()
 	p := a.pendingShot
@@ -114,7 +118,7 @@ func (a *App) CommitScreenshotEdit(seq uint64, pngBase64 string) (CaptureResult,
 			errCaptureEditInvalidImage, img.Bounds().Dx(), img.Bounds().Dy(), width, height))
 	}
 
-	res, ferr := a.finishScreenshot(cfg, data, img, start)
+	res, ferr := a.finishScreenshotDeliver(cfg, data, img, start, deliver)
 	if ferr != nil {
 		return a.failScreenshotCommit(seq, ferr)
 	}

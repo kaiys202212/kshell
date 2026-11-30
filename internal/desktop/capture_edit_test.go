@@ -156,7 +156,7 @@ func TestCommitScreenshotEditSavesAndCopies(t *testing.T) {
 
 	pngBytes := mustPNG(t, 4, 3)
 	seq := a.beginScreenshotEdit(pngBytes, 4, 3)
-	res, err := a.CommitScreenshotEdit(seq, base64.StdEncoding.EncodeToString(pngBytes))
+	res, err := a.CommitScreenshotEdit(seq, base64.StdEncoding.EncodeToString(pngBytes), DeliverCopy)
 	if err != nil {
 		t.Fatalf("Commit: %v", err)
 	}
@@ -201,7 +201,7 @@ func TestCommitScreenshotEditSavesAndCopies(t *testing.T) {
 func TestCommitScreenshotEditRejectsSizeMismatch(t *testing.T) {
 	a, _, _ := editTestApp(t)
 	seq := a.beginScreenshotEdit(mustPNG(t, 4, 3), 100, 100)
-	_, err := a.CommitScreenshotEdit(seq, base64.StdEncoding.EncodeToString(mustPNG(t, 4, 3)))
+	_, err := a.CommitScreenshotEdit(seq, base64.StdEncoding.EncodeToString(mustPNG(t, 4, 3)), DeliverCopy)
 	if !errors.Is(err, errCaptureEditInvalidImage) {
 		t.Fatalf("err=%v want edit_invalid_image", err)
 	}
@@ -219,7 +219,7 @@ func TestCommitScreenshotEditRejectsSizeMismatch(t *testing.T) {
 func TestCommitScreenshotEditRejectsBadBase64(t *testing.T) {
 	a, _, _ := editTestApp(t)
 	seq := a.beginScreenshotEdit(mustPNG(t, 2, 2), 2, 2)
-	if _, err := a.CommitScreenshotEdit(seq, "!!!not-base64!!!"); !errors.Is(err, errCaptureEditInvalidImage) {
+	if _, err := a.CommitScreenshotEdit(seq, "!!!not-base64!!!", DeliverCopy); !errors.Is(err, errCaptureEditInvalidImage) {
 		t.Fatalf("err=%v want edit_invalid_image", err)
 	}
 	if got := a.currentCaptureState(); got != CaptureStateEditing {
@@ -231,8 +231,66 @@ func TestCommitScreenshotEditRejectsStaleSeq(t *testing.T) {
 	a, _, _ := editTestApp(t)
 	first := a.beginScreenshotEdit(mustPNG(t, 2, 2), 2, 2)
 	a.beginScreenshotEdit(mustPNG(t, 3, 3), 3, 3)
-	if _, err := a.CommitScreenshotEdit(first, base64.StdEncoding.EncodeToString(mustPNG(t, 2, 2))); !errors.Is(err, errCaptureEditExpired) {
+	if _, err := a.CommitScreenshotEdit(first, base64.StdEncoding.EncodeToString(mustPNG(t, 2, 2)), DeliverCopy); !errors.Is(err, errCaptureEditExpired) {
 		t.Fatalf("err=%v want edit_expired", err)
+	}
+}
+
+// deliver=attach/copy 的产物与剪贴板行为一致，只有结果字段不同。
+func TestCommitScreenshotEditDeliverAttach(t *testing.T) {
+	var bundle ClipboardBundle
+	stubCapture(t, fakeCapturer{monitors: monPrimary(), pos: image.Pt(5, 5)}, &bundle, nil)
+	a, _, _ := captureTestApp(t, t.TempDir())
+	pngBytes := mustPNG(t, 4, 3)
+	seq := a.beginScreenshotEdit(pngBytes, 4, 3)
+	res, err := a.CommitScreenshotEdit(seq, base64.StdEncoding.EncodeToString(pngBytes), DeliverAttach)
+	if err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+	if res.Deliver != DeliverAttach {
+		t.Fatalf("Deliver=%q want attach", res.Deliver)
+	}
+	if !res.Copied || res.Path == "" {
+		t.Fatalf("attach 仍应落盘并写剪贴板: %+v", res)
+	}
+	if !bytes.Equal(bundle.PNG, pngBytes) {
+		t.Fatal("剪贴板内容不一致")
+	}
+}
+
+func TestCommitScreenshotEditDeliverCopy(t *testing.T) {
+	var bundle ClipboardBundle
+	stubCapture(t, fakeCapturer{monitors: monPrimary(), pos: image.Pt(5, 5)}, &bundle, nil)
+	a, _, _ := captureTestApp(t, t.TempDir())
+	pngBytes := mustPNG(t, 4, 3)
+	seq := a.beginScreenshotEdit(pngBytes, 4, 3)
+	res, err := a.CommitScreenshotEdit(seq, base64.StdEncoding.EncodeToString(pngBytes), DeliverCopy)
+	if err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+	if res.Deliver != DeliverCopy {
+		t.Fatalf("Deliver=%q want copy", res.Deliver)
+	}
+	if !res.Copied || res.Path == "" {
+		t.Fatalf("copy 仍应落盘并写剪贴板: %+v", res)
+	}
+}
+
+// 非法 deliver 直接拒绝，不落盘、不改变状态。
+func TestCommitScreenshotEditRejectsInvalidDeliver(t *testing.T) {
+	var bundle ClipboardBundle
+	stubCapture(t, fakeCapturer{monitors: monPrimary(), pos: image.Pt(5, 5)}, &bundle, nil)
+	a, _, _ := captureTestApp(t, t.TempDir())
+	pngBytes := mustPNG(t, 4, 3)
+	seq := a.beginScreenshotEdit(pngBytes, 4, 3)
+	if _, err := a.CommitScreenshotEdit(seq, base64.StdEncoding.EncodeToString(pngBytes), "bogus"); !errors.Is(err, errCaptureDeliverInvalid) {
+		t.Fatalf("err=%v want deliver_invalid", err)
+	}
+	if len(bundle.PNG) != 0 {
+		t.Fatal("非法 deliver 不应写剪贴板")
+	}
+	if got := a.currentCaptureState(); got != CaptureStateEditing {
+		t.Fatalf("非法 deliver 应保持 editing，实际 %q", got)
 	}
 }
 

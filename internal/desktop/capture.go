@@ -27,7 +27,23 @@ const (
 	// CaptureStateEditing：截图已抓到但未确认，等待编辑器的 Get/Commit/Cancel。
 	// 此状态下不落盘、不写剪贴板，也没有任何产物路径。
 	CaptureStateEditing = "editing"
+	// CaptureStateGifPreview：录制已落盘，主窗改造为预览浮窗，等待用户选择
+	// 添加到输入框 / 仅复制 / 关闭。此状态下剪贴板尚未写入。
+	CaptureStateGifPreview = "gifpreview"
 )
+
+// 结果去向：决定 capture:done 之后前端是否把产物加成 hub 输入框附件。
+// attach 与 copy 的产物与剪贴板行为完全一致，唯一区别是事件里的 Deliver 字段。
+const (
+	DeliverAttach = "attach"
+	DeliverCopy   = "copy"
+)
+
+// validDeliver 校验去向取值（空值用于整屏直出等无预览场景，不在此列）。
+func validDeliver(deliver string) bool {
+	return deliver == DeliverAttach || deliver == DeliverCopy
+}
+
 
 // 抓取相关稳定错误 key（前端 translateBackend 翻译）。
 var (
@@ -37,6 +53,8 @@ var (
 	// 编辑器相关：pending 已失效（被新截图覆盖/已取消）或提交内容非法。
 	errCaptureEditExpired      = errors.New("err.capture.edit_expired")
 	errCaptureEditInvalidImage = errors.New("err.capture.edit_invalid_image")
+	// deliver 取值非法（前端只应发 attach/copy）。
+	errCaptureDeliverInvalid = errors.New("err.capture.deliver_invalid")
 )
 
 // revealCaptureOS 是 RevealCapture 的系统定位接缝（单测替换，避免真开资源管理器）。
@@ -132,6 +150,8 @@ type CaptureResult struct {
 	Dropped    int    `json:"Dropped"`
 	DurationMs int64  `json:"DurationMs"`
 	Copied     bool   `json:"Copied"`
+	// Deliver 是结果去向（attach|copy，空=无预览场景），仅 capture:done 事件携带。
+	Deliver string `json:"Deliver"`
 }
 
 // GifSettingsView / CaptureSettingsView 是设置页展示形态（只读）。
