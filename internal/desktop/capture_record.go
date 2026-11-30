@@ -533,11 +533,22 @@ func (a *App) startGifRecording(ctx context.Context, cfg config.CaptureConfig, r
 
 	// 停止条：置于选区外沿；尺寸随显示器缩放。
 	scale := 1.0
-	if mon, ok := capture.MonitorAt(ms, image.Pt(region.X+region.W/2, region.Y+region.H/2)); ok && mon.Scale > 0 {
-		scale = mon.Scale
+	work := capture.UnionMonitors(ms)
+	if mon, ok := capture.MonitorAt(ms, image.Pt(region.X+region.W/2, region.Y+region.H/2)); ok {
+		if mon.Scale > 0 {
+			scale = mon.Scale
+		}
+		// 夹紧边界必须用选区所在显示器的工作区（排除任务栏），而非虚拟桌面
+		// 并集——后者含任务栏与屏间空隙，选区贴底时会把停止条压到任务栏后面。
+		if !mon.WorkArea.Empty() {
+			work = mon.WorkArea
+		} else if !mon.Bounds.Empty() {
+			work = mon.Bounds
+		}
 	}
-	size := capture.Rect{W: int(200 * scale), H: int(40 * scale)}
-	barRect := capture.PlaceStopBar(region, capture.UnionMonitors(ms), size)
+	size := capture.Rect{W: int(200 * scale), H: int(44 * scale)}
+	barRect := capture.PlaceStopBarIn(region, work, size)
+	log.Printf("停止条定位 region=%+v work=%+v size=%+v bar=%+v", region, work, size, barRect)
 	if bar, berr := newStopBar(capture.StopBarOptions{
 		Rect:      barRect,
 		StartedAt: rec.started,

@@ -29,6 +29,11 @@ const (
 
 	lwaAlpha      = 0x2
 	swShow        = 5
+	hwndTopmost   = ^uintptr(0) // (HWND)-1：置顶序位
+	swpNoSize     = 0x0001
+	swpNoMove     = 0x0002
+	swpNoActivate = 0x0010
+	swpShowWindow = 0x0040
 	idcArrow      = 32512
 	idcHand       = 32649
 	blackBrushIdx = 4
@@ -82,6 +87,7 @@ var (
 	procRegisterClassExW2        = modUser32.NewProc("RegisterClassExW")
 	procDestroyWindow2           = modUser32.NewProc("DestroyWindow")
 	procShowWindow2              = modUser32.NewProc("ShowWindow")
+	procSetWindowPos2            = modUser32.NewProc("SetWindowPos")
 	procSetForegroundWindow2     = modUser32.NewProc("SetForegroundWindow")
 	procSetFocus2                = modUser32.NewProc("SetFocus")
 	procTranslateMessage2        = modUser32.NewProc("TranslateMessage")
@@ -544,6 +550,9 @@ func (b *stopBar) loop(ready chan<- error) {
 	stopBarMu.Unlock()
 	// 优先从抓屏中排除（Win10 2004+）；失败则依赖位置/掩码兜底。
 	procSetWindowDisplayAffinity.Call(hwnd, wdaExcludeCapture)
+	// 创建后再显式顶一次：wsExTopmost 在部分多屏/全屏应用组合下不足以稳定置顶。
+	procSetWindowPos2.Call(hwnd, hwndTopmost, 0, 0, 0, 0,
+		swpNoMove|swpNoSize|swpNoActivate|swpShowWindow)
 	procSetTimer2.Call(hwnd, stopBarTimerID, 250, 0)
 	ready <- nil
 	runLoop2()
@@ -603,15 +612,21 @@ func (b *stopBar) paint(hwnd uintptr) {
 	defer procEndPaint2.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
 
 	full := rect32{Left: 0, Top: 0, Right: int32(b.rect.W), Bottom: int32(b.rect.H)}
-	brush, _, _ := procCreateSolidBrush2.Call(0x00202020) // 深灰底
+	// #1e2430 → COLORREF = B<<16|G<<8|R（红绿蓝字节序相反）
+	brush, _, _ := procCreateSolidBrush2.Call(0x0030241e)
 	procFillRect2.Call(hdc, uintptr(unsafe.Pointer(&full)), brush)
 	procDeleteObject2.Call(brush)
+	// 1px 亮边：深底上勾一圈浅灰，提升与各种壁纸的对比度。
+	edge := rect32{Left: 0, Top: 0, Right: int32(b.rect.W), Bottom: int32(b.rect.H)}
+	edgeBrush, _, _ := procCreateSolidBrush2.Call(0x00b8b8b8)
+	procFrameRect2.Call(hdc, uintptr(unsafe.Pointer(&edge)), edgeBrush)
+	procDeleteObject2.Call(edgeBrush)
 
 	elapsed := time.Since(b.started)
 	if elapsed < 0 {
 		elapsed = 0
 	}
-	label := fmt.Sprintf("●  %s / %s", clockText(elapsed), clockText(b.limit))
+	label := fmt.Sprintf("■  停止 · %s / %s", clockText(elapsed), clockText(b.limit))
 	txt, _ := windows.UTF16PtrFromString(label)
 	procSetBkMode2.Call(hdc, transparentBk)
 	procSetTextColor2.Call(hdc, 0x00FFFFFF)

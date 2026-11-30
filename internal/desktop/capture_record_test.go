@@ -186,6 +186,56 @@ func TestGifRecordingStartStop(t *testing.T) {
 	}
 }
 
+// 选区贴底、显示器带任务栏（WorkArea 比 Bounds 矮）时，停止条必须完整落在
+// 工作区内，不能压进任务栏——这是线上「录制中看不到停止条」的回归用例。
+func TestGifStopBarClampedIntoWorkArea(t *testing.T) {
+	dir := t.TempDir()
+	bar := &fakeStopBar{}
+	border := &fakeRegionBorder{}
+	region := capture.Rect{X: 20, Y: 20, W: 320, H: 220} // 底边 240
+	work := capture.Rect{X: 0, Y: 0, W: 400, H: 260}     // 任务栏占底部 40
+	ms := []capture.Monitor{{ID: "mon-0", Bounds: capture.Rect{X: 0, Y: 0, W: 400, H: 300}, WorkArea: work, Primary: true, Scale: 1}}
+
+	origSel, origBar, origBorder, origClip, origToast := captureSelectRegion, newStopBar, newRegionBorder, clipboardWrite, captureToast
+	origSys := captureSystem
+	captureSelectRegion = func(context.Context, capture.Rect, string) (capture.Rect, bool, error) {
+		return region, true, nil
+	}
+	newStopBar = func(opts capture.StopBarOptions) (capture.StopBar, error) {
+		bar.rect = opts.Rect
+		return bar, nil
+	}
+	newRegionBorder = func(opts capture.RegionBorderOptions) (capture.RegionBorder, error) {
+		border.region = opts.Region
+		return border, nil
+	}
+	captureSystem = func() capture.Capturer {
+		return fakeCapturer{monitors: ms, pos: image.Pt(25, 25)}
+	}
+	clipboardWrite = func(ClipboardBundle) error { return nil }
+	captureToast = func(string, string) error { return nil }
+	t.Cleanup(func() {
+		captureSelectRegion, newStopBar, newRegionBorder, clipboardWrite, captureToast = origSel, origBar, origBorder, origClip, origToast
+		captureSystem = origSys
+	})
+
+	a := recordTestApp(t, dir)
+	if err := a.CaptureGifRegion(); err != nil {
+		t.Fatalf("CaptureGifRegion: %v", err)
+	}
+	waitState(t, a, CaptureStateRecording, 2*time.Second)
+	// 停止条几何在进入 recording 前已确定。
+	if bar.rect.Empty() {
+		t.Fatal("停止条未创建")
+	}
+	if bar.rect.Y < work.Y || bar.rect.Bottom() > work.Bottom() ||
+		bar.rect.X < work.X || bar.rect.Right() > work.Right() {
+		t.Fatalf("停止条越出工作区: bar=%+v work=%+v", bar.rect, work)
+	}
+	_ = a.StopGifRecording()
+	waitState(t, a, CaptureStateIdle, 3*time.Second)
+}
+
 // 边框只是视觉提示：创建失败（如颜色键透明设置失败）不得阻断录制，
 // 收尾照常产出 GIF 并回到 idle。
 func TestGifRecordingContinuesWhenBorderFails(t *testing.T) {

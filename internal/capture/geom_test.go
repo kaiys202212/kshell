@@ -143,3 +143,44 @@ func TestPlaceStopBarClampsNegativeVirtual(t *testing.T) {
 		t.Fatalf("停止条越界: %+v", bar)
 	}
 }
+
+// 选区贴底、工作区比虚拟桌面矮（任务栏 48px）时，停止条必须完整落在工作区内，
+// 而不是压进任务栏（这是线上「看不到停止条」的根因）。
+func TestPlaceStopBarClampsIntoWorkArea(t *testing.T) {
+	work := Rect{X: 0, Y: 0, W: 1920, H: 1152} // 任务栏占底部 48
+	region := Rect{X: 100, Y: 60, W: 1500, H: 1050} // 底边 1110
+	bar := PlaceStopBarIn(region, work, Rect{W: 200, H: 44})
+	if bar.Bottom() > work.Bottom() {
+		t.Fatalf("停止条压进任务栏: bar=%+v work=%+v", bar, work)
+	}
+	if bar.X < work.X || bar.Right() > work.Right() || bar.Y < work.Y {
+		t.Fatalf("停止条越出工作区: bar=%+v work=%+v", bar, work)
+	}
+	// 下方外沿放不下 → 应翻到选区上方，而不是被裁进任务栏。
+	if bar.Y != region.Y-8-bar.H {
+		t.Fatalf("下方放不下应翻到选区上方: bar=%+v region=%+v", bar, region)
+	}
+}
+
+// 超大选区上下都放不下时内嵌选区右上，且整条仍在工作区内。
+func TestPlaceStopBarInlineFallsBackInsideWorkArea(t *testing.T) {
+	work := Rect{X: 0, Y: 0, W: 1920, H: 1152}
+	region := Rect{X: 0, Y: 0, W: 1920, H: 1152}
+	bar := PlaceStopBarIn(region, work, Rect{W: 200, H: 44})
+	if bar.X < work.X || bar.Right() > work.Right() || bar.Y < work.Y || bar.Bottom() > work.Bottom() {
+		t.Fatalf("内嵌停止条越出工作区: bar=%+v work=%+v", bar, work)
+	}
+	if bar.X != region.Right()-8-bar.W || bar.Y != 8 {
+		t.Fatalf("应内嵌选区右上角: %+v", bar)
+	}
+}
+
+// 工作区为负坐标副屏时要按工作区夹紧，不能回落到虚拟桌面。
+func TestPlaceStopBarInNegativeWorkArea(t *testing.T) {
+	work := Rect{X: -1280, Y: 0, W: 1280, H: 984} // 副屏，底部任务栏
+	region := Rect{X: -1280, Y: 800, W: 400, H: 184}
+	bar := PlaceStopBarIn(region, work, Rect{W: 200, H: 44})
+	if bar.Bottom() > work.Bottom() || bar.X < work.X {
+		t.Fatalf("副屏停止条越界: bar=%+v work=%+v", bar, work)
+	}
+}

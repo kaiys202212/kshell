@@ -108,32 +108,50 @@ func absInt(v int) int {
 // PlaceStopBar 计算悬浮停止条的位置：优先选区下方外沿，其次上方，
 // 都放不下时内嵌到选区右上角；结果始终夹在 virtual 范围内。
 // region 为选区（物理像素），virtual 为所有显示器外接矩形，size 为停止条尺寸。
+//
+// 生产路径应改用 PlaceStopBarIn 并传「选区所在显示器的工作区」——虚拟桌面并集
+// 含任务栏与屏间空隙，夹进去会把停止条压到任务栏后面。
 func PlaceStopBar(region, virtual, size Rect) Rect {
+	return PlaceStopBarIn(region, virtual, size)
+}
+
+// PlaceStopBarIn 与 PlaceStopBar 逻辑相同，但夹紧边界由调用方指定（通常是选区
+// 所在显示器的工作区 WorkArea）。工作区为空时回落为「沿所有方向都不夹紧」，
+// 避免零矩形把停止条钉到原点。
+func PlaceStopBarIn(region, work, size Rect) Rect {
 	if size.Empty() {
 		return Rect{}
 	}
+	if work.Empty() {
+		work = Rect{
+			X: region.X - size.W - 64,
+			Y: region.Y - size.H - 64,
+			W: region.W + 2*(size.W+64),
+			H: region.H + 2*(size.H+64),
+		}
+	}
 	gap := 8
 	clamp := func(r Rect) Rect {
-		if r.X+size.W > virtual.Right() {
-			r.X = virtual.Right() - size.W
+		if r.X+size.W > work.Right() {
+			r.X = work.Right() - size.W
 		}
-		if r.X < virtual.X {
-			r.X = virtual.X
+		if r.X < work.X {
+			r.X = work.X
 		}
-		if r.Y+size.H > virtual.Bottom() {
-			r.Y = virtual.Bottom() - size.H
+		if r.Y+size.H > work.Bottom() {
+			r.Y = work.Bottom() - size.H
 		}
-		if r.Y < virtual.Y {
-			r.Y = virtual.Y
+		if r.Y < work.Y {
+			r.Y = work.Y
 		}
 		return r
 	}
 	bar := Rect{X: region.X, Y: region.Bottom() + gap, W: size.W, H: size.H}
-	if bar.Bottom() <= virtual.Bottom() {
+	if bar.Bottom() <= work.Bottom() {
 		return clamp(bar)
 	}
 	bar.Y = region.Y - size.H - gap
-	if bar.Y >= virtual.Y {
+	if bar.Y >= work.Y {
 		return clamp(bar)
 	}
 	// 上下都不可用：内嵌选区右上角（配合 WDA 排除或掩码，避免入镜）。
