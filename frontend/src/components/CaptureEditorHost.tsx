@@ -6,6 +6,7 @@ import {
   commitScreenshotEdit,
   getScreenshotEdit,
   onCaptureEdit,
+  resizeCaptureEditorWindow,
   type ScreenshotEditView,
 } from '../lib/api';
 import { base64ToBytes } from '../lib/base64';
@@ -88,10 +89,10 @@ export default function CaptureEditorHost() {
         void cancelScreenshotEdit(view.Seq).catch((e: unknown) => notify(backendError(e), 'error'));
         close();
       }}
-      onCommit={async (pngBase64) => {
+      onCommit={async (pngBase64, deliver) => {
         // 抛错时组件保持打开可重试；成功由后端推 capture:done 生成附件 chip。
         try {
-          await commitScreenshotEdit(view.Seq, pngBase64);
+          await commitScreenshotEdit(view.Seq, pngBase64, deliver);
           close();
         } catch (e) {
           if (isExpired(e)) {
@@ -101,6 +102,9 @@ export default function CaptureEditorHost() {
           }
           throw e;
         }
+      }}
+      onResize={(w, h) => {
+        void resizeCaptureEditorWindow(w, h).catch(() => {});
       }}
     />
   );

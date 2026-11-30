@@ -904,8 +904,12 @@ interface AppBindings {
   ReadCaptureData(path: string): Promise<FileBytes>;
   RevealCapture(path: string): Promise<void>;
   GetScreenshotEdit(seq: number): Promise<ScreenshotEditView>;
-  CommitScreenshotEdit(seq: number, pngBase64: string): Promise<CaptureResult>;
+  CommitScreenshotEdit(seq: number, pngBase64: string, deliver: string): Promise<CaptureResult>;
   CancelScreenshotEdit(seq: number): Promise<void>;
+  ResizeCaptureEditorWindow(width: number, height: number): Promise<void>;
+  GetGifPreview(): Promise<FileBytes>;
+  CommitGifPreview(deliver: string): Promise<CaptureResult>;
+  CloseGifPreview(): Promise<void>;
 }
 
 declare global {
@@ -2930,6 +2934,8 @@ export interface CaptureResult {
   Dropped: number;
   DurationMs: number;
   Copied: boolean;
+  // Deliver 是结果去向（attach|copy，空=无预览场景），仅 capture:done 事件携带。
+  Deliver?: string;
 }
 
 export interface GifSettingsView {
@@ -3095,10 +3101,18 @@ export async function getScreenshotEdit(seq: number): Promise<ScreenshotEditView
 }
 
 // commitScreenshotEdit 提交编辑器合成结果：后端落盘 + 写剪贴板 + 推 capture:done。
-export async function commitScreenshotEdit(seq: number, pngBase64: string): Promise<CaptureResult> {
+// deliver 决定结果去向（attach|copy），仅影响事件字段，产物与剪贴板一致。
+export async function commitScreenshotEdit(seq: number, pngBase64: string, deliver: string): Promise<CaptureResult> {
   const a = app();
   if (!a) throw new Error(ERR_NO_BINDING);
-  return a.CommitScreenshotEdit(seq, pngBase64);
+  return a.CommitScreenshotEdit(seq, pngBase64, deliver);
+}
+
+// resizeCaptureEditorWindow 按逻辑像素调整编辑浮窗大小（grip 拖拽时调用）。
+export async function resizeCaptureEditorWindow(width: number, height: number): Promise<void> {
+  const a = app();
+  if (!a || typeof a.ResizeCaptureEditorWindow !== 'function') return;
+  await a.ResizeCaptureEditorWindow(width, height);
 }
 
 // cancelScreenshotEdit 放弃本次截图（不产生文件、不动剪贴板）；无绑定时静默返回。
@@ -3112,4 +3126,30 @@ export async function cancelScreenshotEdit(seq: number): Promise<void> {
 // 图片经 getScreenshotEdit 拉取（避免事件通道传大 base64）。
 export function onCaptureEdit(cb: (p: { Seq: number; Width: number; Height: number }) => void): () => void {
   return EventsOn('capture:edit', (p: { Seq: number; Width: number; Height: number }) => cb(p));
+}
+
+// getGifPreview 拉取待选 GIF 的字节（base64+mime）供 <img> 播放动画；无绑定时返回 null。
+export async function getGifPreview(): Promise<FileBytes | null> {
+  const a = app();
+  if (!a) return null;
+  return a.GetGifPreview();
+}
+
+// commitGifPreview 提交 GIF 预览去向：写剪贴板 + 推 capture:done（带 Deliver）。
+export async function commitGifPreview(deliver: string): Promise<CaptureResult> {
+  const a = app();
+  if (!a) throw new Error(ERR_NO_BINDING);
+  return a.CommitGifPreview(deliver);
+}
+
+// closeGifPreview 放弃本次 GIF 预览（文件已落盘，不发 done/toast）；无绑定时静默返回。
+export async function closeGifPreview(): Promise<void> {
+  const a = app();
+  if (!a) return;
+  await a.CloseGifPreview();
+}
+
+// onCaptureGifPreview 订阅「GIF 已落盘，等待选择去向」事件。
+export function onCaptureGifPreview(cb: (res: CaptureResult) => void): () => void {
+  return EventsOn('capture:gifpreview', (res: CaptureResult) => cb(res));
 }

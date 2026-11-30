@@ -63,7 +63,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function renderEditor(over: { onCommit?: (b64: string) => Promise<void>; onCancel?: () => void } = {}) {
+function renderEditor(over: { onCommit?: (b64: string, deliver: string) => Promise<void>; onCancel?: () => void; onResize?: (w: number, h: number) => void } = {}) {
   const onCommit = over.onCommit ?? vi.fn().mockResolvedValue(undefined);
   const onCancel = over.onCancel ?? vi.fn();
   render(
@@ -73,17 +73,26 @@ function renderEditor(over: { onCommit?: (b64: string) => Promise<void>; onCance
       image={{} as CanvasImageSource}
       onCommit={onCommit}
       onCancel={onCancel}
+      onResize={over.onResize}
     />,
   );
   return { onCommit, onCancel };
 }
 
 describe('CaptureEditor', () => {
-  it('完成时导出 PNG base64 交给 onCommit', async () => {
+  it('完成时导出 PNG base64 交给 onCommit，并带 attach 去向', async () => {
     const { onCommit } = renderEditor();
     fireEvent.click(screen.getByTestId('capture-editor-done'));
     await waitFor(() => expect(onCommit).toHaveBeenCalledTimes(1));
     expect(vi.mocked(onCommit).mock.calls[0][0]).toBe('AQID');
+    expect(vi.mocked(onCommit).mock.calls[0][1]).toBe('attach');
+  });
+
+  it('「仅复制」按钮带 copy 去向', async () => {
+    const { onCommit } = renderEditor();
+    fireEvent.click(screen.getByTestId('capture-editor-copy'));
+    await waitFor(() => expect(onCommit).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(onCommit).mock.calls[0][1]).toBe('copy');
   });
 
   it('提交失败：提示错误并保持编辑器打开', async () => {
@@ -181,9 +190,36 @@ describe('CaptureEditor', () => {
     renderEditor();
     const toolbar = screen.getByTestId('capture-editor-toolbar');
     expect(toolbar).toHaveClass('kshell-drag');
+    // 顶栏单行不折行（紧凑布局）。
+    expect(toolbar.className).toContain('flex-nowrap');
+    expect(toolbar.className).not.toContain('flex-wrap');
     // 可点元素必须显式 no-drag，否则在无框窗口里会被拖拽吃掉点击。
     expect(screen.getByTestId('capture-tool-rect')).toHaveClass('kshell-no-drag');
     expect(screen.getByTestId('capture-editor-done')).toHaveClass('kshell-no-drag');
     expect(screen.getByTestId('capture-editor-cancel')).toHaveClass('kshell-no-drag');
+  });
+
+  it('底栏三动作 + 尺寸文案，且不再有 hint 条', () => {
+    renderEditor();
+    expect(screen.getByTestId('capture-editor-cancel')).toBeInTheDocument();
+    expect(screen.getByTestId('capture-editor-copy')).toBeInTheDocument();
+    expect(screen.getByTestId('capture-editor-done')).toBeInTheDocument();
+    expect(screen.getByTestId('capture-editor-size')).toHaveTextContent('100 × 100');
+  });
+
+  it('右下角 grip 拖拽调用 onResize 且尺寸递增', () => {
+    const onResize = vi.fn();
+    renderEditor({ onResize });
+    // jsdom 无真实窗口尺寸：固定 innerWidth/innerHeight 让起始逻辑尺寸可预期。
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 800 });
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 600 });
+    const grip = screen.getByTestId('capture-resize-se');
+    fireEvent.pointerDown(grip, { clientX: 795, clientY: 595, pointerId: 1 });
+    fireEvent.pointerMove(grip, { clientX: 895, clientY: 695, pointerId: 1 });
+    fireEvent.pointerUp(grip, { clientX: 895, clientY: 695, pointerId: 1 });
+    expect(onResize).toHaveBeenCalled();
+    const [w, h] = onResize.mock.calls.at(-1) as [number, number];
+    expect(w).toBeGreaterThan(800);
+    expect(h).toBeGreaterThan(600);
   });
 });

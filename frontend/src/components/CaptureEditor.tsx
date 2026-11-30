@@ -5,7 +5,7 @@
 // 完成 = 前端合成 PNG 交给后端落盘 + 写剪贴板；取消 = 丢弃，不产生文件。
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ArrowUpRight, Check, Grid3X3, Pencil, Redo2, Square, Type, Undo2, X } from 'lucide-react';
+import { ArrowUpRight, Check, Copy, Grid3X3, Pencil, Redo2, Square, Type, Undo2, X } from 'lucide-react';
 import { bytesToBase64 } from '../lib/base64';
 import {
   appendPoint,
@@ -19,6 +19,9 @@ import {
 import { backendError } from '../lib/errors';
 import { useAppStore } from '../state/store';
 import { cn } from '../lib/cn';
+import WindowResizeGrips from './WindowResizeGrips';
+
+export type CaptureDeliver = 'attach' | 'copy';
 
 const COLORS = ['#ef4444', '#f59e0b', '#22c55e', '#3b82f6', '#ffffff', '#111827'];
 const LINE_WIDTHS = [2, 4, 8];
@@ -47,11 +50,14 @@ interface CaptureEditorProps {
   image: CanvasImageSource;
   /** 用户取消：由上层调 cancelScreenshotEdit 并关闭。 */
   onCancel: () => void;
-  /** 用户完成：参数是合成后的 base64 PNG；抛错则保持编辑器打开。 */
-  onCommit: (pngBase64: string) => Promise<void>;
+  /** 用户完成：参数是合成后的 base64 PNG 与去向（attach=添加到输入框 / copy=仅剪贴板）；
+   * 抛错则保持编辑器打开。 */
+  onCommit: (pngBase64: string, deliver: CaptureDeliver) => Promise<void>;
+  /** 调整浮窗尺寸（逻辑像素）；缺省则不挂缩放手柄。 */
+  onResize?: (width: number, height: number) => void;
 }
 
-export default function CaptureEditor({ width, height, image, onCancel, onCommit }: CaptureEditorProps) {
+export default function CaptureEditor({ width, height, image, onCancel, onCommit, onResize }: CaptureEditorProps) {
   const { t } = useTranslation();
   const notify = useAppStore((s) => s.notify);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -207,7 +213,7 @@ export default function CaptureEditor({ width, height, image, onCancel, onCommit
   const undo = () => setUndoIndex((i) => clampUndoIndex(i - 1, shapes.length));
   const redo = () => setUndoIndex((i) => clampUndoIndex(i + 1, shapes.length));
 
-  const finish = async () => {
+  const finish = async (deliver: CaptureDeliver) => {
     if (committing) return;
     setCommitting(true);
     try {
@@ -235,7 +241,7 @@ export default function CaptureEditor({ width, height, image, onCancel, onCommit
       const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
       if (!blob) throw new Error('err.capture.edit_invalid_image');
       const bytes = new Uint8Array(await blob.arrayBuffer());
-      await onCommit(bytesToBase64(bytes));
+      await onCommit(bytesToBase64(bytes), deliver);
     } catch (e) {
       notify(backendError(e), 'error');
       setCommitting(false);
@@ -257,7 +263,8 @@ export default function CaptureEditor({ width, height, image, onCancel, onCommit
     if (e.key === 'Enter') {
       if (textInput) return; // 文字输入框自己处理 Enter
       e.preventDefault();
-      void finish();
+      // Enter 等同主按钮「添加到输入框」。
+      void finish('attach');
       return;
     }
     const ctrl = e.ctrlKey || e.metaKey;
@@ -294,9 +301,10 @@ export default function CaptureEditor({ width, height, image, onCancel, onCommit
       className="fixed inset-0 z-[60] flex flex-col bg-[#0f1115] outline-none"
       onKeyDown={onKeyDown}
     >
+      {onResize && <WindowResizeGrips onResize={onResize} />}
       <div
         data-testid="capture-editor-toolbar"
-        className="kshell-drag flex flex-wrap items-center justify-center gap-1.5 border-b border-white/10 bg-black/50 px-3 py-2"
+        className="kshell-drag flex h-11 shrink-0 flex-nowrap items-center justify-center gap-1.5 overflow-hidden border-b border-white/10 bg-black/50 px-3"
       >
         {tools.map((item) => {
           const Icon = item.icon;
@@ -371,27 +379,6 @@ export default function CaptureEditor({ width, height, image, onCancel, onCommit
         >
           <Redo2 size={16} />
         </button>
-        <span className="mx-1 h-5 w-px bg-white/20" aria-hidden />
-        <button
-          type="button"
-          data-testid="capture-editor-cancel"
-          onClick={onCancel}
-          disabled={committing}
-          className="kshell-no-drag flex items-center gap-1 rounded px-2 py-1 text-sm text-white/80 hover:bg-white/10 hover:text-white"
-        >
-          <X size={14} />
-          {t('ui.capture.editor.cancel')}
-        </button>
-        <button
-          type="button"
-          data-testid="capture-editor-done"
-          onClick={() => void finish()}
-          disabled={committing}
-          className="kshell-no-drag flex items-center gap-1 rounded bg-primary px-3 py-1 text-sm font-medium text-primary-foreground hover:opacity-90 disabled:opacity-60"
-        >
-          <Check size={14} />
-          {t('ui.capture.editor.done')}
-        </button>
       </div>
 
       <div ref={stageRef} className="flex min-h-0 flex-1 items-center justify-center overflow-hidden p-4">
@@ -447,8 +434,45 @@ export default function CaptureEditor({ width, height, image, onCancel, onCommit
         </div>
       </div>
 
-      <div className="border-t border-white/10 bg-black/50 py-1.5 text-center text-[11px] text-white/50">
-        {t('ui.capture.editor.hint')}
+      <div
+        data-testid="capture-editor-actions"
+        className="kshell-drag flex h-10 shrink-0 items-center justify-between gap-2 border-t border-white/10 bg-black/50 px-3"
+      >
+        <span data-testid="capture-editor-size" className="shrink-0 text-[11px] tabular-nums text-white/40">
+          {width} × {height}
+        </span>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            data-testid="capture-editor-cancel"
+            onClick={onCancel}
+            disabled={committing}
+            className="kshell-no-drag flex items-center gap-1 rounded px-2 py-1 text-sm text-white/80 hover:bg-white/10 hover:text-white"
+          >
+            <X size={14} />
+            {t('ui.capture.editor.cancel')}
+          </button>
+          <button
+            type="button"
+            data-testid="capture-editor-copy"
+            onClick={() => void finish('copy')}
+            disabled={committing}
+            className="kshell-no-drag flex items-center gap-1 rounded border border-white/20 px-2 py-1 text-sm text-white/80 hover:bg-white/10 hover:text-white disabled:opacity-60"
+          >
+            <Copy size={14} />
+            {t('ui.capture.editor.copy')}
+          </button>
+          <button
+            type="button"
+            data-testid="capture-editor-done"
+            onClick={() => void finish('attach')}
+            disabled={committing}
+            className="kshell-no-drag flex items-center gap-1 rounded bg-primary px-3 py-1 text-sm font-medium text-primary-foreground hover:opacity-90 disabled:opacity-60"
+          >
+            <Check size={14} />
+            {t('ui.capture.editor.attach')}
+          </button>
+        </div>
       </div>
     </div>
   );

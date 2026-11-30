@@ -17,6 +17,7 @@ const api = vi.hoisted(() => ({
   getScreenshotEdit: vi.fn(),
   commitScreenshotEdit: vi.fn(),
   cancelScreenshotEdit: vi.fn(),
+  resizeCaptureEditorWindow: vi.fn(),
 }));
 
 vi.mock('../state/store', () => ({
@@ -134,7 +135,7 @@ describe('CaptureEditorHost', () => {
     fireEdit({ Seq: 5, Width: 10, Height: 10 });
     fireEvent.click(await screen.findByTestId('capture-editor-done'));
 
-    await waitFor(() => expect(api.commitScreenshotEdit).toHaveBeenCalledWith(5, 'AQID'));
+    await waitFor(() => expect(api.commitScreenshotEdit).toHaveBeenCalledWith(5, 'AQID', 'attach'));
     await waitFor(() => expect(screen.queryByTestId('capture-editor')).toBeNull());
   });
 
