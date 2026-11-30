@@ -3,6 +3,7 @@
 // 都经此弹出预览，让用户选择「添加到输入框 / 仅复制 / 关闭」。
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  captureEditorReady,
   closeGifPreview,
   commitGifPreview,
   getGifPreview,
@@ -57,6 +58,14 @@ export default function CapturePreviewHost() {
       void load(res);
     });
   }, [load]);
+
+  // 预览已挂载后再让后端显示浮窗：进入预览时主窗保持隐藏，等到这一刻才显示，
+  // 用户不会看到主窗在最大化几何上「闪一下变小」。
+  useEffect(() => {
+    if (!preview) return undefined;
+    void captureEditorReady();
+    return undefined;
+  }, [preview]);
 
   // 用 ref 记住正在提交的预览，避免重复点击。
   const busyRef = useRef(false);

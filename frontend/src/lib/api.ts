@@ -907,6 +907,7 @@ interface AppBindings {
   CommitScreenshotEdit(seq: number, pngBase64: string, deliver: string): Promise<CaptureResult>;
   CancelScreenshotEdit(seq: number): Promise<void>;
   ResizeCaptureEditorWindow(width: number, height: number): Promise<void>;
+  CaptureEditorReady(): Promise<void>;
   GetGifPreview(): Promise<FileBytes>;
   CommitGifPreview(deliver: string): Promise<CaptureResult>;
   CloseGifPreview(): Promise<void>;
@@ -3113,6 +3114,26 @@ export async function resizeCaptureEditorWindow(width: number, height: number): 
   const a = app();
   if (!a || typeof a.ResizeCaptureEditorWindow !== 'function') return;
   await a.ResizeCaptureEditorWindow(width, height);
+}
+
+// captureEditorReady 通知后端截图/录制浮窗可以显示了：后端在进入浮窗时只定位、
+// 保持隐藏，等前端把编辑器/预览挂载并画出来后才显示，消除「主窗闪一下变小」。
+// 等一帧让 WebView 上屏（隐藏窗口的 rAF 可能被节流，最多等 50ms 即继续）；
+// 无绑定时静默返回。
+export async function captureEditorReady(): Promise<void> {
+  const a = app();
+  if (!a || typeof a.CaptureEditorReady !== 'function') return;
+  await new Promise<void>((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      resolve();
+    };
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(finish);
+    setTimeout(finish, 50);
+  });
+  await a.CaptureEditorReady();
 }
 
 // cancelScreenshotEdit 放弃本次截图（不产生文件、不动剪贴板）；无绑定时静默返回。

@@ -168,7 +168,7 @@ func TestResizeCaptureEditorWindowScalesLogical(t *testing.T) {
 		}}}
 	}
 	var applied []editorRect
-	captureWindowSetPos = func(h uintptr, r editorRect, topmost bool) bool {
+	captureWindowSetPos = func(h uintptr, r editorRect, topmost, show bool) bool {
 		applied = append(applied, r)
 		return true
 	}

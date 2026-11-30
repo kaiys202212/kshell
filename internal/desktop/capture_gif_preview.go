@@ -25,6 +25,9 @@ var errCapturePreviewExpired = fmt.Errorf("err.capture.preview_expired|GIF 预�
 // 取不到窗口时 enterCaptureEditorWindow 会回退全屏 overlay，此时浮窗由前端全屏渲染。
 func (a *App) enterGifPreview(res CaptureResult, region capture.Rect) bool {
 	snap := a.captureWindowState()
+	// 录制结束的既定契约是主窗可见（旧实现先 restoreWindow 再进预览）：快照按可见
+	// 处理，否则退出预览时会把窗口收回托盘。进入浮窗期间仍保持隐藏，等前端就绪。
+	snap.hidden = false
 	a.captureMu.Lock()
 	a.pendingGifPreview = &gifPreview{res: res}
 	a.captureState = CaptureStateGifPreview
@@ -33,6 +36,10 @@ func (a *App) enterGifPreview(res CaptureResult, region capture.Rect) bool {
 	a.recentCapturePaths = pushRecentCapture(a.recentCapturePaths, res.Path)
 	a.captureMu.Unlock()
 
+	// 先进入浮窗（定位并置「待就绪」），再推送事件让前端拉取预览：
+	// 顺序颠倒会让前端先回来调 CaptureEditorReady 时还没有 pending，窗口不显示。
+	// 返回值只表示「已进入 gifpreview 状态」——浮窗取不到窗口时回退全屏 overlay，
+	// 预览仍由前端渲染，状态不能回 idle。
 	a.enterCaptureEditorWindow(snap, res.Width, res.Height, region)
 	a.emitCaptureStatus()
 	a.Emit("capture:gifpreview", res)

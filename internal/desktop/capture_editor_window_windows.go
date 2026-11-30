@@ -24,6 +24,8 @@ import (
 var (
 	procGetWindowRect = user32.NewProc("GetWindowRect")
 	procIsZoomed      = user32.NewProc("IsZoomed")
+	procGetWindowLong = user32.NewProc("GetWindowLongW")
+	procSetWindowLong = user32.NewProc("SetWindowLongW")
 
 	editorPlacementsMu sync.Mutex
 )
@@ -31,8 +33,13 @@ var (
 const (
 	hwndNotTopmost  = ^uintptr(1) // HWND_NOTOPMOST = -2
 	swpNoMove       = 0x0002
+	swpNoZOrder     = 0x0004
+	swpFrameChanged = 0x0020
 	swpShowWindow   = 0x0040
 	editorStateFile = "capture_editor_window.json"
+
+	gwlStyle   = ^uintptr(0) - 15 // GWL_STYLE = -16
+	wsMaximize = 0x01000000       // WS_MAXIMIZE
 )
 
 func init() {
@@ -52,7 +59,7 @@ func init() {
 		r, _, _ := procIsIconic.Call(hwnd)
 		return r != 0
 	}
-	captureWindowSetPos = func(hwnd uintptr, r editorRect, topmost bool) bool {
+	captureWindowSetPos = func(hwnd uintptr, r editorRect, topmost, show bool) bool {
 		if hwnd == 0 {
 			return false
 		}
@@ -60,10 +67,37 @@ func init() {
 		if topmost {
 			insertAfter = hwndTopmost
 		}
+		// 不带 SWP_SHOWWINDOW：show=false 时窗口保持隐藏（进入预览先定位，
+		// 等前端渲染完成再统一显示）；SWP_NOACTIVATE 避免抢焦点。
+		flags := uintptr(swpNoactivate)
+		if show {
+			flags |= swpShowWindow
+		}
 		ret, _, _ := procSetWindowPos.Call(hwnd, insertAfter,
 			uintptr(int32(r.X)), uintptr(int32(r.Y)),
 			uintptr(int32(r.W)), uintptr(int32(r.H)),
-			swpShowWindow)
+			flags)
+		return ret != 0
+	}
+	// captureWindowClearMaximised 在窗口保持隐藏的前提下取消最大化。
+	// SW_RESTORE / SC_RESTORE 都会把窗口显示出来（Wails Unmaximise 内部即是），
+	// 这里直接清 WS_MAXIMIZE + SWP_FRAMECHANGED；实测 isZoomed=0 且 visible=0。
+	captureWindowClearMaximised = func(hwnd uintptr) bool {
+		if hwnd == 0 {
+			return false
+		}
+		style, _, _ := procGetWindowLong.Call(hwnd, gwlStyle)
+		if style == 0 {
+			return false
+		}
+		if style&wsMaximize == 0 {
+			return true // 本就不是最大化
+		}
+		if old, _, _ := procSetWindowLong.Call(hwnd, gwlStyle, style&^wsMaximize); old == 0 {
+			return false
+		}
+		ret, _, _ := procSetWindowPos.Call(hwnd, 0, 0, 0, 0, 0,
+			swpFrameChanged|swpNoMove|swpNosize|swpNoZOrder|swpNoactivate)
 		return ret != 0
 	}
 	captureWindowTopmost = func(hwnd uintptr, on bool) {

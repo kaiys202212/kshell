@@ -211,6 +211,15 @@ type App struct {
 	// editorWindow 记录当前截图编辑器浮窗的快照（非 nil = 正处于浮窗编辑态）：
 	// 离开编辑器时据此恢复主窗原状；exitCaptureEditorWindow 幂等的依据。mu 保护。
 	editorWindow *captureWindowSnapshot
+	// editorShowPending 表示浮窗已定位但尚未显示：等前端把编辑器/预览挂载完成
+	// 调 CaptureEditorReady，或兜底定时器到点后才 windowShow，避免中间几何闪动。
+	// editorShowTimer 是兜底显示定时器。二者均由 mu 保护。
+	editorShowPending bool
+	editorShowTimer   *time.Timer
+	// editorWinMu 串行化浮窗的进入/显示/退出：show（前端 ready 或兜底定时器）
+	// 与 exit（提交/取消/热键）来自不同 goroutine，必须保证「显示」不会落在
+	// 「恢复几何并隐藏」之后（否则已取消的预览会把主窗重新亮出来）。
+	editorWinMu sync.Mutex
 	// notifyDedup 是 agent 通知去重器（懒创建，mu 保护）：每个实例独立，
 	// 同 (termKey,event,summary) 在窗口内只放行一条，防气泡连刷。
 	notifyDedup *notifyDeduper

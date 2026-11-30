@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   cancelScreenshotEdit,
+  captureEditorReady,
   commitScreenshotEdit,
   getScreenshotEdit,
   onCaptureEdit,
@@ -66,6 +67,14 @@ export default function CaptureEditorHost() {
       if (p && typeof p.Seq === 'number') void load(p.Seq);
     });
   }, [load]);
+
+  // 编辑器已挂载（canvas 在子组件 effect 里画好）后再让后端显示浮窗：
+  // 进入浮窗时主窗保持隐藏，等到这一刻才显示，用户不会看到旧界面的中间态。
+  useEffect(() => {
+    if (!editing) return undefined;
+    void captureEditorReady();
+    return undefined;
+  }, [editing]);
 
   const close = useCallback(() => {
     setEditing((prev) => {

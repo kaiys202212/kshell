@@ -18,6 +18,7 @@ const api = vi.hoisted(() => ({
   commitScreenshotEdit: vi.fn(),
   cancelScreenshotEdit: vi.fn(),
   resizeCaptureEditorWindow: vi.fn(),
+  captureEditorReady: vi.fn(),
 }));
 
 vi.mock('../state/store', () => ({
@@ -94,6 +95,8 @@ describe('CaptureEditorHost', () => {
 
     await waitFor(() => expect(screen.getByTestId('capture-editor')).toBeInTheDocument());
     expect(api.getScreenshotEdit).toHaveBeenCalledWith(7);
+    // 编辑器挂载后才通知后端显示浮窗（后端进入时保持隐藏，靠这一次握手显示）。
+    await waitFor(() => expect(api.captureEditorReady).toHaveBeenCalledTimes(1));
   });
 
   it('新截图复用宿主时释放上一张 bitmap', async () => {

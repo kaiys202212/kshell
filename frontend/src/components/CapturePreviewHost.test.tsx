@@ -13,6 +13,7 @@ const api = vi.hoisted(() => ({
   commitGifPreview: vi.fn(),
   closeGifPreview: vi.fn(),
   resizeCaptureEditorWindow: vi.fn(),
+  captureEditorReady: vi.fn(),
 }));
 
 vi.mock('../state/store', () => ({
@@ -54,6 +55,8 @@ describe('CapturePreviewHost', () => {
     await waitFor(() => expect(api.getGifPreview).toHaveBeenCalledTimes(1));
     const img = await screen.findByTestId('gif-preview-image');
     expect(img).toHaveAttribute('src', 'data:image/gif;base64,AAAA');
+    // 预览挂载后才通知后端显示浮窗。
+    await waitFor(() => expect(api.captureEditorReady).toHaveBeenCalledTimes(1));
   });
 
   it('添加到输入框：调 commitGifPreview(attach) 后卸载', async () => {

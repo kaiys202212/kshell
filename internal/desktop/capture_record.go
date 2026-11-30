@@ -393,8 +393,13 @@ func (a *App) screenshotSelectFlow(ctx context.Context, cfg config.CaptureConfig
 	}
 	committed := false
 	editing := false
+	enteredEditor := false
 	defer func() {
-		doRestore()
+		// 已进入浮窗：可见性与几何由 exitCaptureEditorWindow 按快照恢复，
+		// 这里不能再 show（会打断「隐藏待前端就绪」的状态）。
+		if !enteredEditor {
+			doRestore()
+		}
 		switch {
 		case editing:
 			// 状态已由 beginScreenshotEdit 落到 editing，这里不再改状态。
@@ -455,9 +460,12 @@ func (a *App) screenshotSelectFlow(ctx context.Context, cfg config.CaptureConfig
 		a.abortScreenshot(err)
 		return
 	}
-	// 主窗恢复后再发布 editing（抓帧阶段必须保持隐藏）。改造为贴合图片的浮窗。
-	doRestore()
-	a.enterCaptureEditorWindow(windowSnap, img.Bounds().Dx(), img.Bounds().Dy(), region)
+	// 主窗保持隐藏进入浮窗：先定位，等前端渲染完成（CaptureEditorReady）才显示，
+	// 避免用户在最大化等旧几何上看到「闪一下变小」。进入失败时回退全屏 overlay。
+	enteredEditor = a.enterCaptureEditorWindow(windowSnap, img.Bounds().Dx(), img.Bounds().Dy(), region)
+	if !enteredEditor {
+		doRestore()
+	}
 	a.beginScreenshotEdit(pngBytes, img.Bounds().Dx(), img.Bounds().Dy())
 	editing = true
 }
@@ -769,11 +777,14 @@ func maskStopBar(img *image.RGBA, region, bar capture.Rect) {
 }
 
 // finishGif 收尾：关闭停止条、重命名、剪贴板、通知、状态复位。
+// 主窗保持隐藏到预览就绪：成功进入预览浮窗后由 CaptureEditorReady / 兜底定时器显示，
+// 提前恢复会让用户在旧几何（最大化）上看到「闪一下变小」；失败/中止路径由 defer 恢复。
 func (a *App) finishGif(rec *gifRecording) {
-	// 先恢复主窗：不依赖停止条收尾，停止条消息循环异常时也保证界面可见。
-	if rec.restoreWindow != nil {
-		rec.restoreWindow()
-		rec.restoreWindow = nil
+	restoreWindow := func() {
+		if rec.restoreWindow != nil {
+			rec.restoreWindow()
+			rec.restoreWindow = nil
+		}
 	}
 	if rec.bar != nil {
 		rec.bar.Close()
@@ -784,10 +795,11 @@ func (a *App) finishGif(rec *gifRecording) {
 	a.captureMu.Lock()
 	a.gif = nil
 	a.captureMu.Unlock()
-	// 成功进入预览浮窗时状态应停在 gifpreview，其余（失败/中止）收口回 idle。
+	// 成功进入预览浮窗时状态应停在 gifpreview，其余（失败/中止）恢复主窗并收口回 idle。
 	enteredPreview := false
 	defer func() {
 		if !enteredPreview {
+			restoreWindow()
 			a.setCaptureState(CaptureStateIdle)
 		}
 	}()

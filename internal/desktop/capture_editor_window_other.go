@@ -12,7 +12,8 @@ func init() {
 	captureWindowRectFn = func(uintptr) (capture.Rect, bool) { return capture.Rect{}, false }
 	captureWindowZoomed = func(uintptr) bool { return false }
 	captureWindowIconic = func(uintptr) bool { return false }
-	captureWindowSetPos = func(uintptr, editorRect, bool) bool { return false }
+	captureWindowSetPos = func(uintptr, editorRect, bool, bool) bool { return false }
+	captureWindowClearMaximised = func(uintptr) bool { return false }
 	captureWindowTopmost = func(uintptr, bool) {}
 	editorPlacementsLoad = func() map[string]imgPoint { return nil }
 	editorPlacementsSave = func(map[string]imgPoint) error { return nil }

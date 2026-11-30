@@ -71,7 +71,9 @@ func (a *App) GetScreenshotEdit(seq uint64) (ScreenshotEditView, error) {
 
 // ensureMainWindowVisible 在发布 editing 前确保主窗可见：截图时主窗可能被
 // HideWindow 隐藏或已最小化，编辑器渲染在主窗内，窗口不可见等于什么都没发生。
+// 同时取消浮窗的「待显示」状态：这条路径就是立刻显示，不再等前端 ready。
 func (a *App) ensureMainWindowVisible() {
+	a.cancelCaptureEditorShow()
 	a.mu.Lock()
 	ctx := a.ctx
 	a.mu.Unlock()

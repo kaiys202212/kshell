@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"image"
 	"log"
+	"time"
 
 	"github.com/yangk/kshell/internal/capture"
 )
@@ -45,14 +46,23 @@ var (
 	captureWindowZoomed func(hwnd uintptr) bool
 	// captureWindowIconic 报告窗口是否最小化（IsIconic）。
 	captureWindowIconic func(hwnd uintptr) bool
-	// captureWindowSetPos 把窗口移到 r（topmost 控制置顶），成功返回 true。
-	captureWindowSetPos func(hwnd uintptr, r editorRect, topmost bool) bool
+	// captureWindowSetPos 把窗口移到 r（topmost 控制置顶）；show=false 时只定位、
+	// 保持隐藏（进入预览先定位，等前端渲染完成再统一显示），成功返回 true。
+	captureWindowSetPos func(hwnd uintptr, r editorRect, topmost, show bool) bool
+	// captureWindowClearMaximised 在窗口保持隐藏的前提下取消最大化（Win32 直接清
+	// WS_MAXIMIZE）。Wails 的 runtime.WindowUnmaximise 内部会 ShowWindow(SW_SHOW)，
+	// 会把隐藏的主窗在旧几何上闪出来；成功返回 true，失败回落 runtime 版本。
+	captureWindowClearMaximised func(hwnd uintptr) bool
 	// captureWindowTopmost 开/关置顶而不改几何。
 	captureWindowTopmost func(hwnd uintptr, on bool)
 	// editorPlacementsLoad/Save 读写位置记忆（按显示器签名分桶）。
 	editorPlacementsLoad func() map[string]imgPoint
 	editorPlacementsSave func(map[string]imgPoint) error
 )
+
+// captureEditorShowFallback 是前端未回调 CaptureEditorReady 时的兜底显示延迟：
+// 前端异常时窗口不能永远不出现，最坏退化为「稍晚出现」（旧行为）。
+var captureEditorShowFallback = 1200 * time.Millisecond
 
 // monitorSignature 返回显示器的稳定签名："WxH+X+Y"。
 // 按几何而非枚举序号，显示器布局变化时旧键自然失配，位置记忆自动回退居中。
@@ -197,8 +207,14 @@ func (a *App) captureWindowState() captureWindowSnapshot {
 }
 
 // enterCaptureEditorWindow 把主窗改造为贴合图片的浮窗（frameless 自绘，工具条即拖动区）。
+// 全程保持主窗隐藏，等前端预览挂载完成（CaptureEditorReady / 兜底定时器）才显示：
+// 否则用户会先看到主界面在旧几何（最大化）上闪一下再被压成小窗。
 // 复用现有编辑器 overlay：小窗铺满后看不到 kshell 界面。失败时回退到旧的全屏 overlay。
-func (a *App) enterCaptureEditorWindow(snap captureWindowSnapshot, imgW, imgH int, region capture.Rect) {
+func (a *App) enterCaptureEditorWindow(snap captureWindowSnapshot, imgW, imgH int, region capture.Rect) bool {
+	// 与 show/exit 串行：避免进入过程中被 ready 回调抢先显示。
+	a.editorWinMu.Lock()
+	defer a.editorWinMu.Unlock()
+
 	a.mu.Lock()
 	ctx := a.ctx
 	a.mu.Unlock()
@@ -210,21 +226,28 @@ func (a *App) enterCaptureEditorWindow(snap captureWindowSnapshot, imgW, imgH in
 	if ctx == nil || hwnd == 0 {
 		// 取不到窗口（测试/异常）：回退旧行为，保证编辑器至少可见。
 		a.ensureMainWindowVisible()
-		return
+		return false
 	}
 
 	// 记录快照：无论后续几何是否成功，exit 都按它恢复。
 	a.mu.Lock()
 	a.editorWindow = &snap
+	a.editorShowPending = true
 	a.mu.Unlock()
 
 	// 解除最小化/最大化：最大化窗口 SetWindowPos 不会缩小，必须先还原。
+	// 优先用 Win32 在隐藏状态下清 WS_MAXIMIZE；Wails 的 Unmaximise 内部会
+	// ShowWindow(SW_SHOW)，把主窗在还原后的几何上闪出来，只作失败回退。
 	if snap.minimised {
 		windowUnminimise(ctx)
 	}
-	if snap.maximised {
+	if snap.maximised && !(captureWindowClearMaximised != nil && captureWindowClearMaximised(hwnd)) {
 		windowUnmaximise(ctx)
 	}
+	// 上面两步都可能让窗口重新可见（Wails Restore 内部 ShowWindow），统一再收起：
+	// 几何改动与前端渲染完成前主窗必须不可见。
+	windowHide(ctx)
+	a.setWindowHidden(true)
 	if windowSetMinSize != nil {
 		windowSetMinSize(ctx, 1, 1)
 	}
@@ -239,7 +262,7 @@ func (a *App) enterCaptureEditorWindow(snap captureWindowSnapshot, imgW, imgH in
 	if work.Empty() {
 		// 拿不到显示器几何：回退全屏 overlay。
 		a.ensureMainWindowVisible()
-		return
+		return false
 	}
 	var remembered *imgPoint
 	if editorPlacementsLoad != nil {
@@ -256,13 +279,76 @@ func (a *App) enterCaptureEditorWindow(snap captureWindowSnapshot, imgW, imgH in
 	minH := int(float64(captureEditorMinLogicalH)*scale + 0.5)
 	r := computeEditorWindowRect(imgW, imgH, work, remembered, chromeH, minW, minH)
 
-	if captureWindowSetPos != nil && !captureWindowSetPos(hwnd, r, true) {
+	// show=false：只定位，保持隐藏；等前端就绪再显示。
+	if captureWindowSetPos != nil && !captureWindowSetPos(hwnd, r, true, false) {
 		log.Printf("截图浮窗几何应用失败，回退全屏 overlay")
 		a.ensureMainWindowVisible()
+		return false
+	}
+	a.scheduleCaptureEditorShow()
+	log.Printf("截图浮窗已进入（隐藏待就绪）：显示器=%s 目标=%+v 图片=%dx%d", monitorSignature(mon.Bounds), r, imgW, imgH)
+	return true
+}
+
+// scheduleCaptureEditorShow 在浮窗定位后安排兜底显示：前端异常时不至于窗口永不出现。
+func (a *App) scheduleCaptureEditorShow() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.editorShowPending {
 		return
 	}
+	if a.editorShowTimer != nil {
+		a.editorShowTimer.Stop()
+	}
+	a.editorShowTimer = time.AfterFunc(captureEditorShowFallback, func() {
+		a.showCaptureEditorWindow()
+	})
+}
+
+// cancelCaptureEditorShow 取消待显示状态（幂等）：exit 与回退路径调用，避免前端
+// 晚到的 ready 或兜底定时器在主窗恢复后再显示一次。
+func (a *App) cancelCaptureEditorShow() {
+	a.mu.Lock()
+	a.editorShowPending = false
+	t := a.editorShowTimer
+	a.editorShowTimer = nil
+	a.mu.Unlock()
+	if t != nil {
+		t.Stop()
+	}
+}
+
+// showCaptureEditorWindow 显示浮窗（幂等）：CaptureEditorReady 与兜底定时器共用，
+// 只有仍处于待显示状态时才真正 windowShow。
+func (a *App) showCaptureEditorWindow() {
+	a.editorWinMu.Lock()
+	defer a.editorWinMu.Unlock()
+
+	a.mu.Lock()
+	if !a.editorShowPending {
+		a.mu.Unlock()
+		return
+	}
+	a.editorShowPending = false
+	t := a.editorShowTimer
+	a.editorShowTimer = nil
+	ctx := a.ctx
+	a.mu.Unlock()
+	if t != nil {
+		t.Stop()
+	}
+	if ctx == nil {
+		return
+	}
+	windowShow(ctx)
 	a.setWindowHidden(false)
-	log.Printf("截图浮窗已进入：显示器=%s 目标=%+v 图片=%dx%d", monitorSignature(mon.Bounds), r, imgW, imgH)
+	log.Printf("截图浮窗已显示")
+}
+
+// CaptureEditorReady 由前端在编辑器/录制预览挂载完成后调用：窗口到这时才显示，
+// 避免用户在最终几何确定前看到主界面被压缩的中间态。重复调用无害。
+func (a *App) CaptureEditorReady() {
+	a.showCaptureEditorWindow()
 }
 
 // ResizeCaptureEditorWindow 按逻辑像素调整编辑浮窗大小（前端 grip 调用）。
@@ -313,7 +399,7 @@ func (a *App) ResizeCaptureEditorWindow(width, height int) error {
 	minW := int(float64(captureEditorMinLogicalW)*scale + 0.5)
 	minH := int(float64(captureEditorMinLogicalH)*scale + 0.5)
 	target := clampEditorResize(cur, wantW, wantH, work, minW, minH)
-	if !captureWindowSetPos(hwnd, target, true) {
+	if !captureWindowSetPos(hwnd, target, true, true) {
 		return fmt.Errorf("err.capture.edit_resize_failed|调整大小失败")
 	}
 	return nil
@@ -322,6 +408,11 @@ func (a *App) ResizeCaptureEditorWindow(width, height int) error {
 // exitCaptureEditorWindow 从浮窗恢复主窗原状（幂等）：记录当前位置、关置顶、还原
 // 最小尺寸/最大化/矩形、按快照恢复隐藏。未进入浮窗时直接返回，不做任何窗口操作。
 func (a *App) exitCaptureEditorWindow() {
+	// 与 show 串行：先取消待显示，再恢复几何，晚到的 ready 不得在恢复后显示。
+	a.editorWinMu.Lock()
+	defer a.editorWinMu.Unlock()
+
+	a.cancelCaptureEditorShow()
 	a.mu.Lock()
 	snap := a.editorWindow
 	ctx := a.ctx
@@ -359,7 +450,7 @@ func (a *App) exitCaptureEditorWindow() {
 		} else if hwnd != 0 && captureWindowSetPos != nil {
 			captureWindowSetPos(hwnd, editorRect{
 				X: snap.rect.X, Y: snap.rect.Y, W: snap.rect.W, H: snap.rect.H,
-			}, false)
+			}, false, false)
 		}
 	}
 	// 恢复可见性：原本隐藏就重新隐藏，否则显示。
