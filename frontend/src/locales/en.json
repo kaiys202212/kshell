@@ -306,7 +306,11 @@
       "clipboard_unsupported": "Clipboard write is not supported on this platform",
       "result_unavailable": "Capture result is no longer available",
       "edit_expired": "This capture is no longer available (replaced or cancelled)",
-      "edit_invalid_image": "Invalid image content, please try again"
+      "edit_invalid_image": "Invalid image content, please try again",
+      "deliver_invalid": "Invalid result destination",
+      "preview_expired": "This recording preview has expired",
+      "edit_size_invalid": "Invalid window size",
+      "edit_resize_failed": "Failed to resize the window"
     }
   },
   "update": {
@@ -1403,11 +1407,7 @@
       "capture_shot_tip": "Capture a region",
       "capture_gif_tip": "Record a region as GIF",
       "capture_remove": "Remove attachment",
-      "capture_latest": "Latest capture",
-      "capture_preview": "Preview",
-      "capture_reveal": "Show in folder",
-      "capture_default_prompt": "Please analyze this screenshot / recording.",
-      "capture_dismiss": "Dismiss this capture"
+      "capture_default_prompt": "Please analyze this screenshot / recording."
     },
     "requirements": {
       "title": "Requirements",

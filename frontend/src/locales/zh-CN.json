@@ -306,7 +306,11 @@
       "clipboard_unsupported": "当前平台的剪贴板写入不受支持",
       "result_unavailable": "抓取结果已不可用",
       "edit_expired": "这张截图已失效（可能已被新截图替换或已取消）",
-      "edit_invalid_image": "截图内容无效，请重试"
+      "edit_invalid_image": "截图内容无效，请重试",
+      "deliver_invalid": "结果去向无效",
+      "preview_expired": "这段录制预览已失效",
+      "edit_size_invalid": "窗口尺寸无效",
+      "edit_resize_failed": "调整窗口大小失败"
     }
   },
   "update": {
@@ -1403,11 +1407,7 @@
       "capture_shot_tip": "框选区域截图",
       "capture_gif_tip": "框选区域录制 GIF",
       "capture_remove": "移除附件",
-      "capture_latest": "最近结果",
-      "capture_preview": "预览",
-      "capture_reveal": "打开所在文件夹",
-      "capture_default_prompt": "请分析这张截图 / 录制内容。",
-      "capture_dismiss": "关闭这条最近结果"
+      "capture_default_prompt": "请分析这张截图 / 录制内容。"
     },
     "requirements": {
       "title": "需求",

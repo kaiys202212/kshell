@@ -7,7 +7,7 @@ import { useTranslation } from 'react-i18next';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { ArrowUpRight, Check, CircleHelp, Loader2, PanelRightClose, Settings2 } from 'lucide-react';
-import type { ChatBlock, ChatCommand, ChatInfo, ChatModelsView, CaptureResult, HubArchiveMonth, HubMessage, Session, TerminalInfo, ToolInfo, Workspace } from '../lib/api';
+import type { ChatBlock, ChatCommand, ChatInfo, ChatModelsView, HubArchiveMonth, HubMessage, Session, TerminalInfo, ToolInfo, Workspace } from '../lib/api';
 import {
   cancelChat,
   cancelHubSmartSend,
@@ -34,7 +34,6 @@ import {
   readCaptureData,
   readClipboardPaste,
   recallHubMessage,
-  revealCapture,
   sendChatPrompt,
   sendChatPromptBlocks,
   setChatModel,
@@ -297,23 +296,20 @@ export default function AgentHubPanel({ hidden = false, onCollapse }: AgentHubPa
   // hub:busy：后端激活/新建会话期间的动画提示（OpenSession/CreateNew 前后 Emit）。
   const [hubBusy, setHubBusy] = useState(false);
   useEffect(() => onHubBusy(setHubBusy), []);
-  // 抓取结果待发送附件 chips：每次 capture:done 追加一个 resource_link 附件。
+  // 抓取结果待发送附件 chips：仅当用户选择「添加到输入框」（Deliver==='attach'）时追加。
   // id 是本地自增唯一键（同一路径可能被重复抓取/重复推送），不用 path 作 React key。
   const [captureAttachments, setCaptureAttachments] = useState<{ id: number; path: string; mime: string; name: string }[]>([]);
   const captureAttachSeq = useRef(0);
-  // 最近一次抓取结果：发送附件后仍可预览/定位。
-  const [latestCapture, setLatestCapture] = useState<CaptureResult | null>(null);
-  // 预览中的抓取结果路径（null = 关闭 Lightbox）。
+  // 预览中的抓取结果路径（null = 关闭 Lightbox），由 chip 文件名点击触发。
   const [previewCapture, setPreviewCapture] = useState<string | null>(null);
-  // 统一订阅 capture:done：每次成功抓取追加一个待发送附件并更新最近结果。
+  // 统一订阅 capture:done：仅 attach 追加待发送附件；copy（仅剪贴板）不进输入框。
   // 空 Path 防御性忽略（后端契约保证非空，这里兜底）。
   useEffect(() => {
     if (typeof onCaptureDone !== 'function') return undefined;
     return onCaptureDone((res) => {
-      if (!res || !res.Path) return;
+      if (!res || !res.Path || res.Deliver !== 'attach') return;
       const mime = res.Kind === 'gif' ? 'image/gif' : 'image/png';
       const name = res.Path.replace(/\\/g, '/').split('/').pop() || res.Path;
-      setLatestCapture(res);
       const id = ++captureAttachSeq.current;
       setCaptureAttachments((prev) => [...prev, { id, path: res.Path, mime, name }]);
     });
@@ -1578,7 +1574,7 @@ export default function AgentHubPanel({ hidden = false, onCollapse }: AgentHubPa
               );
             })}
         </div>
-        {/* 待发送抓取附件 chips：每次 capture:done 追加一个，可单独删除。 */}
+        {/* 待发送抓取附件 chips：仅「添加到输入框」产生，点文件名预览、点 × 删除。 */}
         {captureAttachments.length > 0 && (
           <div data-testid="hub-capture-chips" className="flex flex-wrap items-center gap-1">
             {captureAttachments.map((att) => (
@@ -1587,9 +1583,15 @@ export default function AgentHubPanel({ hidden = false, onCollapse }: AgentHubPa
                 data-testid="hub-capture-chip"
                 className={cn(LIST_ROW, 'flex max-w-[21rem] items-center gap-1 rounded-full border border-border px-2.5 py-1 text-xs')}
               >
-                <span className="min-w-0 truncate" title={att.path}>
+                <button
+                  type="button"
+                  data-testid="hub-capture-chip-name"
+                  className="min-w-0 truncate text-left hover:text-foreground hover:underline"
+                  title={att.path}
+                  onClick={() => setPreviewCapture(att.path)}
+                >
                   {att.name}
-                </span>
+                </button>
                 <button
                   type="button"
                   aria-label={t('ui.hub.capture_remove')}
@@ -1600,43 +1602,6 @@ export default function AgentHubPanel({ hidden = false, onCollapse }: AgentHubPa
                 </button>
               </span>
             ))}
-          </div>
-        )}
-        {/* 最近结果条：发送附件后仍可预览/定位（文件仍在磁盘）。 */}
-        {latestCapture && (
-          <div data-testid="hub-capture-latest" className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
-            <span className="min-w-0 truncate" title={latestCapture.Path}>
-              {t('ui.hub.capture_latest')}: {latestCapture.Path.replace(/\\/g, '/').split('/').pop() || latestCapture.Path}
-            </span>
-            <button
-              type="button"
-              data-testid="hub-capture-preview"
-              className="rounded px-1 hover:text-foreground"
-              onClick={() => setPreviewCapture(latestCapture.Path)}
-            >
-              {t('ui.hub.capture_preview')}
-            </button>
-            <button
-              type="button"
-              data-testid="hub-capture-reveal"
-              className="rounded px-1 hover:text-foreground"
-              onClick={() => {
-                void revealCapture(latestCapture.Path).catch((e: unknown) =>
-                  useAppStore.getState().notify(backendError(e), 'error'),
-                );
-              }}
-            >
-              {t('ui.hub.capture_reveal')}
-            </button>
-            <button
-              type="button"
-              data-testid="hub-capture-dismiss"
-              aria-label={t('ui.hub.capture_dismiss')}
-              className="rounded px-1 hover:text-foreground"
-              onClick={() => setLatestCapture(null)}
-            >
-              ×
-            </button>
           </div>
         )}
         <textarea

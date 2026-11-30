@@ -3587,9 +3587,10 @@ describe('AgentHub 思考链卡片', () => {
   });
 
   describe('抓取附件闭环', () => {
+    // 默认带 Deliver:'attach'（预览态选「添加到输入框」才产生 chip）；copy 场景显式覆盖。
     const fireCapture = (over: Record<string, unknown>) => {
       if (!captureCb) throw new Error('onCaptureDone 未装配');
-      act(() => captureCb!({ Kind: 'screenshot', Path: 'D:\\captures\\shot-1.png', ...over }));
+      act(() => captureCb!({ Kind: 'screenshot', Path: 'D:\\captures\\shot-1.png', Deliver: 'attach', ...over }));
     };
 
     it('capture:done 生成待发送 chip，PNG/GIF 各自 resource_link 块', async () => {
@@ -3658,27 +3659,21 @@ describe('AgentHub 思考链卡片', () => {
     it('最近结果条：预览调用 readCaptureData、定位调用 revealCapture', async () => {
       render(<AgentHubPanel />);
       fireCapture({ Path: 'D:\\captures\\shot-1.png' });
-      const previewBtn = await screen.findByTestId('hub-capture-preview');
-      fireEvent.click(previewBtn);
+      // 点 chip 文件名 → 预览调用 readCaptureData；不再有独立的「最近结果条」。
+      fireEvent.click(await screen.findByTestId('hub-capture-chip-name'));
       await waitFor(() => expect(api.readCaptureData).toHaveBeenCalledWith('D:\\captures\\shot-1.png'));
       // 关闭 lightbox 后回到面板
       fireEvent.click(screen.getByRole('button', { name: tt('ui.chat.attachment_close') }));
-
-      fireEvent.click(screen.getByTestId('hub-capture-reveal'));
-      await waitFor(() => expect(api.revealCapture).toHaveBeenCalledWith('D:\\captures\\shot-1.png'));
+      // 旧的点名/定位/关闭三按钮最近结果条已移除
+      expect(screen.queryByTestId('hub-capture-latest')).toBeNull();
+      expect(screen.queryByTestId('hub-capture-reveal')).toBeNull();
     });
 
-    it('最近结果条：点 × 后整条收起，不触碰磁盘文件', async () => {
+    it('copy 去向的 capture:done 不生成 chip', async () => {
       render(<AgentHubPanel />);
-      fireCapture({ Path: 'D:\captures\shot-1.png' });
-      const bar = await screen.findByTestId('hub-capture-latest');
-      expect(bar.textContent).toContain('shot-1.png');
-
-      fireEvent.click(screen.getByTestId('hub-capture-dismiss'));
-      await waitFor(() => expect(screen.queryByTestId('hub-capture-latest')).toBeNull());
-      // 收起只是面板状态，不应触发任何抓取文件的后端调用
-      expect(api.readCaptureData).not.toHaveBeenCalled();
-      expect(api.revealCapture).not.toHaveBeenCalled();
+      fireCapture({ Path: 'D:\\captures\\shot-1.png', Deliver: 'copy' });
+      await act(async () => {});
+      expect(screen.queryAllByTestId('hub-capture-chip')).toHaveLength(0);
     });
 
     it('空 Path 的 capture:done 被忽略，不生成 chip', async () => {
