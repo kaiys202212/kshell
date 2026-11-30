@@ -63,12 +63,15 @@ func monitorSignature(m capture.Rect) string {
 // computeEditorWindowRect 计算截图编辑器浮窗的目标矩形（虚拟屏绝对物理像素）。
 //
 // 规则（见设计文档 §4.4）：
-//   - 图片 1:1 展示；窗口宽高至少为最小窗口（minW × minH）。
+//   - 图片 1:1 展示；窗口宽高至少为最小窗口（minW × minH，均为物理像素）。
 //   - 窗口高 = 显示图片高 + chromeH（顶栏+底栏，物理像素）。
 //   - 仅当超出工作区时才等比缩小图片适配（保留大图缩放，此时最小值不生效）。
 //   - 位置：有记忆偏移则用 work 左上角 + 偏移；否则工作区居中。
 //   - 最终夹紧进工作区，保证不溢出（含窗口比工作区还大时贴左上）。
-func computeEditorWindowRect(imgW, imgH int, work capture.Rect, remembered *imgPoint, chromeH int) editorRect {
+//
+// minW/minH 由调用方按显示器 Scale 换算后传入（逻辑像素 × scale）：小图开窗与
+// 后续 grip 缩放的夹紧下限必须一致，否则首次拖动会跳一下。
+func computeEditorWindowRect(imgW, imgH int, work capture.Rect, remembered *imgPoint, chromeH, minW, minH int) editorRect {
 	if imgW <= 0 || imgH <= 0 {
 		return editorRect{X: work.X, Y: work.Y, W: 1, H: 1}
 	}
@@ -97,12 +100,12 @@ func computeEditorWindowRect(imgW, imgH int, work capture.Rect, remembered *imgP
 	}
 	winW := dispW
 	winH := dispH + chromeH
-	// 不小于最小窗口：小图也开一个 760×480 的窗，图片在 stage 内 1:1 居中。
-	if winW < captureEditorMinLogicalW {
-		winW = captureEditorMinLogicalW
+	// 不小于最小窗口：小图也开一个 minW×minH（物理像素）的窗，图片在 stage 内 1:1 居中。
+	if winW < minW {
+		winW = minW
 	}
-	if winH < captureEditorMinLogicalH {
-		winH = captureEditorMinLogicalH
+	if winH < minH {
+		winH = minH
 	}
 
 	var x, y int
@@ -249,7 +252,9 @@ func (a *App) enterCaptureEditorWindow(snap captureWindowSnapshot, imgW, imgH in
 		scale = 1
 	}
 	chromeH := int(float64(captureEditorChromeLogical)*scale + 0.5)
-	r := computeEditorWindowRect(imgW, imgH, work, remembered, chromeH)
+	minW := int(float64(captureEditorMinLogicalW)*scale + 0.5)
+	minH := int(float64(captureEditorMinLogicalH)*scale + 0.5)
+	r := computeEditorWindowRect(imgW, imgH, work, remembered, chromeH, minW, minH)
 
 	if captureWindowSetPos != nil && !captureWindowSetPos(hwnd, r, true) {
 		log.Printf("截图浮窗几何应用失败，回退全屏 overlay")
@@ -265,7 +270,6 @@ func (a *App) enterCaptureEditorWindow(snap captureWindowSnapshot, imgW, imgH in
 func (a *App) ResizeCaptureEditorWindow(width, height int) error {
 	a.mu.Lock()
 	snap := a.editorWindow
-	ctx := a.ctx
 	a.mu.Unlock()
 	if snap == nil {
 		return fmt.Errorf("err.capture.edit_expired|未处于编辑浮窗")
@@ -312,7 +316,6 @@ func (a *App) ResizeCaptureEditorWindow(width, height int) error {
 	if !captureWindowSetPos(hwnd, target, true) {
 		return fmt.Errorf("err.capture.edit_resize_failed|调整大小失败")
 	}
-	_ = ctx
 	return nil
 }
 

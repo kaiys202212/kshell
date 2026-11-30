@@ -274,6 +274,10 @@ type App struct {
 	// lastCapturePath 是最近一次成功结果的绝对路径，ReadCaptureData/RevealCapture
 	// 仅授权该路径（受限预览/定位）；captureMu 保护。
 	lastCapturePath string
+	// recentCapturePaths 是最近若干次成功结果的绝对路径（有界，最新在前），
+	// 用于多附件 chip 的预览授权：只授权最近一次会让更早的 chip 预览失效。
+	// captureMu 保护。
+	recentCapturePaths []string
 	// gif 是当前录制会话（nil = 空闲）；captureMu 保护。
 	gif *gifRecording
 	// pendingShot 是等待编辑器确认的截图（内存单槽，nil = 无）；captureMu 保护。

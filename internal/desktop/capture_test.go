@@ -5,6 +5,7 @@ package desktop
 import (
 	"context"
 	"errors"
+	"fmt"
 	"image"
 	"os"
 	"path/filepath"
@@ -1075,8 +1076,8 @@ func TestCaptureResultPathTempPNGWhenSaveDisabled(t *testing.T) {
 	t.Cleanup(func() { _ = os.Remove(res.Path) })
 }
 
-// TestReadCaptureDataAuthorizedRecent 覆盖最近结果可读、旧结果/相邻文件/穿越/目录/
-// 缺失文件均拒绝。
+// TestReadCaptureDataAuthorizedRecent 覆盖最近结果可读、相邻文件/穿越/目录/缺失文件
+// 均拒绝；有界窗口内的旧结果仍可读（多附件 chip 预览需要），超出窗口才失效。
 func TestReadCaptureDataAuthorizedRecent(t *testing.T) {
 	dir := t.TempDir()
 	stubCapture(t, fakeCapturer{monitors: monPrimary(), pos: image.Pt(5, 5)}, nil, nil)
@@ -1116,7 +1117,7 @@ func TestReadCaptureDataAuthorizedRecent(t *testing.T) {
 		t.Fatalf("目录应拒绝，err = %v", err)
 	}
 
-	// 产生新结果后，旧结果不再授权。
+	// 产生新结果后，旧结果仍在有界预览窗口内可读（多附件 chip 逐条预览需要）。
 	second, err := a.CaptureScreenshot()
 	if err != nil {
 		t.Fatalf("CaptureScreenshot(second): %v", err)
@@ -1124,8 +1125,8 @@ func TestReadCaptureDataAuthorizedRecent(t *testing.T) {
 	if second.Path == first.Path {
 		t.Fatal("两次截图路径不应相同")
 	}
-	if _, err := a.ReadCaptureData(first.Path); !errors.Is(err, errCaptureResultUnavailable) {
-		t.Fatalf("旧结果应失效，err = %v", err)
+	if _, err := a.ReadCaptureData(first.Path); err != nil {
+		t.Fatalf("旧结果在窗口内应仍可读: %v", err)
 	}
 	if _, err := a.ReadCaptureData(second.Path); err != nil {
 		t.Fatalf("最新结果应可读: %v", err)
@@ -1163,5 +1164,31 @@ func TestRevealCaptureOnlyRecent(t *testing.T) {
 	}
 	if len(*calls) != before {
 		t.Fatalf("越权路径不应调用系统定位，calls=%v", *calls)
+	}
+}
+
+// TestPushRecentCaptureBounded 覆盖预览授权列表：最新在前、去重、有界截断。
+func TestPushRecentCaptureBounded(t *testing.T) {
+	var list []string
+	// 依次记录多个结果，最新应排在最前。
+	list = pushRecentCapture(list, `C:\a\1.png`)
+	list = pushRecentCapture(list, `C:\a\2.png`)
+	if len(list) != 2 || list[0] != `C:\a\2.png` || list[1] != `C:\a\1.png` {
+		t.Fatalf("最新应在前: %v", list)
+	}
+	// 重复路径去重且提到最前。
+	list = pushRecentCapture(list, `C:\a\1.png`)
+	if len(list) != 2 || list[0] != `C:\a\1.png` {
+		t.Fatalf("重复路径应去重并置顶: %v", list)
+	}
+	// 超过上限则截断，且仍只保留最新 maxRecentCapturePaths 条。
+	for i := 0; i < maxRecentCapturePaths+5; i++ {
+		list = pushRecentCapture(list, fmt.Sprintf(`C:\a\extra-%d.png`, i))
+	}
+	if len(list) != maxRecentCapturePaths {
+		t.Fatalf("应截断到 %d 条，got %d", maxRecentCapturePaths, len(list))
+	}
+	if list[0] != fmt.Sprintf(`C:\a\extra-%d.png`, maxRecentCapturePaths+4) {
+		t.Fatalf("截断后仍应最新在前: %q", list[0])
 	}
 }

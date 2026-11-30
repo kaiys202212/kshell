@@ -3656,7 +3656,7 @@ describe('AgentHub 思考链卡片', () => {
       expect(blocks[0]).toEqual({ Type: 'text', Text: tt('ui.hub.capture_default_prompt') });
     });
 
-    it('最近结果条：预览调用 readCaptureData、定位调用 revealCapture', async () => {
+    it('点 chip 文件名调用 readCaptureData 预览；旧最近结果条已移除', async () => {
       render(<AgentHubPanel />);
       fireCapture({ Path: 'D:\\captures\\shot-1.png' });
       // 点 chip 文件名 → 预览调用 readCaptureData；不再有独立的「最近结果条」。

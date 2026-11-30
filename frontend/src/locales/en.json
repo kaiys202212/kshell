@@ -417,8 +417,7 @@
         "copy": "Copy only",
         "attach": "Add to input",
         "preview_title": "Recording preview",
-        "preview_close": "Close",
-        "hint": "Enter to finish · Esc to cancel · Ctrl+Z undo · Ctrl+Y redo"
+        "preview_close": "Close"
       }
     },
     "toolsync": {

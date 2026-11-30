@@ -13,7 +13,7 @@ func work1920x1040() capture.Rect { return capture.Rect{X: 0, Y: 0, W: 1920, H: 
 
 // 小图不再开「图片大小」的窄窗；窗口放到最小 760×480 并在工作区居中（决议 B）。
 func TestComputeEditorWindowRectFitsSmallImage(t *testing.T) {
-	r := computeEditorWindowRect(300, 200, work1920x1040(), nil, 0)
+	r := computeEditorWindowRect(300, 200, work1920x1040(), nil, 0, captureEditorMinLogicalW, captureEditorMinLogicalH)
 	if r.W != captureEditorMinLogicalW || r.H != captureEditorMinLogicalH {
 		t.Fatalf("小图应开最小窗口: got %dx%d", r.W, r.H)
 	}
@@ -28,7 +28,7 @@ func TestComputeEditorWindowRectFitsSmallImage(t *testing.T) {
 func TestComputeEditorWindowRectScalesLargeImage(t *testing.T) {
 	const chromeH = 96
 	work := work1920x1040()
-	r := computeEditorWindowRect(3840, 2160, work, nil, chromeH)
+	r := computeEditorWindowRect(3840, 2160, work, nil, chromeH, captureEditorMinLogicalW, captureEditorMinLogicalH)
 	if r.W > work.W || r.H > work.H {
 		t.Fatalf("浮窗不得超出工作区: got %dx%d work %dx%d", r.W, r.H, work.W, work.H)
 	}
@@ -46,7 +46,7 @@ func TestComputeEditorWindowRectScalesLargeImage(t *testing.T) {
 
 func TestComputeEditorWindowRectUsesRememberedOffset(t *testing.T) {
 	work := work1920x1040()
-	r := computeEditorWindowRect(300, 200, work, &imgPoint{X: 120, Y: 80}, 0)
+	r := computeEditorWindowRect(300, 200, work, &imgPoint{X: 120, Y: 80}, 0, captureEditorMinLogicalW, captureEditorMinLogicalH)
 	if r.X != work.X+120 || r.Y != work.Y+80 {
 		t.Fatalf("应使用记忆偏移: got (%d,%d) want (%d,%d)", r.X, r.Y, work.X+120, work.Y+80)
 	}
@@ -54,7 +54,7 @@ func TestComputeEditorWindowRectUsesRememberedOffset(t *testing.T) {
 
 func TestComputeEditorWindowRectClampsOverflow(t *testing.T) {
 	work := work1920x1040()
-	r := computeEditorWindowRect(300, 200, work, &imgPoint{X: 99999, Y: 99999}, 0)
+	r := computeEditorWindowRect(300, 200, work, &imgPoint{X: 99999, Y: 99999}, 0, captureEditorMinLogicalW, captureEditorMinLogicalH)
 	if r.X+r.W > work.Right() || r.Y+r.H > work.Bottom() {
 		t.Fatalf("记忆越界应夹紧: got rect=%+v work=%+v", r, work)
 	}
@@ -80,7 +80,7 @@ func TestMonitorSignatureStable(t *testing.T) {
 func TestComputeEditorWindowRectHonoursMinSize(t *testing.T) {
 	const chromeH = 84
 	work := work1920x1040()
-	r := computeEditorWindowRect(300, 200, work, nil, chromeH)
+	r := computeEditorWindowRect(300, 200, work, nil, chromeH, captureEditorMinLogicalW, captureEditorMinLogicalH)
 	if r.W != captureEditorMinLogicalW || r.H != captureEditorMinLogicalH {
 		t.Fatalf("小图应开最小窗口 %dx%d，got %dx%d",
 			captureEditorMinLogicalW, captureEditorMinLogicalH, r.W, r.H)
@@ -96,7 +96,7 @@ func TestComputeEditorWindowRectHonoursMinSize(t *testing.T) {
 func TestComputeEditorWindowRectShrinksLargeImage(t *testing.T) {
 	const chromeH = 84
 	work := work1920x1040()
-	r := computeEditorWindowRect(3840, 2160, work, nil, chromeH)
+	r := computeEditorWindowRect(3840, 2160, work, nil, chromeH, captureEditorMinLogicalW, captureEditorMinLogicalH)
 	if r.W > work.W || r.H > work.H {
 		t.Fatalf("不得超出工作区: %dx%d work %dx%d", r.W, r.H, work.W, work.H)
 	}
@@ -111,6 +111,19 @@ func TestComputeEditorWindowRectShrinksLargeImage(t *testing.T) {
 	wantRatio := 3840.0 / 2160.0
 	if math.Abs(gotRatio-wantRatio) > 0.02 {
 		t.Fatalf("宽高比偏差过大: got %.3f want %.3f", gotRatio, wantRatio)
+	}
+}
+
+// 小图开窗的最小尺寸必须按显示器 Scale 换算为物理像素（否则高 DPI 下窗口过窄、工具条被裁）。
+func TestComputeEditorWindowRectScalesMinByDPI(t *testing.T) {
+	const scale = 1.5
+	work := capture.Rect{X: 0, Y: 0, W: 3840, H: 2160}
+	chromeH := int(float64(captureEditorChromeLogical) * scale)
+	minW := int(float64(captureEditorMinLogicalW) * scale)
+	minH := int(float64(captureEditorMinLogicalH) * scale)
+	r := computeEditorWindowRect(300, 200, work, nil, chromeH, minW, minH)
+	if r.W != minW || r.H != minH {
+		t.Fatalf("150%% 缩放下小图应开到 %dx%d 物理像素，got %dx%d", minW, minH, r.W, r.H)
 	}
 }
 

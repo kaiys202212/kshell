@@ -30,6 +30,7 @@ func (a *App) enterGifPreview(res CaptureResult, region capture.Rect) bool {
 	a.captureState = CaptureStateGifPreview
 	// 授权 ReadCaptureData（前端可能走它做定位/再次预览）。
 	a.lastCapturePath = res.Path
+	a.recentCapturePaths = pushRecentCapture(a.recentCapturePaths, res.Path)
 	a.captureMu.Unlock()
 
 	a.enterCaptureEditorWindow(snap, res.Width, res.Height, region)

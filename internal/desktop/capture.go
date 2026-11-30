@@ -95,24 +95,41 @@ func (a *App) emitCaptureDone(res CaptureResult) error {
 	}
 	a.captureMu.Lock()
 	a.lastCapturePath = res.Path
+	a.recentCapturePaths = pushRecentCapture(a.recentCapturePaths, res.Path)
 	a.captureMu.Unlock()
 	a.Emit("capture:done", res)
 	return nil
 }
 
-// resolveRecentCapture 校验 path 是否为当前「最近成功结果」并返回真实路径。
-// 授权判据是词法 Clean + Abs 后与 lastCapturePath 完全一致（只放行最近这一次产物）；
-// resolveRealPath 只用于把路径归一化为实际落点（Windows junction / Unix 符号链接
-// 落点），不作为额外授权条件——两端是同一路径，比对恒真，别误以为它多拦了一层。
+// maxRecentCapturePaths 是有界预览授权窗口的大小：够覆盖 hub 待发送 chip 的常见数量，
+// 又不至于无限累积内存。
+const maxRecentCapturePaths = 32
+
+// pushRecentCapture 把 path 放到有界列表最前（去重、最新在前、超限截断）。
+func pushRecentCapture(list []string, path string) []string {
+	next := make([]string, 0, len(list)+1)
+	next = append(next, path)
+	for _, p := range list {
+		if !samePath(p, path) && len(next) < maxRecentCapturePaths {
+			next = append(next, p)
+		}
+	}
+	return next
+}
+
+// resolveRecentCapture 校验 path 是否在最近成功结果集内并返回真实路径。
+// 授权判据是词法 Clean + Abs 后与该集合中的某项完全一致（放行最近若干次产物，
+// 以支持多附件 chip 的逐条预览）；resolveRealPath 只用于把路径归一化为实际落点
+//（Windows junction / Unix 符号链接落点），不作为额外授权条件。
 func (a *App) resolveRecentCapture(path string) (string, error) {
 	req := strings.TrimSpace(path)
 	if req == "" {
 		return "", errCaptureResultUnavailable
 	}
 	a.captureMu.Lock()
-	recent := a.lastCapturePath
+	recents := a.recentCapturePaths
 	a.captureMu.Unlock()
-	if recent == "" {
+	if len(recents) == 0 {
 		return "", errCaptureResultUnavailable
 	}
 	cleaned := filepath.Clean(req)
@@ -120,7 +137,14 @@ func (a *App) resolveRecentCapture(path string) (string, error) {
 	if err != nil {
 		return "", errCaptureResultUnavailable
 	}
-	if !samePath(abs, recent) {
+	authorized := false
+	for _, r := range recents {
+		if samePath(abs, r) {
+			authorized = true
+			break
+		}
+	}
+	if !authorized {
 		return "", errCaptureResultUnavailable
 	}
 	resolved, err := resolveRealPath(abs)

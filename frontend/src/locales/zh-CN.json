@@ -417,8 +417,7 @@
         "copy": "仅复制到剪贴板",
         "attach": "添加到输入框",
         "preview_title": "录制预览",
-        "preview_close": "关闭",
-        "hint": "Enter 完成 · Esc 取消 · Ctrl+Z 撤销 · Ctrl+Y 重做"
+        "preview_close": "关闭"
       }
     },
     "toolsync": {

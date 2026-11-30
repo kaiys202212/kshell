@@ -71,12 +71,6 @@ func (a *App) grabScreenshot(cfg config.CaptureConfig, rect capture.Rect) ([]byt
 	return pngBytes, frame.Image, nil
 }
 
-// finishScreenshot 是截图产出的统一收尾（无去向，整屏直出）；保留旧签名供既有
-// 调用方使用。deliver 为空表示不经预览浮窗，capture:done 不带 Deliver。
-func (a *App) finishScreenshot(cfg config.CaptureConfig, pngBytes []byte, img image.Image, start time.Time) (CaptureResult, error) {
-	return a.finishScreenshotDeliver(cfg, pngBytes, img, start, "")
-}
-
 // finishScreenshotDeliver 是截图产出的统一收尾：落盘（或临时 PNG）→ 剪贴板 → 通知
 // → capture:done。整屏截图与编辑器提交都经此，保证两条链路产物一致；deliver
 // 仅写入结果字段（attach/copy 的产物与剪贴板行为完全相同）。
