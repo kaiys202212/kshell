@@ -27,8 +27,11 @@ type captureWindowSnapshot struct {
 const (
 	captureEditorMinW = 960
 	captureEditorMinH = 640
-	// captureEditorChromeLogical 是工具条+提示条的估算高度（逻辑像素）；按显示器 Scale 换算。
-	captureEditorChromeLogical = 64
+	// captureEditorChromeLogical 是顶栏(44)+底栏(40) 的高度合计（逻辑像素）；按显示器 Scale 换算。
+	captureEditorChromeLogical = 84
+	// 浮窗最小尺寸（逻辑像素）：顶栏三段式单行不折行的最小可用宽度，及 stage 可视高度下限。
+	captureEditorMinLogicalW = 760
+	captureEditorMinLogicalH = 480
 )
 
 // 平台注入接缝：windows 实现注入真实 Win32 操作；其它平台注入 no-op。
@@ -59,9 +62,10 @@ func monitorSignature(m capture.Rect) string {
 
 // computeEditorWindowRect 计算截图编辑器浮窗的目标矩形（虚拟屏绝对物理像素）。
 //
-// 规则（见设计文档 §5）：
-//   - 尺寸按图片 1:1；仅当图片超过工作区时等比缩小（scale<=1）。
-//   - 窗口总高 = 显示图片高 + chromeH（工具条/提示条，物理像素）。
+// 规则（见设计文档 §4.4）：
+//   - 图片 1:1 展示；窗口宽高至少为最小窗口（minW × minH）。
+//   - 窗口高 = 显示图片高 + chromeH（顶栏+底栏，物理像素）。
+//   - 仅当超出工作区时才等比缩小图片适配（保留大图缩放，此时最小值不生效）。
 //   - 位置：有记忆偏移则用 work 左上角 + 偏移；否则工作区居中。
 //   - 最终夹紧进工作区，保证不溢出（含窗口比工作区还大时贴左上）。
 func computeEditorWindowRect(imgW, imgH int, work capture.Rect, remembered *imgPoint, chromeH int) editorRect {
@@ -93,6 +97,13 @@ func computeEditorWindowRect(imgW, imgH int, work capture.Rect, remembered *imgP
 	}
 	winW := dispW
 	winH := dispH + chromeH
+	// 不小于最小窗口：小图也开一个 760×480 的窗，图片在 stage 内 1:1 居中。
+	if winW < captureEditorMinLogicalW {
+		winW = captureEditorMinLogicalW
+	}
+	if winH < captureEditorMinLogicalH {
+		winH = captureEditorMinLogicalH
+	}
 
 	var x, y int
 	if remembered != nil {
@@ -116,6 +127,31 @@ func computeEditorWindowRect(imgW, imgH int, work capture.Rect, remembered *imgP
 		y = work.Y
 	}
 	return editorRect{X: x, Y: y, W: winW, H: winH}
+}
+
+// clampEditorResize 把目标尺寸夹进工作区：保持左上角不变，宽高不低于最小值，
+// 超出工作区右下边界时只收缩不改位置。纯函数，便于单测。
+func clampEditorResize(cur editorRect, wantW, wantH int, work capture.Rect, minW, minH int) editorRect {
+	w, h := wantW, wantH
+	if w < minW {
+		w = minW
+	}
+	if h < minH {
+		h = minH
+	}
+	if maxW := work.Right() - cur.X; w > maxW {
+		w = maxW
+	}
+	if maxH := work.Bottom() - cur.Y; h > maxH {
+		h = maxH
+	}
+	if w < 1 {
+		w = 1
+	}
+	if h < 1 {
+		h = 1
+	}
+	return editorRect{X: cur.X, Y: cur.Y, W: w, H: h}
 }
 
 // monitorFor 返回包含 p 的显示器（p 为物理像素屏坐标）；p 不在任何屏时回落首个。
@@ -222,6 +258,62 @@ func (a *App) enterCaptureEditorWindow(snap captureWindowSnapshot, imgW, imgH in
 	}
 	a.setWindowHidden(false)
 	log.Printf("截图浮窗已进入：显示器=%s 目标=%+v 图片=%dx%d", monitorSignature(mon.Bounds), r, imgW, imgH)
+}
+
+// ResizeCaptureEditorWindow 按逻辑像素调整编辑浮窗大小（前端 grip 调用）。
+// 仅在已进入浮窗时生效；越界自动夹紧到当前显示器工作区，保持左上角不变。
+func (a *App) ResizeCaptureEditorWindow(width, height int) error {
+	a.mu.Lock()
+	snap := a.editorWindow
+	ctx := a.ctx
+	a.mu.Unlock()
+	if snap == nil {
+		return fmt.Errorf("err.capture.edit_expired|未处于编辑浮窗")
+	}
+	if width <= 0 || height <= 0 {
+		return fmt.Errorf("err.capture.edit_size_invalid|尺寸非法")
+	}
+	hwnd := uintptr(0)
+	if captureWindowHwnd != nil {
+		hwnd = captureWindowHwnd()
+	}
+	if hwnd == 0 || captureWindowSetPos == nil {
+		return fmt.Errorf("err.capture.edit_expired|取不到窗口")
+	}
+
+	scale := 1.0
+	work := capture.Rect{}
+	ms, _ := captureSystem().Monitors()
+	cur := editorRect{}
+	if captureWindowRectFn != nil {
+		if r, ok := captureWindowRectFn(hwnd); ok {
+			cur = editorRect{X: r.X, Y: r.Y, W: r.W, H: r.H}
+		}
+	}
+	cx := cur.X + cur.W/2
+	cy := cur.Y + cur.H/2
+	mon := monitorFor(ms, imgPoint{X: cx, Y: cy})
+	if mon.Scale > 0 {
+		scale = mon.Scale
+	}
+	work = mon.WorkArea
+	if work.Empty() {
+		work = mon.Bounds
+	}
+	if work.Empty() {
+		return fmt.Errorf("err.capture.edit_expired|取不到工作区")
+	}
+
+	wantW := int(float64(width)*scale + 0.5)
+	wantH := int(float64(height)*scale + 0.5)
+	minW := int(float64(captureEditorMinLogicalW)*scale + 0.5)
+	minH := int(float64(captureEditorMinLogicalH)*scale + 0.5)
+	target := clampEditorResize(cur, wantW, wantH, work, minW, minH)
+	if !captureWindowSetPos(hwnd, target, true) {
+		return fmt.Errorf("err.capture.edit_resize_failed|调整大小失败")
+	}
+	_ = ctx
+	return nil
 }
 
 // exitCaptureEditorWindow 从浮窗恢复主窗原状（幂等）：记录当前位置、关置顶、还原

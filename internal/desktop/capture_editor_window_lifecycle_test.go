@@ -113,8 +113,8 @@ func TestEnterExitRestoresSnapshot(t *testing.T) {
 	if len(applied) != 1 {
 		t.Fatalf("enter 应应用一次几何: %v", applied)
 	}
-	if applied[0].W != 300 {
-		t.Fatalf("小图浮窗宽应 1:1=300: %+v", applied[0])
+	if applied[0].W != captureEditorMinLogicalW {
+		t.Fatalf("小图浮窗应放到最小窗口宽 %d: %+v", captureEditorMinLogicalW, applied[0])
 	}
 	if a.editorWindow == nil {
 		t.Fatal("enter 后应记录快照")
