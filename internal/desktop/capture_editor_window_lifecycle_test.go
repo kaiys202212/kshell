@@ -260,6 +260,54 @@ func TestExitPersistsPlacementRelativeToWorkArea(t *testing.T) {
 	}
 }
 
+// setupExitVisibilityTest 装配 exit 可见性用例：快照 hidden 表示收尾后是否保持隐藏，
+// 统计 windowShow/windowHide 调用次数。
+func setupExitVisibilityTest(t *testing.T, hidden bool) (*App, *int, *int) {
+	t.Helper()
+	a, _, _ := editTestApp(t)
+	stubEditorSeams(t)
+	const hwnd = uintptr(0x9999)
+	captureWindowHwnd = func() uintptr { return hwnd }
+	captureWindowRectFn = func(uintptr) (capture.Rect, bool) { return capture.Rect{}, false }
+	captureWindowTopmost = func(uintptr, bool) {}
+	captureWindowSetPos = func(uintptr, editorRect, bool, bool) bool { return true }
+	editorPlacementsLoad = func() map[string]imgPoint { return nil }
+	editorPlacementsSave = func(map[string]imgPoint) error { return nil }
+	windowSetMinSize = func(context.Context, int, int) {}
+	windowMaximise = func(context.Context) {}
+	var hided, showed int
+	windowHide = func(context.Context) { hided++ }
+	windowShow = func(context.Context) { showed++ }
+	a.ctx = context.Background()
+	a.editorWindow = &captureWindowSnapshot{hidden: hidden, rect: capture.Rect{X: 0, Y: 0, W: 1280, H: 800}, minW: 960, minH: 640}
+	return a, &hided, &showed
+}
+
+// attach 是唯一会主动把主窗带到前台的去向：即使快照要求保持隐藏也要显示。
+func TestExitWithAttachShowsHiddenWindow(t *testing.T) {
+	a, hided, showed := setupExitVisibilityTest(t, true)
+	a.exitCaptureEditorWindowWithVisibility(true)
+	if *showed != 1 || *hided != 0 {
+		t.Fatalf("attach 应显示主窗: show=%d hide=%d", *showed, *hided)
+	}
+	if a.windowHidden {
+		t.Fatal("attach 显示后 windowHidden 应为 false")
+	}
+}
+
+// copy/关闭等去向按快照恢复：为抓取隐藏过的主窗不得被弹回前台。
+func TestExitWithCopyKeepsHiddenWindow(t *testing.T) {
+	a, hided, showed := setupExitVisibilityTest(t, true)
+	a.exitCaptureEditorWindowWithVisibility(false)
+	if *hided != 1 || *showed != 0 {
+		t.Fatalf("copy 应保持隐藏: hide=%d show=%d", *hided, *showed)
+	}
+	if !a.windowHidden {
+		t.Fatal("copy 收尾后 windowHidden 应为 true")
+	}
+}
+
+
 // setupEditorShowTest 是「进入浮窗仍保持隐藏，等前端就绪再显示」用例的公共夹具。
 func setupEditorShowTest(t *testing.T) (*App, *int, *int, *[]bool) {
 	t.Helper()

@@ -17,7 +17,8 @@ type editorRect struct{ X, Y, W, H int }
 
 // captureWindowSnapshot 是进入截图前记录的主窗状态，离开编辑器时据此恢复原状。
 type captureWindowSnapshot struct {
-	hidden     bool         // 截图前是否已收进托盘/隐藏
+	// hidden 是「收尾后是否保持隐藏」：截图前已在托盘，或为抓取隐藏过（hide_window）。
+	hidden     bool
 	maximised  bool         // 截图前是否最大化
 	minimised  bool         // 截图前是否最小化
 	rect       capture.Rect // 截图前窗口矩形（物理像素）
@@ -420,9 +421,23 @@ func (a *App) ResizeCaptureEditorWindow(width, height int) error {
 	return nil
 }
 
-// exitCaptureEditorWindow 从浮窗恢复主窗原状（幂等）：记录当前位置、关置顶、还原
-// 最小尺寸/最大化/矩形、按快照恢复隐藏。未进入浮窗时直接返回，不做任何窗口操作。
+// exitCaptureEditorWindow 从浮窗恢复主窗原状（幂等）：按快照语义决定可见性，
+// 为截图/录制隐藏过的主窗保持隐藏（copy/取消/关闭等去向不主动弹主窗）。
 func (a *App) exitCaptureEditorWindow() {
+	a.exitCaptureEditorWindowWithVisibility(false)
+}
+
+// exitCaptureEditorWindowAfterDeliver 按结果去向恢复主窗：仅 attach（添加到 Agent Hub
+// 输入框）时主动显示主窗，让用户看到刚加上的附件；copy/关闭等其它去向保持快照语义。
+func (a *App) exitCaptureEditorWindowAfterDeliver(deliver string) {
+	a.exitCaptureEditorWindowWithVisibility(deliver == DeliverAttach)
+}
+
+// exitCaptureEditorWindowWithVisibility 从浮窗恢复主窗原状（幂等）：记录当前位置、
+// 关置顶、还原最小尺寸/最大化/矩形，再按 forceShow/快照恢复可见性。
+// forceShow 为 true 时无视快照直接显示主窗；否则 snap.hidden 决定收尾后是否保持隐藏。
+// 未进入浮窗时直接返回，不做任何窗口操作。
+func (a *App) exitCaptureEditorWindowWithVisibility(forceShow bool) {
 	// 与 show 串行：先取消待显示，再恢复几何，晚到的 ready 不得在恢复后显示。
 	a.editorWinMu.Lock()
 	defer a.editorWinMu.Unlock()
@@ -468,17 +483,17 @@ func (a *App) exitCaptureEditorWindow() {
 			}, false, false)
 		}
 	}
-	// 恢复可见性：原本隐藏就重新隐藏，否则显示。
+	// 恢复可见性：attach 强制显示；其余按快照——原本隐藏/为抓取隐藏过的重新隐藏。
 	if ctx != nil {
-		if snap.hidden {
-			windowHide(ctx)
-			a.setWindowHidden(true)
-		} else {
+		if forceShow || !snap.hidden {
 			windowShow(ctx)
 			a.setWindowHidden(false)
+		} else {
+			windowHide(ctx)
+			a.setWindowHidden(true)
 		}
 	}
-	log.Printf("截图浮窗已退出：恢复最大化=%v 隐藏=%v 矩形=%+v", snap.maximised, snap.hidden, snap.rect)
+	log.Printf("截图浮窗已退出：恢复最大化=%v 隐藏=%v 强制显示=%v 矩形=%+v", snap.maximised, snap.hidden, forceShow, snap.rect)
 }
 
 // recordEditorPlacement 把当前窗口位置按所在显示器记入位置表并落盘。
