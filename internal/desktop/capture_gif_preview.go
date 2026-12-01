@@ -22,14 +22,14 @@ var errCapturePreviewExpired = fmt.Errorf("err.capture.preview_expired|GIF 预�
 
 // enterGifPreview 把主窗改造为贴合 GIF 尺寸的预览浮窗，进入 gifpreview 状态并推送
 // capture:gifpreview。返回是否成功进入（调用方据此决定是否复位 idle）。
-// windowVisibleBefore 是录制开始时主窗是否可见：要可见的（hideForCapture 真隐藏过）
-// 退出预览后显示主窗，本来就隐藏在托盘的则重新收回托盘。
+// restoreVisible 是预览关闭/复制（非 attach）后是否恢复主窗可见：为录制隐藏过或
+// 录制前已在托盘的主窗保持隐藏；attach 由提交出口强制显示。
 // 取不到窗口时 enterCaptureEditorWindow 会回退全屏 overlay，此时浮窗由前端全屏渲染。
-func (a *App) enterGifPreview(res CaptureResult, region capture.Rect, windowVisibleBefore bool) bool {
+func (a *App) enterGifPreview(res CaptureResult, region capture.Rect, restoreVisible bool) bool {
 	snap := a.captureWindowState()
-	// 快照的 hidden 反映的是「录制结束后主窗该不该可见」，不是当前隐藏状态
+	// 快照的 hidden 反映的是「预览关闭后主窗是否该保持隐藏」，不是当前隐藏状态
 	//（录制期间一律隐藏）。进入浮窗期间保持隐藏，等前端就绪再显示。
-	snap.hidden = !windowVisibleBefore
+	snap.hidden = !restoreVisible
 	a.captureMu.Lock()
 	a.pendingGifPreview = &gifPreview{res: res}
 	a.captureState = CaptureStateGifPreview

@@ -88,9 +88,8 @@ type gifRecording struct {
 
 	// restoreWindow 恢复主窗（录制全程保持隐藏，收尾时调用；nil 表示无需恢复）。
 	restoreWindow func()
-	// windowVisibleBefore 记录录制开始时主窗是否可见：关闭 GIF 预览后据此决定
-	// 显示主窗还是回托盘（托盘热键录制的窗口本来就隐藏，不能把它唤到前台）。
-	windowVisibleBefore bool
+	// restoreVisible 记录预览关闭后是否恢复主窗可见（见 gifSelectFlow 的说明）。
+	restoreVisible bool
 }
 
 // fail 记录首个错误（并发安全；后续错误不覆盖首个）。
@@ -265,10 +264,12 @@ func (a *App) onGifHotkey() {
 // 主窗必须保持隐藏到录制收尾（设计决策 8「入口隐藏」）：成功时恢复动作移交
 // finishGif，失败/取消则由本函数 defer 恢复，避免录进 kshell 自身。
 func (a *App) gifSelectFlow(ctx context.Context, cfg config.CaptureConfig) {
-	// 记录录制开始时主窗是否可见：决定关闭 GIF 预览后显示主窗还是回托盘
-	//（托盘热键录制的窗口原本就隐藏，hideForCapture 是 no-op）。
+	// restoreVisible 记录预览关闭/复制（非 attach）后是否恢复主窗可见：
+	// 只有「未配置抓取前隐藏」且录制开始时主窗可见，才恢复；为录制隐藏过的主窗
+	// 保持隐藏，只有 attach 才主动显示（由 exitCaptureEditorWindowAfterDeliver 决定）。
+	// 托盘热键录制的窗口本来就隐藏，不能把它唤到前台。
 	a.mu.Lock()
-	windowVisibleBefore := !a.windowHidden
+	restoreVisible := !a.windowHidden && !cfg.HideWindow
 	a.mu.Unlock()
 	restore := a.hideForCapture(cfg)
 	finished := false
@@ -315,7 +316,7 @@ func (a *App) gifSelectFlow(ctx context.Context, cfg config.CaptureConfig) {
 	if !ok || region.Empty() {
 		return
 	}
-	if err := a.startGifRecording(ctx, cfg, region, ms, restore, windowVisibleBefore); err != nil {
+	if err := a.startGifRecording(ctx, cfg, region, ms, restore, restoreVisible); err != nil {
 		// 提交回滚时 ctx.Err 可能尚未落地，用户取消必须静默；其它真实错误照常通知。
 		if errors.Is(err, context.Canceled) || a.captureSelectionCanceled() {
 			return
@@ -516,7 +517,7 @@ func (a *App) abortScreenshot(err error) {
 // startGifRecording 建立文件/编码器/停止条并启动采集循环。
 // restore 移交录制会话负责（成功时由 finishGif 调用）；失败路径由
 // gifSelectFlow 的 defer 统一恢复，此处不回滚，避免重复恢复。
-func (a *App) startGifRecording(ctx context.Context, cfg config.CaptureConfig, region capture.Rect, ms []capture.Monitor, restore func(), windowVisibleBefore bool) error {
+func (a *App) startGifRecording(ctx context.Context, cfg config.CaptureConfig, region capture.Rect, ms []capture.Monitor, restore func(), restoreVisible bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -535,9 +536,9 @@ func (a *App) startGifRecording(ctx context.Context, cfg config.CaptureConfig, r
 		limit:         time.Duration(cfg.GIF.MaxSeconds) * time.Second,
 		stopCh:        make(chan struct{}),
 		done:          make(chan struct{}),
-		outPath:             filepath.Join(dir, "rec-"+ts.Format("20060102-150405.000")+".gif"),
-		restoreWindow:       restore,
-		windowVisibleBefore: windowVisibleBefore,
+		outPath:            filepath.Join(dir, "rec-"+ts.Format("20060102-150405.000")+".gif"),
+		restoreWindow:      restore,
+		restoreVisible:     restoreVisible,
 	}
 	rec.partPath = rec.outPath + ".part"
 
@@ -885,7 +886,7 @@ func (a *App) finishGif(rec *gifRecording) {
 		a.reportCaptureError("gif", err)
 		return
 	}
-	if a.enterGifPreview(res, rec.region, rec.windowVisibleBefore) {
+	if a.enterGifPreview(res, rec.region, rec.restoreVisible) {
 		enteredPreview = true
 	}
 }

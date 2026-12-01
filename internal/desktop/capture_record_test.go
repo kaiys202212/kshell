@@ -1347,6 +1347,7 @@ func TestGifTimeoutEntersFinalizing(t *testing.T) {
 
 // TestGifRecordingKeepsWindowHiddenDuringRecording 覆盖 I5：录制期间主窗保持隐藏，
 // 若选区覆盖主窗会被录进 GIF。收尾后进入预览浮窗，主窗恢复可见（windowHidden=false）。
+// 本用例无真实窗口句柄，预览走全屏 overlay 回退，关闭时 exit 无浮窗可恢复，保持可见。
 func TestGifRecordingKeepsWindowHiddenDuringRecording(t *testing.T) {
 	dir := t.TempDir()
 	bar := &fakeStopBar{}
@@ -1394,8 +1395,9 @@ func TestGifRecordingKeepsWindowHiddenDuringRecording(t *testing.T) {
 	}
 	_ = a.CloseGifPreview()
 	waitState(t, a, CaptureStateIdle, 2*time.Second)
+	// 无句柄走 overlay 回退：关闭预览不得把窗口弄丢。
 	if a.windowHidden {
-		t.Fatal("关闭预览后 windowHidden 应为 false")
+		t.Fatal("overlay 回退路径关闭预览后主窗应保持可见")
 	}
 }
 
@@ -1441,14 +1443,18 @@ func TestMaskStopBarBlackensOverlap(t *testing.T) {
 }
 
 // 录制结束进入预览前不得恢复主窗（旧 restoreWindow 会在最大化几何上闪一下）：
-// 全程隐藏到前端就绪；关闭预览后按「录制前是否可见」决定显示主窗还是回托盘。
+// 全程隐藏到前端就绪；关闭预览后按「录制前是否可见 + 是否配置抓取前隐藏」决定
+// 显示主窗还是回托盘——只有 attach 才无条件显示。
 func TestGifPreviewWaitsForEditorReady(t *testing.T) {
 	cases := []struct {
-		name          string
-		visibleBefore bool
+		name               string
+		hideWindow         bool
+		visibleBefore      bool
+		wantShowAfterClose bool
 	}{
-		{"visible_before", true},
-		{"tray_before", false},
+		{"hide_configured_visible", true, true, false},
+		{"no_hide_visible", false, true, true},
+		{"tray_before", true, false, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1457,7 +1463,7 @@ func TestGifPreviewWaitsForEditorReady(t *testing.T) {
 			stubRecordDeps(t, nil, true, bar, &fakeRegionBorder{})
 			a := recordTestApp(t, dir)
 			a.ctx = context.Background()
-			a.opts.Config.Capture.HideWindow = true
+			a.opts.Config.Capture.HideWindow = tc.hideWindow
 			a.setWindowHidden(!tc.visibleBefore)
 			stubEditorSeams(t)
 
@@ -1517,19 +1523,19 @@ func TestGifPreviewWaitsForEditorReady(t *testing.T) {
 			mu.Lock()
 			finalShows, finalHides := shows, hides
 			mu.Unlock()
-			if tc.visibleBefore {
+			if tc.wantShowAfterClose {
 				if finalShows != 2 {
-					t.Fatalf("录制前可见：关闭预览应再次显示主窗: show=%d", finalShows)
+					t.Fatalf("未配置隐藏且录制前可见：关闭预览应再次显示主窗: show=%d", finalShows)
 				}
 				if a.windowHidden {
-					t.Fatal("录制前可见：关闭预览后 windowHidden 应为 false")
+					t.Fatal("未配置隐藏且录制前可见：关闭预览后 windowHidden 应为 false")
 				}
 			} else {
 				if finalShows != 1 {
-					t.Fatalf("录制前在托盘：关闭预览不得显示主窗: show=%d", finalShows)
+					t.Fatalf("为录制隐藏过/托盘：关闭预览不得显示主窗: show=%d", finalShows)
 				}
 				if finalHides == 0 || !a.windowHidden {
-					t.Fatalf("录制前在托盘：关闭预览应收回托盘: hides=%d hidden=%v", finalHides, a.windowHidden)
+					t.Fatalf("为录制隐藏过/托盘：关闭预览应保持隐藏: hides=%d hidden=%v", finalHides, a.windowHidden)
 				}
 			}
 		})
