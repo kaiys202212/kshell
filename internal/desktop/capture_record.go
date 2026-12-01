@@ -390,6 +390,11 @@ func (a *App) CaptureScreenshotRegion() error {
 func (a *App) screenshotSelectFlow(ctx context.Context, cfg config.CaptureConfig) {
 	// 进入截图前记录主窗原状（隐藏/最大化/矩形），供离开编辑器时恢复。
 	windowSnap := a.captureWindowState()
+	// 快照 hidden 是「收尾后是否保持隐藏」：配置了「抓取前隐藏」时，即使主窗原本
+	// 可见也算作为截图藏起来——copy/取消后保持隐藏，只有 attach 才主动显示。
+	if cfg.HideWindow {
+		windowSnap.hidden = true
+	}
 	restore := a.hideForCapture(cfg)
 	restored := false
 	doRestore := func() {

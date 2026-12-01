@@ -864,6 +864,79 @@ func TestScreenshotHotkeyCancelsSelecting(t *testing.T) {
 	t.Run("gif", func(t *testing.T) { runHotkeyCancelSelecting(t, true) })
 }
 
+// 快照的 hidden 表示「收尾后是否保持隐藏」：为截图隐藏过（hide_window=true）的
+// 主窗在 copy/取消后不得弹回；未配置隐藏则保留截图前的可见状态。
+func TestScreenshotSnapshotHiddenReflectsHideWindowConfig(t *testing.T) {
+	cases := []struct {
+		name       string
+		hideWindow bool
+		wantHidden bool
+	}{
+		{"configured", true, true},
+		{"not_configured", false, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			stubCapture(t, fakeCapturer{monitors: monPrimary(), pos: image.Pt(5, 5)}, nil, nil)
+			a, _, _ := captureTestApp(t, dir)
+			a.ctx = context.Background()
+			a.opts.Config.Capture.HideWindow = tc.hideWindow
+			a.setWindowHidden(false)
+			stubEditorSeams(t)
+
+			const hwnd = uintptr(0xA002)
+			captureWindowHwnd = func() uintptr { return hwnd }
+			captureWindowZoomed = func(uintptr) bool { return false }
+			captureWindowIconic = func(uintptr) bool { return false }
+			captureWindowRectFn = func(uintptr) (capture.Rect, bool) {
+				return capture.Rect{X: 0, Y: 0, W: 1280, H: 800}, true
+			}
+			captureWindowClearMaximised = func(uintptr) bool { return true }
+			captureWindowTopmost = func(uintptr, bool) {}
+			captureWindowSetPos = func(uintptr, editorRect, bool, bool) bool { return true }
+			editorPlacementsLoad = func() map[string]imgPoint { return nil }
+			editorPlacementsSave = func(map[string]imgPoint) error { return nil }
+			windowSetMinSize = func(context.Context, int, int) {}
+			windowShow = func(context.Context) {}
+			windowHide = func(context.Context) {}
+			windowMaximise = func(context.Context) {}
+
+			origSel := captureSelectRegion
+			captureSelectRegion = func(context.Context, capture.Rect, string) (capture.Rect, bool, error) {
+				return capture.Rect{X: 0, Y: 0, W: 10, H: 10}, true, nil
+			}
+			t.Cleanup(func() { captureSelectRegion = origSel })
+
+			if err := a.CaptureScreenshotRegion(); err != nil {
+				t.Fatalf("CaptureScreenshotRegion: %v", err)
+			}
+			waitState(t, a, CaptureStateEditing, 3*time.Second)
+
+			a.mu.Lock()
+			snap := a.editorWindow
+			a.mu.Unlock()
+			if snap == nil {
+				t.Fatal("成功进入编辑态后应记录窗口快照")
+			}
+			if snap.hidden != tc.wantHidden {
+				t.Fatalf("快照 hidden=%v want %v（hide_window=%v）", snap.hidden, tc.wantHidden, tc.hideWindow)
+			}
+
+			a.captureMu.Lock()
+			var seq uint64
+			if a.pendingShot != nil {
+				seq = a.pendingShot.seq
+			}
+			a.captureMu.Unlock()
+			if seq != 0 {
+				_ = a.CancelScreenshotEdit(seq)
+			}
+		})
+	}
+}
+
+
 // 成功/异常/取消路径都必须先恢复主窗（windowShow）再推送最终 idle；
 // 之前成功路径在 defer 前 setIdle，窄竞态下新会话可抢 idle 后被旧 restore 显示窗口。
 func TestCaptureScreenshotRegionRestoresWindowBeforeIdle(t *testing.T) {
