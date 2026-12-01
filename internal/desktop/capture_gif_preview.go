@@ -106,7 +106,8 @@ func (a *App) CommitGifPreview(deliver string) (CaptureResult, error) {
 	}
 	a.captureState = CaptureStateIdle
 	a.captureMu.Unlock()
-	a.exitCaptureEditorWindow()
+	// 只有 attach 才把主窗带回前台；copy 保持录制期间「为抓取隐藏」的状态。
+	a.exitCaptureEditorWindowAfterDeliver(deliver)
 	a.emitCaptureStatus()
 	return res, nil
 }

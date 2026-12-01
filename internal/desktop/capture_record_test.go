@@ -848,6 +848,50 @@ func TestCommitGifPreviewAttachEmitsDone(t *testing.T) {
 	}
 }
 
+// GIF 预览提交同样只有 attach 才显示主窗；copy 保持隐藏（与截图编辑一致）。
+func TestCommitGifPreviewWindowVisibilityByDeliver(t *testing.T) {
+	cases := []struct {
+		name      string
+		deliver   string
+		wantShows int
+		wantHides int
+	}{
+		{"attach", DeliverAttach, 1, 0},
+		{"copy", DeliverCopy, 0, 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "preview.gif")
+			if err := os.WriteFile(path, []byte("GIF89a"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			stubRecordDeps(t, nil, true, &fakeStopBar{}, &fakeRegionBorder{})
+			a := recordTestApp(t, dir)
+			a.ctx = context.Background()
+			stubEditorSeams(t)
+			windowSetMinSize = func(context.Context, int, int) {}
+			var shows, hides int
+			windowShow = func(context.Context) { shows++ }
+			windowHide = func(context.Context) { hides++ }
+			// 快照 hidden=true 模拟「录制前隐藏/为录制隐藏过」。
+			a.editorWindow = &captureWindowSnapshot{hidden: true, minW: 960, minH: 640}
+			a.captureMu.Lock()
+			a.pendingGifPreview = &gifPreview{res: CaptureResult{Kind: "gif", Path: path, Width: 10, Height: 10}}
+			a.captureState = CaptureStateGifPreview
+			a.captureMu.Unlock()
+
+			if _, err := a.CommitGifPreview(tc.deliver); err != nil {
+				t.Fatalf("CommitGifPreview: %v", err)
+			}
+			if shows != tc.wantShows || hides != tc.wantHides {
+				t.Fatalf("deliver=%s: show=%d hide=%d, want show=%d hide=%d",
+					tc.deliver, shows, hides, tc.wantShows, tc.wantHides)
+			}
+		})
+	}
+}
+
 // 关闭预览：不发 done、不发 toast，回 idle（文件已落盘保留）。
 func TestCloseGifPreviewNoDoneEvent(t *testing.T) {
 	dir := t.TempDir()

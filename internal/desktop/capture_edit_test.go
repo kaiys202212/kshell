@@ -198,6 +198,44 @@ func TestCommitScreenshotEditSavesAndCopies(t *testing.T) {
 	}
 }
 
+// attach 才主动显示主窗；copy 保持「为截图隐藏过」的状态，不弹回前台。
+func TestCommitScreenshotEditWindowVisibilityByDeliver(t *testing.T) {
+	cases := []struct {
+		name      string
+		deliver   string
+		wantShows int
+		wantHides int
+	}{
+		{"attach", DeliverAttach, 1, 0},
+		{"copy", DeliverCopy, 0, 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var bundle ClipboardBundle
+			stubCapture(t, fakeCapturer{monitors: monPrimary(), pos: image.Pt(5, 5)}, &bundle, nil)
+			a, _, _ := editTestApp(t)
+			a.ctx = context.Background()
+			stubEditorSeams(t)
+			windowSetMinSize = func(context.Context, int, int) {}
+			var shows, hides int
+			windowShow = func(context.Context) { shows++ }
+			windowHide = func(context.Context) { hides++ }
+			// 快照 hidden=true 模拟「截图前已隐藏/为截图隐藏过」。
+			a.editorWindow = &captureWindowSnapshot{hidden: true, minW: 960, minH: 640}
+
+			png := mustPNG(t, 4, 3)
+			seq := a.beginScreenshotEdit(png, 4, 3)
+			if _, err := a.CommitScreenshotEdit(seq, base64.StdEncoding.EncodeToString(png), tc.deliver); err != nil {
+				t.Fatalf("CommitScreenshotEdit: %v", err)
+			}
+			if shows != tc.wantShows || hides != tc.wantHides {
+				t.Fatalf("deliver=%s: show=%d hide=%d, want show=%d hide=%d",
+					tc.deliver, shows, hides, tc.wantShows, tc.wantHides)
+			}
+		})
+	}
+}
+
 func TestCommitScreenshotEditRejectsSizeMismatch(t *testing.T) {
 	a, _, _ := editTestApp(t)
 	seq := a.beginScreenshotEdit(mustPNG(t, 4, 3), 100, 100)

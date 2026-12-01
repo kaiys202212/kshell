@@ -129,7 +129,9 @@ func (a *App) CommitScreenshotEdit(seq uint64, pngBase64 string, deliver string)
 	}
 	a.captureState = CaptureStateIdle
 	a.captureMu.Unlock()
-	a.exitCaptureEditorWindow()
+	// 只有 attach 才把主窗带回前台（用户要看 hub 输入框里的附件）；
+	// copy 保持截图期间「为抓取隐藏」的状态。
+	a.exitCaptureEditorWindowAfterDeliver(deliver)
 	a.emitCaptureStatus()
 	return res, nil
 }
