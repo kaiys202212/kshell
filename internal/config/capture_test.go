@@ -26,8 +26,12 @@ func TestCaptureDefaultsOnSupportedPlatform(t *testing.T) {
 	if g.ScreenshotHotkey != "Alt+A" || g.GIFHotkey != "Alt+V" || g.ToggleWindowHotkey != "Alt+Shift+K" {
 		t.Fatalf("默认热键 = %q/%q/%q", g.ScreenshotHotkey, g.GIFHotkey, g.ToggleWindowHotkey)
 	}
-	if !g.IncludeCursor || !g.HideWindow || !g.SaveScreenshots {
+	if !g.IncludeCursor || !g.SaveScreenshots {
 		t.Errorf("布尔默认值错误: %+v", g)
+	}
+	// 「抓取前隐藏主窗」只有用户显式配置才生效，默认不隐藏。
+	if g.HideWindow {
+		t.Errorf("HideWindow 默认应为 false: %+v", g)
 	}
 	if g.HideDelayMs != 150 {
 		t.Errorf("HideDelayMs = %d", g.HideDelayMs)
@@ -183,5 +187,19 @@ func TestCaptureExplicitDisabledSurvivesNormalize(t *testing.T) {
 	}
 	if got.GIF.FPS != 8 {
 		t.Fatalf("未写的数值项仍应补默认，got %d", got.GIF.FPS)
+	}
+}
+
+// 「抓取前隐藏主窗」默认关闭，但用户显式写入 true 时必须保留。
+func TestCaptureExplicitHideWindowSurvivesNormalize(t *testing.T) {
+	if !capture.Supported {
+		t.Skip("仅 Windows 归一化抓取配置")
+	}
+	var c Config
+	if err := yaml.Unmarshal([]byte("capture:\n  hide_window: true\n"), &c); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.normalized().Capture; !got.HideWindow {
+		t.Fatal("显式 hide_window: true 必须保留")
 	}
 }

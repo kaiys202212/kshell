@@ -71,7 +71,6 @@ type CaptureConfig struct {
 	// 以下为键存在性跟踪（不落盘），用于给未写的布尔项补默认值。
 	keyEnabled         bool
 	keyIncludeCursor   bool
-	keyHideWindow      bool
 	keyHideDelay       bool
 	keySaveScreenshots bool
 }
@@ -83,8 +82,6 @@ func (c *CaptureConfig) UnmarshalYAML(node *yaml.Node) error {
 			c.keyEnabled = true
 		case "include_cursor":
 			c.keyIncludeCursor = true
-		case "hide_window":
-			c.keyHideWindow = true
 		case "hide_delay_ms":
 			c.keyHideDelay = true
 		case "save_screenshots":
@@ -100,7 +97,6 @@ func (c *CaptureConfig) UnmarshalYAML(node *yaml.Node) error {
 func (c CaptureConfig) MarkAllSet() CaptureConfig {
 	c.keyEnabled = true
 	c.keyIncludeCursor = true
-	c.keyHideWindow = true
 	c.keyHideDelay = true
 	c.keySaveScreenshots = true
 	c.GIF.loopSet = true
@@ -114,9 +110,6 @@ func (c CaptureConfig) withDefaults() CaptureConfig {
 	}
 	if !c.keyIncludeCursor {
 		c.IncludeCursor = true
-	}
-	if !c.keyHideWindow {
-		c.HideWindow = true
 	}
 	if !c.keySaveScreenshots {
 		c.SaveScreenshots = true
@@ -141,7 +134,7 @@ func (c CaptureConfig) withDefaults() CaptureConfig {
 	c.normalizeHotkeys()
 	// 归一化完成后把所有存在性标记置位：结果即显式状态，再次归一化必须幂等
 	//（也保证 Default() 与 Load() 出来的配置可 DeepEqual 比较）。
-	c.keyEnabled, c.keyIncludeCursor, c.keyHideWindow = true, true, true
+	c.keyEnabled, c.keyIncludeCursor = true, true
 	c.keyHideDelay, c.keySaveScreenshots = true, true
 	c.GIF.loopSet = true
 	return c
