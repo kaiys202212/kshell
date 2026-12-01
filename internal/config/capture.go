@@ -58,6 +58,8 @@ type CaptureConfig struct {
 	GIFHotkey          string `yaml:"gif_hotkey"`
 	ToggleWindowHotkey string `yaml:"toggle_window_hotkey"`
 	IncludeCursor      bool   `yaml:"include_cursor"`
+	// HideWindow 默认 false：只有用户显式写入 hide_window: true 才在抓取前隐藏主窗。
+	// 不要在 withDefaults 里补 true——隐藏会吞掉用户正在用的窗口，必须自愿开启。
 	HideWindow         bool   `yaml:"hide_window"`
 	HideDelayMs        int    `yaml:"hide_delay_ms"`
 	SaveScreenshots    bool   `yaml:"save_screenshots"`

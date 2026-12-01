@@ -251,7 +251,11 @@ func (a *App) captureDir(cfg config.CaptureConfig) string {
 }
 
 // hideForCapture 按配置隐藏主窗并等待窗口消失，返回恢复函数。
-// 主窗原本就是隐藏状态（托盘/热键场景）时保持隐藏，不产生闪动。
+// 只有 hide_window=true 才隐藏（未配置时直接返回 no-op）；主窗原本就是隐藏状态
+// （托盘/热键场景）时保持隐藏，不产生闪动。
+// 返回的恢复函数无条件 windowShow：它只用于「浮窗前」的取消/失败出口，此时用户
+// 还没做出 copy/attach 选择，把主窗还回去是有意行为。浮窗收尾的可见性由
+// exitCaptureEditorWindowAfterDeliver 按去向决定。
 // 仅依赖跨平台的 windowHide/windowShow 与窗口隐藏标记，故与截图/录制实现一起
 // 放在通用文件，避免 !windows 构建缺失实现。
 func (a *App) hideForCapture(cfg config.CaptureConfig) func() {

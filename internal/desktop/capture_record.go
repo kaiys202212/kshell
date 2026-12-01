@@ -261,8 +261,10 @@ func (a *App) onGifHotkey() {
 }
 
 // gifSelectFlow 隐藏主窗 → 框选 → 启动录制。
-// 主窗必须保持隐藏到录制收尾（设计决策 8「入口隐藏」）：成功时恢复动作移交
-// finishGif，失败/取消则由本函数 defer 恢复，避免录进 kshell 自身。
+// 配置了 hide_window 时主窗保持隐藏到录制收尾（设计决策 8「入口隐藏」），避免
+// 录进 kshell 自身；成功时恢复动作移交 finishGif，失败/取消则由本函数 defer
+// 恢复（浮窗前的失败/取消视为「放弃这次抓取」，有意把主窗还给用户）。
+// 默认不隐藏：允许用户自愿把可见的 kshell 窗口录进画面。
 func (a *App) gifSelectFlow(ctx context.Context, cfg config.CaptureConfig) {
 	// restoreVisible 记录预览关闭/复制（非 attach）后是否恢复主窗可见：
 	// 只有「未配置抓取前隐藏」且录制开始时主窗可见，才恢复；为录制隐藏过的主窗
@@ -383,9 +385,11 @@ func (a *App) CaptureScreenshotRegion() error {
 	return nil
 }
 
-// screenshotSelectFlow 隐藏主窗 → 框选 → 精确抓图 → 进入编辑态。主窗必须保持
-// 隐藏到抓帧完成（与录制同策略），避免截进 kshell 自身。抓帧成功后先恢复主窗
-// 再发布 editing：编辑器渲染在主窗内，窗口不可见时用户看不到任何东西。
+// screenshotSelectFlow 隐藏主窗 → 框选 → 精确抓图 → 进入编辑态。配置了
+// hide_window 时主窗保持隐藏到抓帧完成（与录制同策略），避免截进 kshell 自身；
+// 默认不隐藏。抓帧成功后先恢复主窗再发布 editing：编辑器渲染在主窗内，窗口
+// 不可见时用户看不到任何东西。取消/抓图失败发生在浮窗之前，恢复函数直接把
+// 主窗还给用户（此时还没有 copy/attach 去向可选）。
 // 取消保持 selecting 直到 selector 退出，由 finishCaptureSelection 收口；
 // 抓图失败按既有失败出口报告并回 idle。
 func (a *App) screenshotSelectFlow(ctx context.Context, cfg config.CaptureConfig) {

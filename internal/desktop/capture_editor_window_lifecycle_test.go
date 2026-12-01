@@ -307,6 +307,53 @@ func TestExitWithCopyKeepsHiddenWindow(t *testing.T) {
 	}
 }
 
+// 浮窗几何应用失败会回退全屏 overlay：编辑器最终渲染在可见的主窗里。即使配置了
+// hide_window（快照 hidden=true），收尾也不得再把用户正在看的主窗藏进托盘。
+func TestEnterFallbackKeepsWindowVisibleOnExit(t *testing.T) {
+	a, _, _ := editTestApp(t)
+	stubEditorSeams(t)
+	const hwnd = uintptr(0x7777)
+	captureWindowHwnd = func() uintptr { return hwnd }
+	captureSystem = func() capture.Capturer {
+		return fakeCapturer{monitors: []capture.Monitor{{
+			ID: "mon-0", Bounds: capture.Rect{X: 0, Y: 0, W: 1920, H: 1080},
+			WorkArea: capture.Rect{X: 0, Y: 0, W: 1920, H: 1040}, Primary: true, Scale: 1,
+		}}}
+	}
+	// 几何应用失败：触发 fallbackFullscreen。
+	captureWindowSetPos = func(uintptr, editorRect, bool, bool) bool { return false }
+	captureWindowClearMaximised = func(uintptr) bool { return true }
+	captureWindowTopmost = func(uintptr, bool) {}
+	editorPlacementsLoad = func() map[string]imgPoint { return nil }
+	editorPlacementsSave = func(map[string]imgPoint) error { return nil }
+	windowSetMinSize = func(context.Context, int, int) {}
+	windowMaximise = func(context.Context) {}
+	windowUnminimise = func(context.Context) {}
+	var hided, showed int
+	windowHide = func(context.Context) { hided++ }
+	windowShow = func(context.Context) { showed++ }
+	a.ctx = context.Background()
+	a.setWindowHidden(true)
+
+	ok := a.enterCaptureEditorWindow(captureWindowSnapshot{
+		hidden: true, rect: capture.Rect{X: 0, Y: 0, W: 1280, H: 800}, minW: 960, minH: 640,
+	}, 300, 200, capture.Rect{X: 0, Y: 0, W: 100, H: 100})
+	if ok {
+		t.Fatal("几何应用失败应回退全屏 overlay")
+	}
+	if showed != 1 || a.windowHidden {
+		t.Fatalf("overlay 回退应立刻显示主窗: show=%d hidden=%v", showed, a.windowHidden)
+	}
+
+	hided, showed = 0, 0
+	a.exitCaptureEditorWindow()
+	if showed != 1 || hided != 0 {
+		t.Fatalf("overlay 回退收尾不得再隐藏主窗: show=%d hide=%d", showed, hided)
+	}
+	if a.windowHidden {
+		t.Fatal("overlay 回退收尾后 windowHidden 应为 false")
+	}
+}
 
 // setupEditorShowTest 是「进入浮窗仍保持隐藏，等前端就绪再显示」用例的公共夹具。
 func setupEditorShowTest(t *testing.T) (*App, *int, *int, *[]bool) {

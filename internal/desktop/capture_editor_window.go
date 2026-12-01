@@ -181,6 +181,8 @@ func monitorFor(ms []capture.Monitor, p imgPoint) capture.Monitor {
 }
 
 // captureWindowState 记录进入截图前的主窗状态，供 exit 恢复。
+// 返回的 hidden 只是「当前是否在托盘」的初值；调用方必须按收尾语义改写它
+// （见 screenshotSelectFlow / enterGifPreview）：它为 true 表示收尾后保持隐藏。
 // ctx/hwnd 缺失时返回零值快照（enter/exit 仍安全，只是不改窗口）。
 func (a *App) captureWindowState() captureWindowSnapshot {
 	snap := captureWindowSnapshot{minW: captureEditorMinW, minH: captureEditorMinH}
@@ -222,9 +224,11 @@ func (a *App) enterCaptureEditorWindow(snap captureWindowSnapshot, imgW, imgH in
 	a.mu.Unlock()
 
 	// fallbackFullscreen 回退到旧的全屏 overlay：取消「待就绪」并立刻显示主窗，
-	// 保证编辑器/预览至少可见。
+	// 保证编辑器/预览至少可见。既然最终渲染在可见的主窗里，快照就不能再要求
+	// 「收尾后保持隐藏」——否则 copy/取消时会把用户正在看的主窗藏进托盘。
 	fallbackFullscreen := func() bool {
 		a.cancelCaptureEditorShow()
+		snap.hidden = false
 		a.ensureMainWindowVisible()
 		return false
 	}
@@ -423,6 +427,8 @@ func (a *App) ResizeCaptureEditorWindow(width, height int) error {
 
 // exitCaptureEditorWindow 从浮窗恢复主窗原状（幂等）：按快照语义决定可见性，
 // 为截图/录制隐藏过的主窗保持隐藏（copy/取消/关闭等去向不主动弹主窗）。
+// 仅供非结果去向（取消/关闭/丢弃/退出）使用；attach/copy 提交出口必须走
+// exitCaptureEditorWindowAfterDeliver，由它按去向决定是否强制显示主窗。
 func (a *App) exitCaptureEditorWindow() {
 	a.exitCaptureEditorWindowWithVisibility(false)
 }

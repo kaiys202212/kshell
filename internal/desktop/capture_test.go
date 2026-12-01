@@ -936,7 +936,6 @@ func TestScreenshotSnapshotHiddenReflectsHideWindowConfig(t *testing.T) {
 	}
 }
 
-
 // 成功/异常/取消路径都必须先恢复主窗（windowShow）再推送最终 idle；
 // 之前成功路径在 defer 前 setIdle，窄竞态下新会话可抢 idle 后被旧 restore 显示窗口。
 func TestCaptureScreenshotRegionRestoresWindowBeforeIdle(t *testing.T) {
