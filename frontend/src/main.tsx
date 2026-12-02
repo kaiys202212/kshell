@@ -5,14 +5,31 @@ import './style.css'
 import '@xterm/xterm/css/xterm.css'
 import i18next from 'i18next'
 import App from './App'
+import CaptureStage from './components/CaptureStage'
 import {ErrorBoundary} from './components/ui/error-boundary'
 import {getLanguage, loadExternalLocales, onLanguageChanged} from './lib/api'
 import {initI18n, initI18nBuiltin} from './i18n'
+import {installCaptureBridge, isCaptureEditorRoute} from './lib/captureBridge'
 import {useAppStore} from './state/store'
 
 const container = document.getElementById('root')
 
 const root = createRoot(container!)
+
+// 截图/预览「原生独立窗口」入口：装 IPC shim 后只渲染 CaptureStage（编辑器/预览），
+// 不初始化 App 外壳的重型接线（外链语言包、语言切换订阅等）。
+// 语言由 CaptureStage 内部按 Go resolved 设置，失败退回内置默认，不阻塞渲染。
+async function bootstrapCaptureStage() {
+    installCaptureBridge()
+    initI18nBuiltin()
+    root.render(
+        <React.StrictMode>
+            <ErrorBoundary>
+                <CaptureStage/>
+            </ErrorBoundary>
+        </React.StrictMode>
+    )
+}
 
 // 启动接线：render 前先取语言配置与外部语言包并 await initI18n，
 // 避免首帧资源未就绪时文案闪烁/退回 key。
@@ -50,4 +67,4 @@ async function bootstrap() {
     )
 }
 
-void bootstrap()
+void (isCaptureEditorRoute() ? bootstrapCaptureStage() : bootstrap())
