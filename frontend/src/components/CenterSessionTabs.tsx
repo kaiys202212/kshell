@@ -277,7 +277,12 @@ export default function CenterSessionTabs({
                   role="tab"
                   aria-selected={active}
                   className="min-w-0 truncate text-xs"
-                  title={it.titleAttr}
+                  // 终端页签支持双击改名，hover 提示里写出来
+                  title={
+                    it.renamable && onRename
+                      ? tr('ui.terminal.rename_hint', { label: it.titleAttr })
+                      : it.titleAttr
+                  }
                   onDoubleClick={(e) => {
                     if (!it.renamable || !onRename) return;
                     e.preventDefault();

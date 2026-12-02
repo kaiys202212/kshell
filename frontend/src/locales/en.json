@@ -1006,7 +1006,8 @@
       "exited_code": "Session exited (code {{code}})",
       "drop_hint": "Release to insert the file path",
       "ssh_label": "SSH",
-      "rename_aria": "Rename terminal tab: {{label}}"
+      "rename_aria": "Rename terminal tab: {{label}}",
+      "rename_hint": "{{label}} (double-click to rename)"
     },
     "git": {
       "read_failed": "Failed to read git: {{err}}",

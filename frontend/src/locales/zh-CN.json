@@ -1006,7 +1006,8 @@
       "exited_code": "会话已退出（退出码 {{code}}）",
       "drop_hint": "松开插入文件路径",
       "ssh_label": "SSH",
-      "rename_aria": "重命名终端标签：{{label}}"
+      "rename_aria": "重命名终端标签：{{label}}",
+      "rename_hint": "{{label}}（双击重命名）"
     },
     "git": {
       "read_failed": "读取 git 失败：{{err}}",

@@ -151,6 +151,15 @@ describe('CenterSessionTabs 重命名', () => {
     fireEvent.doubleClick(screen.getByRole('tab', { name: '新会话' }));
     expect(screen.queryByRole('textbox')).toBeNull();
   });
+
+  it('终端页签 hover 提示说明可双击重命名，聊天页签不加该提示', () => {
+    setup({ items: terminals, order: ['t1', 'c1'], onRename: vi.fn() });
+    expect(screen.getByRole('tab', { name: '修登录页' })).toHaveAttribute(
+      'title',
+      tt('ui.terminal.rename_hint').replace('{{label}}', '修登录页'),
+    );
+    expect(screen.getByRole('tab', { name: '新会话' })).toHaveAttribute('title', '新会话');
+  });
 });
 
 describe('CenterSessionTabs variant（分割模式）', () => {

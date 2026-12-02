@@ -152,6 +152,25 @@ describe('PreviewToolPane', () => {
     expect(screen.queryByRole('textbox')).toBeNull();
   });
 
+  it('终端页签 hover 提示说明可双击重命名', () => {
+    const t = term({ ID: 'sh1', Prompted: true, Title: 'npm run dev' });
+    render(
+      <PreviewToolPane
+        terms={[t]}
+        active
+        subTab="sh1"
+        onSubTab={() => {}}
+        onCloseTerminal={() => {}}
+        onNewShell={() => {}}
+        onRename={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole('tab', { name: 'npm run dev' })).toHaveAttribute(
+      'title',
+      tt('ui.terminal.rename_hint').replace('{{label}}', 'npm run dev'),
+    );
+  });
+
   it('titles 覆盖展示标签', () => {
     const t = term({ ID: 'sh1', Prompted: true, Title: 'npm run dev' });
     render(

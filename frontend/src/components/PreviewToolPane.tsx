@@ -131,7 +131,8 @@ export default function PreviewToolPane({
                     role="tab"
                     aria-selected={selected}
                     className="min-w-0 truncate text-xs"
-                    title={label}
+                    // 双击改名不是显式按钮，hover 提示里写出来，否则用户不知道能改
+                    title={onRename ? t('ui.terminal.rename_hint', { label }) : label}
                     onDoubleClick={(e) => {
                       if (!onRename) return;
                       e.preventDefault();
