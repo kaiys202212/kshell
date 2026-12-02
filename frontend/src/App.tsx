@@ -93,6 +93,7 @@ function App() {
   const activeTabId = useAppStore((s) => s.activeTabId);
   const setActiveTab = useAppStore((s) => s.setActiveTab);
   const closeTab = useAppStore((s) => s.closeTab);
+  const moveTab = useAppStore((s) => s.moveTab);
   const [switcherOpen, setSwitcherOpen] = useState(false);
   // 帮助面板（F1）：仅此一处使用，局部 state 即可，不入全局 store
   const [helpOpen, setHelpOpen] = useState(false);
@@ -551,6 +552,7 @@ function App() {
           activeTabId={activeTabId}
           onSelectTab={setActiveTab}
           onCloseTab={handleCloseTab}
+          onReorderTabs={moveTab}
         />
         {/* 内容区：全部页签常挂载，仅激活项可见（终端、文件树、SSH 状态得以保持） */}
         <div className="flex min-h-0 flex-1 flex-col">
