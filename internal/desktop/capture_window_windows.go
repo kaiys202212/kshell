@@ -190,6 +190,8 @@ func (o *nativeCaptureOpener) Show() bool {
 		procSetForegroundWin.Call(uintptr(hwnd))
 		if c != nil {
 			if ctl := c.GetController(); ctl != nil {
+				// 保证控制器可见：Embed 路径之外再次显式置位，防御 resize/重建时被覆盖。
+				_ = ctl.PutIsVisible(true)
 				_ = ctl.MoveFocus(edge.COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)
 			}
 		}
@@ -304,6 +306,13 @@ func (s *captureStage) run(spec captureStageSpec) {
 	c.Init(captureDiagScript)
 
 	c.AddWebResourceRequestedFilter("*", edge.COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)
+	// 关键：go-webview2 的 Embed() 不会自动 PutIsVisible(true)（Wails 主窗由 runtime
+	// WindowShow 路径负责置可见），若只调 ShowWindow(SW_SHOW) 而不置控制器可见，
+	// Chrome_WidgetWin_0/1 与 Chrome_RenderWidgetHostHWND 全部 vis=0，窗口显示为纯黑。
+	// 在 Embed 返回后立刻同线程置可见 + 设置一次 bounds。
+	if ctl := c.GetController(); ctl != nil {
+		_ = ctl.PutIsVisible(true)
+	}
 	resizeCaptureViewport(c, spec.Rect.W, spec.Rect.H, spec.Scale)
 	c.Navigate(captureStageURL)
 
