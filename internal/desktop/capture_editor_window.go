@@ -5,6 +5,8 @@ import (
 	"image"
 	"io/fs"
 	"log"
+	"sync"
+	"time"
 
 	"github.com/yangk/kshell/internal/capture"
 )
@@ -70,7 +72,72 @@ type captureStageSpec struct {
 	Assets fs.FS      // 已定位到前端构建根（含 index.html）的只读资源
 }
 
+// captureReadyTimeout 是「原生窗已创建但前端迟迟不调 CaptureEditorReady」的兜底时限。
+// 正常情况下前端挂载后几百毫秒内就会调 ready 显示窗口；超过该时限说明握手链路异常
+//（页面资源没加载、脚本报错等），此时绝不能让窗口永久隐藏并占着 editing/gifpreview
+// 状态机——主动收尾回 idle 并保留主窗现状（主窗全程未被动过，不涉及把主窗拉出）。
+// 声明为 var 便于测试用短时限验证。
+var captureReadyTimeout = 10 * time.Second
+
 // captureEditorShowFallback 已删除：原生窗方案不再有兜底定时器，主窗也不会被抢显。
+// 取而代之的是 captureReadyTimeout 的「显示握手兜底」（见 armCaptureReadyWatchdog）：
+// 它绝不触碰主窗，只在原生窗从未显示时关窗并复位状态。
+
+// captureWinToken 是原生浮窗的会话令牌：每次 enter 生成新值；握手兜底/退出都校验它，
+// 确保迟到的旧定时器不会误伤后来新建的浮窗。
+var captureWinToken uint64
+var captureWinTokenMu sync.Mutex
+
+// armCaptureReadyWatchdog 在原生窗进入「待就绪」后启动一次性兜底：若在时限内仍未
+// 收到 CaptureEditorReady（editorShown 未置位），则判定握手失败，关窗并把
+// editing/gifpreview 收口回 idle（不改主窗）。token 与会话绑定，过期即忽略。
+func (a *App) armCaptureReadyWatchdog(token uint64) {
+	time.AfterFunc(captureReadyTimeout, func() {
+		captureWinTokenMu.Lock()
+		stale := token != captureWinToken
+		captureWinTokenMu.Unlock()
+		if stale {
+			return
+		}
+		a.mu.Lock()
+		active := a.editorWindow != nil && !a.editorOverlay && !a.editorShown
+		a.mu.Unlock()
+		if !active {
+			return
+		}
+		log.Printf("原生截图窗口 %.0fs 未收到前端就绪信号，判定握手失败：关窗并复位状态", captureReadyTimeout.Seconds())
+		a.failCaptureWindowHandshake()
+	})
+}
+
+// failCaptureWindowHandshake 兜底收尾：关闭卡死的原生窗，并把仍停在 editing/gifpreview
+// 的状态机复位回 idle（否则后续截图/录制入口全部 busy）。主窗不被触碰。
+func (a *App) failCaptureWindowHandshake() {
+	a.exitCaptureEditorWindow() // 关闭原生窗、清 editorWindow（overlay 分支不会命中）
+
+	a.captureMu.Lock()
+	reset := false
+	switch a.captureState {
+	case CaptureStateEditing:
+		if a.pendingShot != nil {
+			a.pendingShot = nil
+			reset = true
+		}
+	case CaptureStateGifPreview:
+		if a.pendingGifPreview != nil {
+			a.pendingGifPreview = nil
+			reset = true
+		}
+	}
+	if reset {
+		a.captureState = CaptureStateIdle
+	}
+	a.captureMu.Unlock()
+	if reset {
+		a.reportCaptureError("window", fmt.Errorf("err.capture.window_ready_timeout|截图窗口未能显示（前端未就绪）"))
+		a.emitCaptureStatus()
+	}
+}
 
 // monitorSignature 返回显示器的稳定签名："WxH+X+Y"。
 // 按几何而非枚举序号，显示器布局变化时旧键自然失配，位置记忆自动回退居中。
@@ -258,6 +325,12 @@ func (a *App) enterCaptureEditorWindow(snap captureWindowSnapshot, imgW, imgH in
 	a.editorShown = false
 	a.mu.Unlock()
 	log.Printf("原生截图窗口已创建（隐藏待就绪）：显示器=%s 目标=%+v 图片=%dx%d", monitorSignature(mon.Bounds), r, imgW, imgH)
+	// 启动显示握手兜底：超时未 ready 则关窗并复位状态，杜绝「永久隐藏+占用状态机」死局。
+	captureWinTokenMu.Lock()
+	captureWinToken++
+	token := captureWinToken
+	captureWinTokenMu.Unlock()
+	a.armCaptureReadyWatchdog(token)
 	return true
 }
 
