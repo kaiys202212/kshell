@@ -42,6 +42,17 @@ const (
 	captureStageClassName = "KShellCaptureStage"
 	captureStageURL       = "http://kshell.capture/index.html?mode=capture-editor"
 
+	// captureDiagScript 在文档创建最早阶段注入：把页面 console.error/warn、未捕获异常、
+	// 未处理 Promise rejection 以 {type:'diag'} 回送 Go（onMessage 记入 desktop.log）。
+	// 隐藏窗的失败（脚本报错、资源断裂导致页面不渲染）否则完全不可观测。低噪常驻探针。
+	captureDiagScript = `(function(){try{
+  var post=function(lvl,msg){try{if(window.chrome&&window.chrome.webview){window.chrome.webview.postMessage(JSON.stringify({type:'diag',level:lvl,msg:String(msg)}));}}catch(e){}};
+  var ce=console.error.bind(console);console.error=function(){post('error',Array.prototype.join.call(arguments,' '));ce.apply(console,arguments);};
+  var cw=console.warn.bind(console);console.warn=function(){post('warn',Array.prototype.join.call(arguments,' '));cw.apply(console,arguments);};
+  window.onerror=function(m,s,l,c,e){post('onerror',m+' @'+(s||'')+':'+(l||'')+':'+(c||'')+(e&&e.stack?('\n'+e.stack):''));};
+  window.addEventListener('unhandledrejection',function(ev){post('rejection',ev&&ev.reason?((ev.reason.stack)||ev.reason):'unknown');});
+}catch(e){}})();`
+
 	wmApp            = 0x8000
 	wmCaptureRunJobs = wmApp + 1 // 投递到窗口线程执行的作业队列（Show/Resize/Eval/Dispatch）
 	swShow           = 5         // SW_SHOW
@@ -68,10 +79,10 @@ type winRect struct{ Left, Top, Right, Bottom int32 }
 
 // captureStage 是原生窗口 + WebView2 的运行时状态。created/closed 由 done channel 判定。
 type captureStage struct {
-	app      *App
-	scale    float64
-	ready    chan struct{} // WebView2 就绪或创建失败时关闭
-	done     chan struct{} // 消息循环退出时关闭
+	app   *App
+	scale float64
+	ready chan struct{} // WebView2 就绪或创建失败时关闭
+	done  chan struct{} // 消息循环退出时关闭
 
 	mu        sync.Mutex
 	hwnd      windows.HWND
@@ -85,9 +96,9 @@ type captureStage struct {
 
 // rpcEnvelope 是前端发来的 IPC 包（与 captureBridge.ts / CaptureStage.postRpc 对齐）。
 type rpcEnvelope struct {
-	Type   string          `json:"type"`
-	ID     int             `json:"id"`
-	Method string          `json:"method"`
+	Type   string            `json:"type"`
+	ID     int               `json:"id"`
+	Method string            `json:"method"`
 	Args   []json.RawMessage `json:"args"`
 }
 
@@ -272,11 +283,25 @@ func (s *captureStage) run(spec captureStageSpec) {
 	c.NavigationCompletedCallback = func(_ *edge.ICoreWebView2, _ *edge.ICoreWebView2NavigationCompletedEventArgs) {
 		log.Printf("截图窗口页面加载完成")
 	}
+	c.ProcessFailedCallback = func(_ *edge.ICoreWebView2, args *edge.ICoreWebView2ProcessFailedEventArgs) {
+		kind := -1
+		if args != nil {
+			if k, err := args.GetProcessFailedKind(); err == nil {
+				kind = int(k)
+			}
+		}
+		log.Printf("截图窗口进程失败 kind=%d（渲染进程崩溃）", kind)
+	}
 
 	// Embed 阻塞自跑消息泵直到 WebView2 就绪（末尾会自动 Init window.external）。
 	// 本窗口的 WndProc 在此期间接收并处理 WM_*（含我们的作业消息）。
 	c.Embed(uintptr(hwnd))
 	log.Printf("截图窗口 WebView2 就绪")
+
+	// 诊断探针：在文档创建最早阶段捕获页面 console / 未捕获异常并回送 Go 日志。
+	// 隐藏窗的失败（脚本报错、样式/资源断裂导致页面不渲染）否则无从观测——前端若不
+	// 挂载就不会发起 CaptureEditorReady，窗口永远不显示。此探针为低噪常驻项。
+	c.Init(captureDiagScript)
 
 	c.AddWebResourceRequestedFilter("*", edge.COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)
 	resizeCaptureViewport(c, spec.Rect.W, spec.Rect.H, spec.Scale)
@@ -380,11 +405,19 @@ func (s *captureStage) dispatch(name string, payload any) bool {
 func (s *captureStage) onMessage(message string) {
 	var env rpcEnvelope
 	if err := json.Unmarshal([]byte(message), &env); err != nil {
+		log.Printf("截图窗口 IPC 解析失败: %v 原文=%q", err, truncateForLog(message, 200))
+		return
+	}
+	if env.Type == "diag" {
+		var d struct{ Level, Msg string }
+		_ = json.Unmarshal([]byte(message), &d)
+		log.Printf("截图窗页面诊断[%s]: %s", d.Level, d.Msg)
 		return
 	}
 	if env.Type != "invoke" {
 		return
 	}
+	log.Printf("截图窗口 IPC: %s id=%d", env.Method, env.ID)
 	if env.ID == 0 {
 		s.handleNoResult(env.Method, env.Args)
 		return
@@ -393,6 +426,14 @@ func (s *captureStage) onMessage(message string) {
 		value, err := s.app.captureRPC(env.Method, env.Args)
 		s.complete(env.ID, value, err)
 	}()
+}
+
+// truncateForLog 截断过长字符串，避免把大 base64 灌进日志。
+func truncateForLog(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n] + "…"
 }
 
 func (s *captureStage) complete(id int, value any, err error) {
@@ -446,27 +487,83 @@ func (s *captureStage) serveResource(assets fs.FS, req *edge.ICoreWebView2WebRes
 
 	data, ferr := fs.ReadFile(assets, rel)
 	status := 200
-	reason := "OK"
-	headers := ""
 	if ferr != nil {
+		log.Printf("截图窗口资源 404: %q (path=%q)", rel, u.Path)
 		data = []byte("not found")
 		status = 404
-		reason = "Not Found"
-		headers = "Content-Type: text/plain\r\n"
-	} else {
-		mime := assetserver.GetMimetype(rel, data)
-		if mime == "" {
-			mime = "application/octet-stream"
-		}
-		headers = "Content-Type: " + mime + "\r\n"
 	}
-	resp, rerr := env.CreateWebResourceResponse(data, status, reason, headers)
+	// 按 Wails assetserver 的已验证写法：先用「空内容占位响应」PutResponse，再取 Deferral
+	// 延迟完成，最后 PutStatusCode / 设 Content-Type / PutByteContent 填真内容。
+	// 关键教训：直接给 CreateWebResourceResponse 传内容、且用 defer Release 在回调内提前
+	// 释放，本 WebView2 运行时下拿不到 body（index.html 被解析成空 <html><head></head>
+	// <body></body></html>）→ 前端 bundle 永不加载 → 无 RPC → 原生窗永远不显示
+	//（表现为「Alt+X 截图无预览、无剪贴板，Alt+V 报 busy」）。必须走 deferral 两段式。
+	resp, rerr := env.CreateWebResourceResponse(nil, 503, "Service Unavailable", "")
 	if rerr != nil {
 		log.Printf("截图窗口构造资源响应失败 (%s): %v", rel, rerr)
 		return
 	}
-	defer resp.Release()
-	_ = args.PutResponse(resp)
+	if err := args.PutResponse(resp); err != nil {
+		log.Printf("截图窗口 PutResponse 失败 (%s): %v", rel, err)
+		resp.Release()
+		return
+	}
+	def, derr := args.GetDeferral()
+	if derr != nil {
+		log.Printf("截图窗口 GetDeferral 失败 (%s): %v", rel, derr)
+		resp.Release()
+		return
+	}
+	// 先填内容与状态、再 Complete（defer 顺序：Release → Complete 会在 Complete 前释放，
+	// 必须手动按序完成）。
+	// Content-Type 头必须显式设置（占位响应未带 MIME）。html/js/css 的 MIME 决定
+	// <script type="module"> 能否执行——错类型会让浏览器拒绝运行脚本。
+	if hdrs, herr := resp.GetHeaders(); herr == nil {
+		if ct := contentTypeForRel(rel); ct != "" {
+			if err := hdrs.AppendHeader("Content-Type", ct); err != nil {
+				log.Printf("截图窗口设置 Content-Type 失败 (%s): %v", rel, err)
+			}
+		}
+		hdrs.Release()
+	} else {
+		log.Printf("截图窗口取响应头失败 (%s): %v", rel, herr)
+	}
+	if err := resp.PutStatusCode(status); err != nil {
+		log.Printf("截图窗口 PutStatusCode 失败 (%s): %v", rel, err)
+	}
+	if err := resp.PutByteContent(data); err != nil {
+		log.Printf("截图窗口 PutByteContent 失败 (%s): %v", rel, err)
+	}
+	_ = def.Complete()
+	_ = def.Release()
+	_ = resp.Release()
+}
+
+// contentTypeForRel 返回资源文件的 Content-Type（按扩展名，html/js/css 必须正确）。
+func contentTypeForRel(rel string) string {
+	switch strings.ToLower(path.Ext(rel)) {
+	case ".html", ".htm":
+		return "text/html; charset=utf-8"
+	case ".js", ".mjs":
+		return "text/javascript; charset=utf-8"
+	case ".css":
+		return "text/css; charset=utf-8"
+	case ".json":
+		return "application/json; charset=utf-8"
+	case ".svg":
+		return "image/svg+xml"
+	case ".png":
+		return "image/png"
+	case ".woff2":
+		return "font/woff2"
+	case ".woff":
+		return "font/woff"
+	case ".ttf":
+		return "font/ttf"
+	case ".ico":
+		return "image/x-icon"
+	}
+	return ""
 }
 
 // resizeCaptureViewport 按物理像素设置 WebView2 视口与光栅化比例（在窗口线程调用）。
