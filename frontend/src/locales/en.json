@@ -590,10 +590,6 @@
         "split": "Split",
         "desc": "Split divides the center area: agent sessions on the left, files and terminals on the right. Applies globally; also togglable via the button on the tab bar."
       },
-      "sidebar_side": {
-        "toggle": "Swap the file panel and session list",
-        "label": "Swap panels"
-      },
       "close_behavior": {
         "title": "Close behavior",
         "tray": "Minimize to tray",
@@ -1180,7 +1176,9 @@
       "restore": "Restore",
       "maximize": "Maximize",
       "close": "Close",
-      "close_window": "Close window"
+      "close_window": "Close window",
+      "swap_sidebar": "Swap the file panel and session list",
+      "swap_sidebar_short": "Swap"
     },
     "agent_setup": {
       "title": "Detected agents on this machine",
@@ -1568,8 +1566,6 @@
       "resize_files": "Resize file panel",
       "layout_toggle_split": "Switch to split layout",
       "layout_toggle_tabs": "Switch to tabbed layout",
-      "swap_sidebar": "Swap the file panel and session list",
-      "swap_sidebar_short": "Swap",
       "left_pane_aria": "Agent sessions pane",
       "right_pane_aria": "Files and terminals pane",
       "split_resize": "Resize split panes"

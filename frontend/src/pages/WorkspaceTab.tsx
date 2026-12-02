@@ -126,7 +126,6 @@ export default function WorkspaceTabView({ tab, visible }: { tab: WorkspaceTab; 
   const layout = useAppStore((s) => s.layout);
   const setLayout = useAppStore((s) => s.setLayout);
   const sidebarSide = useAppStore((s) => s.sidebarSide);
-  const toggleSidebarSide = useAppStore((s) => s.toggleSidebarSide);
   const layoutMode = useAppStore((s) => s.layoutMode);
   const setLayoutMode = useAppStore((s) => s.setLayoutMode);
   const terminals = useAppStore((s) => s.terminals);
@@ -776,7 +775,6 @@ export default function WorkspaceTabView({ tab, visible }: { tab: WorkspaceTab; 
             toolTermCount={toolTerms.length}
             layoutMode={layoutMode}
             onLayoutToggle={toggleLayout}
-            onSwapSide={toggleSidebarSide}
             onSelect={selectCenterTab}
             onClose={(id) => {
               if (terms.some((t) => t.ID === id)) handleCloseTerminal(id);
@@ -824,7 +822,6 @@ export default function WorkspaceTabView({ tab, visible }: { tab: WorkspaceTab; 
               toolTermCount={toolTerms.length}
               layoutMode={layoutMode}
               onLayoutToggle={toggleLayout}
-              onSwapSide={toggleSidebarSide}
               onSelect={selectCenterTab}
               onClose={(id) => {
                 if (terms.some((t) => t.ID === id)) handleCloseTerminal(id);

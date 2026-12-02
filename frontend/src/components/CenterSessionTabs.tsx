@@ -3,7 +3,7 @@
 // variant 支持中心区分割布局：agent 条隐藏右钉、tool 条只渲染右钉。
 import { useLayoutEffect, useMemo, useRef, useState, type DragEvent } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ArrowLeftRight, Columns2, MoreHorizontal, PanelTop } from 'lucide-react';
+import { Columns2, MoreHorizontal, PanelTop } from 'lucide-react';
 import {
   CENTER_TAB_MIME,
   MORE_BTN_WIDTH,
@@ -53,8 +53,6 @@ export interface CenterSessionTabsProps {
   /** 传入时在条尾渲染布局模式切换按钮 */
   layoutMode?: LayoutMode;
   onLayoutToggle?(): void;
-  /** 传入时在条尾渲染「两侧面板换位」按钮（与设置页入口同源） */
-  onSwapSide?(): void;
   onSelect(id: string): void;
   onClose(id: string): void;
   onReorder(next: string[]): void;
@@ -75,7 +73,6 @@ export default function CenterSessionTabs({
   variant = 'full',
   layoutMode,
   onLayoutToggle,
-  onSwapSide,
   onSelect,
   onClose,
   onReorder,
@@ -392,23 +389,6 @@ export default function CenterSessionTabs({
 
       {/* 布局切换按钮在 tablist 之外（ARIA 要求 tablist 只含 tab），视觉上仍居条尾 */}
       </div>
-
-      {/* 两侧面板换位：图标+短文字，避免只有图标时用户找不到入口 */}
-      {onSwapSide && (
-        <button
-          type="button"
-          className={cn(
-            centerTabBase,
-            'shrink-0 gap-1 border-l border-border px-2 text-muted-foreground hover:text-foreground',
-          )}
-          aria-label={tr('ui.workspace.swap_sidebar')}
-          title={tr('ui.workspace.swap_sidebar')}
-          onClick={onSwapSide}
-        >
-          <ArrowLeftRight className="h-3.5 w-3.5" aria-hidden />
-          <span className="text-xs">{tr('ui.workspace.swap_sidebar_short')}</span>
-        </button>
-      )}
 
       {onLayoutToggle && (
         <button

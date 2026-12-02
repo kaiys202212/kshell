@@ -590,10 +590,6 @@
         "split": "左右分割",
         "desc": "左右分割把中心区一分为二：左侧 agent 会话，右侧文件与终端。全局生效，也可用页签条右侧按钮快速切换。"
       },
-      "sidebar_side": {
-        "toggle": "交换文件面板与会话列表位置",
-        "label": "交换面板"
-      },
       "close_behavior": {
         "title": "关闭行为",
         "tray": "收进托盘",
@@ -1180,7 +1176,9 @@
       "restore": "还原",
       "maximize": "最大化",
       "close": "关闭",
-      "close_window": "关闭窗口"
+      "close_window": "关闭窗口",
+      "swap_sidebar": "交换文件面板与会话列表位置",
+      "swap_sidebar_short": "换边"
     },
     "agent_setup": {
       "title": "检测本机 Agent 工具",
@@ -1568,8 +1566,6 @@
       "resize_files": "调整文件面板宽度",
       "layout_toggle_split": "切换为左右分割布局",
       "layout_toggle_tabs": "切换为多页签布局",
-      "swap_sidebar": "交换文件面板与会话列表位置",
-      "swap_sidebar_short": "换边",
       "left_pane_aria": "agent 会话区",
       "right_pane_aria": "文件与终端区",
       "split_resize": "调整左右分割宽度"

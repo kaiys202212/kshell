@@ -84,8 +84,29 @@ describe('TitleBar', () => {
     expect(settings.compareDocumentPosition(minimise) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it('点页签回调 onSelectTab（首页回 null），点关闭钮回调 onCloseTab', () => {
-    const { onSelectTab, onCloseTab } = setup();
+  it('传 onSwapSide 时在「设置」左侧渲染带文字的换边按钮并回调', () => {
+    const onSwapSide = vi.fn();
+    setup({ onSwapSide });
+
+    const btn = screen.getByRole('button', { name: tt('ui.titlebar.swap_sidebar') });
+    const settings = screen.getByRole('button', { name: tt('ui.titlebar.settings') });
+    // 按钮在设置页签之前（DOCUMENT_POSITION_PRECEDING：settings 相对 btn 是 following）
+    expect(btn.compareDocumentPosition(settings) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // 带可见文字，不只是一个孤零零的图标
+    expect(btn).toHaveTextContent(tt('ui.titlebar.swap_sidebar_short'));
+    // 标题栏可拖动，按钮必须 no-drag 才点得动
+    expect(btn).toHaveClass('kshell-no-drag');
+
+    fireEvent.click(btn);
+    expect(onSwapSide).toHaveBeenCalledTimes(1);
+  });
+
+  it('未传 onSwapSide 时不渲染换边按钮', () => {
+    setup();
+    expect(screen.queryByRole('button', { name: tt('ui.titlebar.swap_sidebar') })).not.toBeInTheDocument();
+  });
+
+  it('点页签回调 onSelectTab（首页回 null），点关闭钮回调 onCloseTab', () => {    const { onSelectTab, onCloseTab } = setup();
 
     fireEvent.click(screen.getByRole('button', { name: 'proj-a' }));
     expect(onSelectTab).toHaveBeenCalledWith('D:\\proj-a');

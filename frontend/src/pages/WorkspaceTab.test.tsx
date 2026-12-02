@@ -637,22 +637,4 @@ describe('WorkspaceTabView 两侧面板位置', () => {
     expect(sessionsAfter).toBe(sessions);
     expect(filesAfter).toBe(files);
   });
-
-  it('中心区页签条尾有「换边」按钮，点它即可换位（用户可见入口）', () => {
-    render(<WorkspaceTabView tab={{ id: 'D:\\proj-a', name: 'proj-a' }} visible />);
-    const btn = screen.getByRole('button', { name: tt('ui.workspace.swap_sidebar') });
-    expect(btn).toBeInTheDocument();
-    // 按钮带可见文字，不只是一个孤零零的图标
-    expect(btn).toHaveTextContent(tt('ui.workspace.swap_sidebar_short'));
-
-    const sessions = screen.getByLabelText(tt('ui.workspace.session_sidebar_aria'));
-    const files = screen.getByLabelText(tt('ui.workspace.right_panel_aria'));
-    const row = sessions.parentElement!;
-    expect([...row.children].indexOf(sessions)).toBeLessThan([...row.children].indexOf(files));
-
-    fireEvent.click(btn);
-
-    expect(useAppStore.getState().sidebarSide).toBe('files-left');
-    expect([...row.children].indexOf(files)).toBeLessThan([...row.children].indexOf(sessions));
-  });
 });

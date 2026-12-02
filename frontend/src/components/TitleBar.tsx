@@ -5,6 +5,7 @@
 // 用户用 Win+↑ 或贴边改变状态时只能靠尺寸变化间接发现。
 import { useCallback, useEffect, useMemo, useState, type DragEvent, type MouseEvent as ReactMouseEvent } from 'react';
 import { useTranslation } from 'react-i18next';
+import { ArrowLeftRight } from 'lucide-react';
 import {
   Quit,
   WindowIsMaximised,
@@ -108,9 +109,18 @@ interface Props {
   onCloseTab(id: string): void;
   /** 拖动页签排序：把 fromId 移到 toId 的位置（首页/设置不参与） */
   onReorderTabs?(fromId: string, toId: string): void;
+  /** 传入时在「设置」左侧渲染两侧面板换位按钮 */
+  onSwapSide?(): void;
 }
 
-export default function TitleBar({ tabs, activeTabId, onSelectTab, onCloseTab, onReorderTabs }: Props) {
+export default function TitleBar({
+  tabs,
+  activeTabId,
+  onSelectTab,
+  onCloseTab,
+  onReorderTabs,
+  onSwapSide,
+}: Props) {
   const { t: tr } = useTranslation();
   const [maximised, setMaximised] = useState(false);
   const [draggingId, setDraggingId] = useState<string | null>(null);
@@ -267,6 +277,19 @@ export default function TitleBar({ tabs, activeTabId, onSelectTab, onCloseTab, o
           );
         })}
       </nav>
+
+      {/* 两侧面板换位：紧挨「设置」左侧，工作区内随手可点 */}
+      {onSwapSide && (
+        <button
+          className="kshell-no-drag mr-0.5 flex shrink-0 items-center gap-1 self-center rounded px-2 py-1 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+          aria-label={tr('ui.titlebar.swap_sidebar')}
+          title={tr('ui.titlebar.swap_sidebar')}
+          onClick={onSwapSide}
+        >
+          <ArrowLeftRight className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>{tr('ui.titlebar.swap_sidebar_short')}</span>
+        </button>
+      )}
 
       {/* 设置固定贴最右（窗口控件之前） */}
       <button

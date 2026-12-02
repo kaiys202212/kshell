@@ -365,17 +365,6 @@ describe('Settings', () => {
     expect(gemini.closest('li')).toHaveClass('opacity-50');
   });
 
-  it('侧栏底部图标切换两侧面板位置', () => {
-    useAppStore.setState({ sidebarSide: 'sessions-left' });
-    render(<Settings />);
-
-    const btn = screen.getByRole('button', { name: tt('ui.settings.sidebar_side.toggle') });
-    fireEvent.click(btn);
-    expect(useAppStore.getState().sidebarSide).toBe('files-left');
-    fireEvent.click(btn);
-    expect(useAppStore.getState().sidebarSide).toBe('sessions-left');
-  });
-
   it('工具列表分已安装/未安装两区，组内互不混排', async () => {
     render(<Settings />);
     goTools();
