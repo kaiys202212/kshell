@@ -19,6 +19,8 @@ const api = vi.hoisted(() => ({
   cancelScreenshotEdit: vi.fn(),
   resizeCaptureEditorWindow: vi.fn(),
   captureEditorReady: vi.fn(),
+  // 原生窗挂载补拉当前态；默认空，等价无操作（不干扰既有事件驱动用例）。
+  getCaptureSnapshot: vi.fn().mockResolvedValue(null),
 }));
 
 vi.mock('../state/store', () => ({
@@ -73,6 +75,8 @@ beforeEach(() => {
   vi.clearAllMocks();
   listeners.length = 0;
   api.cancelScreenshotEdit.mockResolvedValue(undefined);
+  // clearAllMocks 会清掉声明处的默认实现，这里补回「补拉快照默认空」。
+  api.getCaptureSnapshot.mockResolvedValue(null);
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(ctxStub as unknown as CanvasRenderingContext2D);
   vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation((cb: BlobCallback) => {
     cb(new Blob([new Uint8Array([1, 2, 3])], { type: 'image/png' }));
@@ -153,5 +157,22 @@ describe('CaptureEditorHost', () => {
 
     await waitFor(() => expect(screen.queryByTestId('capture-editor')).toBeNull());
     expect(notify).toHaveBeenCalledTimes(1);
+  });
+
+  it('原生窗挂载后主动拉取快照补发丢失的 capture:edit', async () => {
+    vi.stubGlobal('createImageBitmap', vi.fn(async () => ({ close: vi.fn() })));
+    api.getCaptureSnapshot.mockResolvedValue({
+      state: 'editing',
+      editSeq: 9,
+      editWidth: 10,
+      editHeight: 10,
+      gifPreview: null,
+    });
+    api.getScreenshotEdit.mockResolvedValue({ Seq: 9, Width: 10, Height: 10, PNG: 'AQID' });
+
+    render(<CaptureEditorHost />);
+    // 不触发 capture:edit 事件，仅靠挂载补拉。
+    await waitFor(() => expect(api.getScreenshotEdit).toHaveBeenCalledWith(9));
+    await waitFor(() => expect(screen.getByTestId('capture-editor')).toBeInTheDocument());
   });
 });

@@ -6,6 +6,7 @@ import {
   captureEditorReady,
   closeGifPreview,
   commitGifPreview,
+  getCaptureSnapshot,
   getGifPreview,
   onCaptureGifPreview,
   resizeCaptureEditorWindow,
@@ -70,6 +71,21 @@ export default function CapturePreviewHost() {
       if (!res || !res.Path) return;
       void load(res);
     });
+  }, [load]);
+
+  // 原生独立窗口每次新建，capture:gifpreview 可能在本监听注册前就已派发（丢失）：
+  // 挂载后主动拉一次当前态补发。主窗 overlay 路径下该值通常为空，等价无操作。
+  useEffect(() => {
+    let cancelled = false;
+    void getCaptureSnapshot()
+      .then((snap) => {
+        if (cancelled || !snap || !snap.gifPreview || !snap.gifPreview.Path) return;
+        void load(snap.gifPreview);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
   }, [load]);
 
   // 预览已挂载后再让后端显示浮窗：进入预览时主窗保持隐藏，等到这一刻才显示，

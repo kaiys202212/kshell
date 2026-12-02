@@ -903,6 +903,7 @@ interface AppBindings {
   OpenCapturesDir(): Promise<void>;
   ReadCaptureData(path: string): Promise<FileBytes>;
   RevealCapture(path: string): Promise<void>;
+  GetCaptureSnapshot(): Promise<CaptureSnapshot>;
   GetScreenshotEdit(seq: number): Promise<ScreenshotEditView>;
   CommitScreenshotEdit(seq: number, pngBase64: string, deliver: string): Promise<CaptureResult>;
   CancelScreenshotEdit(seq: number): Promise<void>;
@@ -3091,6 +3092,24 @@ export interface ScreenshotEditView {
   Width: number;
   Height: number;
   PNG: string;
+}
+
+/** CaptureStage（原生独立窗口）挂载后主动拉取的当前态：补发在监听注册前可能已派发
+ *  而丢失的打开型事件。state=editing 且 editSeq>0 时按截图编辑处理；gifPreview 非空时
+ *  按 GIF 预览处理。 */
+export interface CaptureSnapshot {
+  state: string;
+  editSeq: number;
+  editWidth: number;
+  editHeight: number;
+  gifPreview: CaptureResult | null;
+}
+
+// getCaptureSnapshot 拉取当前待编辑/待预览状态；无绑定时返回 null。
+export async function getCaptureSnapshot(): Promise<CaptureSnapshot | null> {
+  const a = app();
+  if (!a || typeof a.GetCaptureSnapshot !== 'function') return null;
+  return a.GetCaptureSnapshot();
 }
 
 // getScreenshotEdit 拉取待编辑截图；seq 过期（被新截图覆盖/已取消）时后端返回

@@ -5,6 +5,35 @@ import (
 	"fmt"
 )
 
+// captureSnapshot 是原生窗前端挂载后主动拉取的当前态：用于补发在监听注册前可能已
+// 派发（丢失）的打开型事件（capture:edit / capture:gifpreview）。原生窗每次新建、
+// Navigate 异步、React 挂载后 __captureDispatch 才注册，事件与挂载存在竞态，靠此补齐。
+type captureSnapshot struct {
+	State       string        `json:"state"`
+	EditSeq     uint64        `json:"editSeq"`
+	EditWidth   int           `json:"editWidth"`
+	EditHeight  int           `json:"editHeight"`
+	GifPreview  *CaptureResult `json:"gifPreview"`
+}
+
+// GetCaptureSnapshot 返回原生窗前端启动时需要补发的打开型事件所需信息。
+func (a *App) GetCaptureSnapshot() captureSnapshot {
+	var snap captureSnapshot
+	a.captureMu.Lock()
+	snap.State = a.captureState
+	if a.pendingShot != nil {
+		snap.EditSeq = a.pendingShot.seq
+		snap.EditWidth = a.pendingShot.width
+		snap.EditHeight = a.pendingShot.height
+	}
+	if a.pendingGifPreview != nil && a.captureState == CaptureStateGifPreview {
+		res := a.pendingGifPreview.res
+		snap.GifPreview = &res
+	}
+	a.captureMu.Unlock()
+	return snap
+}
+
 // captureRPC 处理原生截图窗口前端发来的方法调用（JSON-RPC，方法名与 Wails 绑定同名）。
 // 返回 (value, error)：value 会被序列化回前端 __captureResult，error 转为 reject。
 // 复用既有 App 方法（落盘/剪贴板/状态机不变），只是传输层从 Wails 换成 WebView2 IPC。
@@ -12,6 +41,8 @@ func (a *App) captureRPC(method string, args []json.RawMessage) (any, error) {
 	switch method {
 	case "GetLanguage":
 		return a.GetLanguage(), nil
+	case "GetCaptureSnapshot":
+		return a.GetCaptureSnapshot(), nil
 	case "CaptureEditorReady":
 		a.CaptureEditorReady()
 		return nil, nil

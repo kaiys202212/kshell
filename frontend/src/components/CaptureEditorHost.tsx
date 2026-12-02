@@ -5,6 +5,7 @@ import {
   cancelScreenshotEdit,
   captureEditorReady,
   commitScreenshotEdit,
+  getCaptureSnapshot,
   getScreenshotEdit,
   onCaptureEdit,
   resizeCaptureEditorWindow,
@@ -66,6 +67,21 @@ export default function CaptureEditorHost() {
     return onCaptureEdit((p) => {
       if (p && typeof p.Seq === 'number') void load(p.Seq);
     });
+  }, [load]);
+
+  // 原生独立窗口每次新建，capture:edit 可能在本监听注册前就已派发（丢失）：
+  // 挂载后主动拉一次当前态补发。主窗 overlay 路径下该值通常为空，等价无操作。
+  useEffect(() => {
+    let cancelled = false;
+    void getCaptureSnapshot()
+      .then((snap) => {
+        if (cancelled || !snap) return;
+        if (snap.state === 'editing' && snap.editSeq > 0) void load(snap.editSeq);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
   }, [load]);
 
   // 编辑器已挂载（canvas 在子组件 effect 里画好）后再让后端显示浮窗：

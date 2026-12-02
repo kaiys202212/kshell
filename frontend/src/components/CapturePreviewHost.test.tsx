@@ -14,6 +14,8 @@ const api = vi.hoisted(() => ({
   closeGifPreview: vi.fn(),
   resizeCaptureEditorWindow: vi.fn(),
   captureEditorReady: vi.fn(),
+  // 原生窗挂载补拉当前态；默认空，等价无操作（不干扰既有事件驱动用例）。
+  getCaptureSnapshot: vi.fn().mockResolvedValue(null),
 }));
 
 vi.mock('../state/store', () => ({
@@ -43,6 +45,8 @@ beforeEach(() => {
   api.closeGifPreview.mockResolvedValue(undefined);
   api.commitGifPreview.mockResolvedValue({});
   api.getGifPreview.mockResolvedValue({ Base64: 'AAAA', Mime: 'image/gif', Size: 4, AbsPath: 'C:/x.gif' });
+  // clearAllMocks 会清掉声明处的默认实现，这里补回「补拉快照默认空」。
+  api.getCaptureSnapshot.mockResolvedValue(null);
 });
 
 afterEach(() => cleanup());
@@ -85,5 +89,19 @@ describe('CapturePreviewHost', () => {
     await waitFor(() => expect(notify).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(api.closeGifPreview).toHaveBeenCalledTimes(1));
     expect(screen.queryByTestId('gif-preview')).toBeNull();
+  });
+
+  it('原生窗挂载后主动拉取快照补发丢失的 capture:gifpreview', async () => {
+    api.getCaptureSnapshot.mockResolvedValue({
+      state: 'gifpreview',
+      editSeq: 0,
+      editWidth: 0,
+      editHeight: 0,
+      gifPreview: { Kind: 'gif', Path: 'C:/x.gif', Width: 100, Height: 80 },
+    });
+    render(<CapturePreviewHost />);
+    // 不触发 capture:gifpreview 事件，仅靠挂载补拉。
+    await waitFor(() => expect(api.getGifPreview).toHaveBeenCalledTimes(1));
+    await screen.findByTestId('gif-preview-image');
   });
 });

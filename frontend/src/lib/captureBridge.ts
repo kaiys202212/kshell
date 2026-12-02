@@ -119,6 +119,7 @@ function makeInvoker(method: string): GoMethod {
 // 但本入口不会触达（CaptureStage 只挂 Capture* 组件）。
 const BRIDGE_METHODS = [
   'GetLanguage',
+  'GetCaptureSnapshot',
   'GetScreenshotEdit',
   'CommitScreenshotEdit',
   'CancelScreenshotEdit',

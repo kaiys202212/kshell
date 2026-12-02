@@ -141,6 +141,7 @@ vi.mock('./lib/api', () => ({
   onCaptureDone: () => () => {},
   onCaptureEdit: () => () => {},
   onCaptureGifPreview: () => () => {},
+  getCaptureSnapshot: async () => null,
   getScreenshotEdit: async () => ({ Seq: 0, Width: 0, Height: 0, PNG: '' }),
   commitScreenshotEdit: async () => ({}),
   cancelScreenshotEdit: async () => {},
