@@ -209,6 +209,8 @@
       "no_endpoint": "No Base URL configured; cannot fetch models",
       "openai_failed": "Failed to fetch from the OpenAI endpoint",
       "anthropic_failed": "Failed to fetch from the Anthropic endpoint",
+      "gemini_failed": "Failed to fetch from the Gemini endpoint",
+      "failed_detail": "Failed to fetch models ({{0}}): {{1}}",
       "all_failed": "All endpoints failed; check Base URL and API Key"
     },
     "ssh": {
@@ -360,6 +362,10 @@
     },
     "deepseek": {
       "name": "DeepSeek"
+    },
+    "gemini": {
+      "name": "Google Gemini",
+      "note": "OpenAI-compatible; falls back to native /v1beta/models"
     },
     "minimax": {
       "name": "MiniMax Official"

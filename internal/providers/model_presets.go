@@ -29,6 +29,15 @@ func ModelPresets() []ModelPreset {
 			RecommendedModel: "deepseek-chat",
 		},
 		{
+			// Gemini 官方提供 OpenAI 兼容基址（/v1beta/openai），填在 OpenAI Base URL 即可
+			// 走统一兼容逻辑拉取；拉取时若兼容端点不可用，后端会按同主机自动兜底
+			// /v1beta/models 原生接口（models[].name 剥前缀）。
+			ID: "gemini", Name: "preset.gemini.name",
+			OpenAIBaseURL:    "https://generativelanguage.googleapis.com/v1beta/openai",
+			RecommendedModel: "gemini-2.5-flash",
+			Note:             "preset.gemini.note",
+		},
+		{
 			ID: "minimax", Name: "preset.minimax.name",
 			OpenAIBaseURL:    "https://api.minimax.io/v1",
 			AnthropicBaseURL: "https://api.minimax.io/anthropic",

@@ -209,6 +209,8 @@
       "no_endpoint": "尚未配置任何 Base URL，无法拉取模型",
       "openai_failed": "OpenAI 端点拉取失败",
       "anthropic_failed": "Anthropic 端点拉取失败",
+      "gemini_failed": "Gemini 端点拉取失败",
+      "failed_detail": "拉取模型失败（{{0}}）：{{1}}",
       "all_failed": "所有端点拉取失败，请检查 Base URL 与 API Key"
     },
     "ssh": {
@@ -360,6 +362,10 @@
     },
     "deepseek": {
       "name": "DeepSeek"
+    },
+    "gemini": {
+      "name": "Google Gemini",
+      "note": "OpenAI 兼容；不可用时兜底原生 /v1beta/models"
     },
     "minimax": {
       "name": "MiniMax 官方"
