@@ -102,23 +102,30 @@ function tQueueFull(): string {
 // 设置页固定页签的保留标识（带命名空间前缀，不会与工作区路径冲突）
 export const SETTINGS_TAB_ID = 'kshell:settings';
 
-// 三栏宽度（工作区页签左右两栏，单位 px）+ 拖动范围：
+// 两侧面板宽度（单位 px）+ 拖动范围：按「面板」而不是「位置」命名，
+// 换位后宽度跟随面板，不会把会话栏的宽度套到文件树上。
 // 默认给足列表/文件树的阅读宽度，上限留出中心区至少 360px。
 export interface LayoutSizes {
-  left: number;
-  right: number;
+  /** 会话列表面板 */
+  session: number;
+  /** 文件/Git/SSH/终端面板 */
+  files: number;
   // 中心区左右分割模式下左半区（agent）宽度；多页签模式不使用
   center: number;
 }
 export const LAYOUT_CENTER_MIN = 260;
 export const LAYOUT_CENTER_MAX = 1200;
 export const LAYOUT_CENTER_DEFAULT = 480;
-export const LAYOUT_DEFAULT: LayoutSizes = { left: 340, right: 360, center: LAYOUT_CENTER_DEFAULT };
+export const LAYOUT_DEFAULT: LayoutSizes = { session: 340, files: 360, center: LAYOUT_CENTER_DEFAULT };
 export const LAYOUT_MIN = 200;
 export const LAYOUT_MAX = 720;
 
 // 中心区布局模式：tabs=单区多页签（现状），split=左右分割（左 agent / 右文件+终端）
 export type LayoutMode = 'tabs' | 'split';
+
+// 两侧面板位置：默认会话在左、文件在右（现状）；files-left 把文件面板整体挪到最左。
+export type SidebarSide = 'sessions-left' | 'files-left';
+export const DEFAULT_SIDEBAR_SIDE: SidebarSide = 'sessions-left';
 
 interface AppState {
   workspaces: Workspace[];
@@ -129,6 +136,8 @@ interface AppState {
   openTab(ws: Workspace): void; // 已打开的只激活，不重复开
   closeTab(id: string): void;
   setActiveTab(id: string | null): void;
+  // 拖动排序：把 fromId 挪到 toId 当前所在位置；顺序随 openTabs 一起持久化
+  moveTab(fromId: string, toId: string): void;
 
   // 扫描进度：首页触发扫描时置 scanning，收到 scan:done 置 done。
   // 空态文案据此区分「扫描中」与「确实没有」。
@@ -167,6 +176,12 @@ interface AppState {
   markTerminalExited(id: string, exitCode: number): void;
   // 用 Go 侧 ListTerminals 的返回值整体重建镜像（前端重载后 Go 侧终端仍在运行）
   setTerminals(list: TerminalInfo[]): void;
+
+  // 终端页签的手动重命名（终端 ID → 用户输入的名称）。
+  // 只在前端内存生效：终端 ID/Key 是进程内自增，落盘会在重启后错配到新终端；
+  // 关闭终端时随镜像一起清理。空串表示清除覆盖、回到自动标题。
+  terminalTitles: Record<string, string>;
+  setTerminalTitle(id: string, title: string): void;
 
   // ACP 聊天会话镜像（来自 Go 侧 Open*/ListChats 与 chat:* 事件；不持久化，刷新即重取）
   chats: ChatInfo[];
@@ -238,9 +253,12 @@ interface AppState {
   archivePrompt: { ref: string; summary: string } | null;
   setArchivePrompt(prompt: { ref: string; summary: string } | null): void;
 
-  // 工作区页签三栏宽度（持久化，跨会话保留）
+  // 两侧面板宽度（持久化，跨会话保留）
   layout: LayoutSizes;
   setLayout(patch: Partial<LayoutSizes>): void;
+  // 两侧面板位置（持久化，全局生效）
+  sidebarSide: SidebarSide;
+  setSidebarSide(side: SidebarSide): void;
   // 中心区布局模式（持久化，全局生效）
   layoutMode: LayoutMode;
   setLayoutMode(mode: LayoutMode): void;
@@ -369,6 +387,17 @@ export const useAppStore = create<AppState>()(
           return { openTabs, activeTabId };
         }),
       setActiveTab: (id) => set({ activeTabId: id }),
+      moveTab: (fromId, toId) =>
+        set((s) => {
+          if (fromId === toId) return {};
+          const from = s.openTabs.findIndex((t) => t.id === fromId);
+          const to = s.openTabs.findIndex((t) => t.id === toId);
+          if (from < 0 || to < 0) return {};
+          const openTabs = s.openTabs.slice();
+          const [moved] = openTabs.splice(from, 1);
+          openTabs.splice(to, 0, moved);
+          return { openTabs };
+        }),
 
       setScanState: (scanState) => set({ scanState }),
 
@@ -422,10 +451,14 @@ export const useAppStore = create<AppState>()(
           return { terminals };
         }),
       removeTerminal: (id) =>
-        set((s) => ({
-          terminals: s.terminals.filter((t) => t.ID !== id),
-          terminalBusy: omitKey(s.terminalBusy, id),
-        })),
+        set((s) => {
+          const terminalTitles = omitKey(s.terminalTitles, id);
+          return {
+            terminals: s.terminals.filter((t) => t.ID !== id),
+            terminalBusy: omitKey(s.terminalBusy, id),
+            terminalTitles,
+          };
+        }),
       markTerminalExited: (id, exitCode) =>
         set((s) => ({
           terminals: s.terminals.map((t) =>
@@ -434,6 +467,18 @@ export const useAppStore = create<AppState>()(
           terminalBusy: omitKey(s.terminalBusy, id),
         })),
       setTerminals: (list) => set((s) => ({ terminals: mergeMirrorList(s.terminals, list) })),
+
+      terminalTitles: {},
+      setTerminalTitle: (id, title) =>
+        set((s) => {
+          const v = title.trim();
+          if (!v) {
+            if (!(id in s.terminalTitles)) return {};
+            return { terminalTitles: omitKey(s.terminalTitles, id) };
+          }
+          if (s.terminalTitles[id] === v) return {};
+          return { terminalTitles: { ...s.terminalTitles, [id]: v } };
+        }),
 
       chats: [],
       upsertChat: (info) =>
@@ -728,11 +773,14 @@ export const useAppStore = create<AppState>()(
       setLayout: (patch) =>
         set((s) => ({
           layout: {
-            left: patch.left === undefined ? s.layout.left : clampLayout(patch.left),
-            right: patch.right === undefined ? s.layout.right : clampLayout(patch.right),
+            session: patch.session === undefined ? s.layout.session : clampLayout(patch.session),
+            files: patch.files === undefined ? s.layout.files : clampLayout(patch.files),
             center: patch.center === undefined ? s.layout.center : clampCenter(patch.center),
           },
         })),
+
+      sidebarSide: DEFAULT_SIDEBAR_SIDE,
+      setSidebarSide: (sidebarSide) => set({ sidebarSide }),
 
       layoutMode: 'tabs',
       setLayoutMode: (layoutMode) => set({ layoutMode }),
@@ -803,25 +851,33 @@ export const useAppStore = create<AppState>()(
     }),
     {
       name: 'kshell-tabs',
-      // 只持久化页签、三栏宽度、布局模式、新建会话的工具选择与通知提示音开关：
+      // 只持久化页签、两侧面板宽度与位置、布局模式、新建会话的工具选择与通知提示音开关：
       // 工作区/终端/提示要么来自 Go 侧、要么是易失的内存态
       partialize: (s) => ({
         openTabs: s.openTabs,
         activeTabId: s.activeTabId,
         layout: s.layout,
+        sidebarSide: s.sidebarSide,
         layoutMode: s.layoutMode,
         newSessionTool: s.newSessionTool,
         notifySound: s.notifySound,
       }),
       // 恢复时合并大小写重复的存量页签（见 dedupeTabs 注释）；
-      // 旧存档 layout 缺 center 字段时用默认值兜底
+      // 旧存档 layout 用 left/right 按位置命名，迁移到按面板命名的 session/files；
+      // 缺字段一律回落默认值。
       merge: (persisted, current) => {
         const p = (persisted ?? {}) as Partial<AppState>;
         const deduped = dedupeTabs(p.openTabs ?? [], p.activeTabId ?? null);
+        const pl = (p.layout ?? {}) as Partial<LayoutSizes> & { left?: number; right?: number };
         return {
           ...current,
           ...p,
-          layout: { ...LAYOUT_DEFAULT, ...p.layout },
+          layout: {
+            session: clampLayout(pl.session ?? pl.left ?? LAYOUT_DEFAULT.session),
+            files: clampLayout(pl.files ?? pl.right ?? LAYOUT_DEFAULT.files),
+            center: clampCenter(pl.center ?? LAYOUT_DEFAULT.center),
+          },
+          sidebarSide: p.sidebarSide === 'files-left' ? 'files-left' : DEFAULT_SIDEBAR_SIDE,
           openTabs: deduped.tabs,
           activeTabId: deduped.activeTabId,
         };

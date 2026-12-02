@@ -186,7 +186,8 @@ beforeEach(() => {
     chatElicitations: {},
     toasts: [],
     newSessionTool: '',
-    layout: { left: 288, right: 300, center: 480 },
+    layout: { session: 288, files: 300, center: 480 },
+    sidebarSide: 'sessions-left',
   });
 });
 

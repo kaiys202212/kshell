@@ -315,7 +315,7 @@ beforeEach(() => {
     chatCommands: {},
     chatConfigs: {},
     chatElicitations: {},
-    layout: { left: 288, right: 300, center: 480 },
+    layout: { session: 288, files: 300, center: 480 },
   });
 });
 

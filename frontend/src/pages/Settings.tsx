@@ -3,6 +3,7 @@
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { ArrowLeftRight } from 'lucide-react';
 import {
   getAppearance,
   getAutostartInfo,
@@ -184,6 +185,8 @@ export default function Settings() {
   const setNotifySound = useAppStore((s) => s.setNotifySound);
   const layoutMode = useAppStore((s) => s.layoutMode);
   const setLayoutMode = useAppStore((s) => s.setLayoutMode);
+  const sidebarSide = useAppStore((s) => s.sidebarSide);
+  const setSidebarSide = useAppStore((s) => s.setSidebarSide);
   const { t, i18n } = useTranslation();
   // 语言选中态：store 为准（main.tsx 启动接线 + language:changed 事件写入），
   // 本地 state 只做点击后的即时反馈。依赖整个对象：事件携带新对象身份，
@@ -985,6 +988,18 @@ export default function Settings() {
             {t(s.labelKey)}
           </button>
         ))}
+        {/* 两侧面板位置快捷切换：放在导航底部，图标双态不便用文字表达，靠 tooltip/aria 说明 */}
+        <button
+          type="button"
+          className="mt-auto flex items-center justify-center rounded border border-border px-2 py-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+          aria-label={t('ui.settings.sidebar_side.toggle')}
+          title={t('ui.settings.sidebar_side.toggle')}
+          onClick={() =>
+            setSidebarSide(sidebarSide === 'sessions-left' ? 'files-left' : 'sessions-left')
+          }
+        >
+          <ArrowLeftRight className="h-4 w-4" aria-hidden />
+        </button>
       </nav>
 
       <div

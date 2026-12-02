@@ -12,7 +12,9 @@ beforeEach(() => {
     openTabs: [],
     activeTabId: null,
     terminals: [],
-    layout: { left: 288, right: 300, center: 480 },
+    layout: { session: 288, files: 300, center: 480 },
+    sidebarSide: 'sessions-left',
+    terminalTitles: {},
     terminalBusy: {},
     agentNotices: [],
     focusTermKey: null,
@@ -160,27 +162,27 @@ describe('store', () => {
     expect(useAppStore.getState().chatSeq.x).toBe(0);
   });
 
-  it('三栏宽度：setLayout 持久化且 clamp 到 [200,720]，center 不受影响', () => {
-    useAppStore.getState().setLayout({ left: 9999, right: 10 });
-    expect(useAppStore.getState().layout).toMatchObject({ left: 720, right: 200 });
+  it('两侧面板宽度：setLayout 持久化且 clamp 到 [200,720]，center 不受影响', () => {
+    useAppStore.getState().setLayout({ session: 9999, files: 10 });
+    expect(useAppStore.getState().layout).toMatchObject({ session: 720, files: 200 });
 
-    useAppStore.getState().setLayout({ left: 320 });
-    expect(useAppStore.getState().layout).toMatchObject({ left: 320, right: 200 });
+    useAppStore.getState().setLayout({ session: 320 });
+    expect(useAppStore.getState().layout).toMatchObject({ session: 320, files: 200 });
 
     // 非法值（NaN/Infinity）回落到下限而不是写进 store
-    useAppStore.getState().setLayout({ left: Number.NaN });
-    expect(useAppStore.getState().layout.left).toBe(200);
+    useAppStore.getState().setLayout({ session: Number.NaN });
+    expect(useAppStore.getState().layout.session).toBe(200);
 
     const parsed = JSON.parse(localStorage.getItem('kshell-tabs')!) as {
-      state: { layout: { left: number; right: number } };
+      state: { layout: { session: number; files: number } };
     };
-    expect(parsed.state.layout).toMatchObject({ left: 200, right: 200 });
+    expect(parsed.state.layout).toMatchObject({ session: 200, files: 200 });
   });
 
-  it('center 宽度（分割模式左半区）：clamp 到 [260,1200]，与左右两栏互不干扰', () => {
+  it('center 宽度（分割模式左半区）：clamp 到 [260,1200]，与两侧面板互不干扰', () => {
     useAppStore.getState().setLayout({ center: 99999 });
     expect(useAppStore.getState().layout.center).toBe(1200);
-    expect(useAppStore.getState().layout.left).toBe(288);
+    expect(useAppStore.getState().layout.session).toBe(288);
 
     useAppStore.getState().setLayout({ center: 1 });
     expect(useAppStore.getState().layout.center).toBe(260);
@@ -207,7 +209,7 @@ describe('store', () => {
     expect(parsed.state.layoutMode).toBe('split');
   });
 
-  it('persist 恢复旧存档：layout 缺 center 字段时补默认值，layoutMode 缺省为 tabs', async () => {
+  it('persist 恢复旧存档：left/right 迁移为 session/files，center 缺省补默认', async () => {
     localStorage.clear();
     localStorage.setItem(
       'kshell-tabs',
@@ -216,8 +218,9 @@ describe('store', () => {
     vi.resetModules();
     const fresh = await import('./store');
     const s = fresh.useAppStore.getState();
-    expect(s.layout).toEqual({ left: 300, right: 320, center: LAYOUT_CENTER_DEFAULT });
+    expect(s.layout).toEqual({ session: 300, files: 320, center: LAYOUT_CENTER_DEFAULT });
     expect(s.layoutMode).toBe('split');
+    expect(s.sidebarSide).toBe('sessions-left');
   });
 
   it('persist 恢复旧存档：layout 字段整体缺失时整块用默认值', async () => {
@@ -226,6 +229,57 @@ describe('store', () => {
     vi.resetModules();
     const fresh = await import('./store');
     expect(fresh.useAppStore.getState().layout).toEqual(fresh.LAYOUT_DEFAULT);
+    expect(fresh.useAppStore.getState().sidebarSide).toBe('sessions-left');
+  });
+
+  it('sidebarSide 默认会话在左，切换后持久化', () => {
+    expect(useAppStore.getState().sidebarSide).toBe('sessions-left');
+    useAppStore.getState().setSidebarSide('files-left');
+    expect(useAppStore.getState().sidebarSide).toBe('files-left');
+    const parsed = JSON.parse(localStorage.getItem('kshell-tabs')!) as {
+      state: { sidebarSide: string };
+    };
+    expect(parsed.state.sidebarSide).toBe('files-left');
+  });
+
+  it('moveTab 把页签挪到目标位置，顺序随 openTabs 持久化', () => {
+    useAppStore.setState({
+      openTabs: [
+        { id: 'a', name: 'A' },
+        { id: 'b', name: 'B' },
+        { id: 'c', name: 'C' },
+      ],
+    });
+    useAppStore.getState().moveTab('a', 'c');
+    expect(useAppStore.getState().openTabs.map((t) => t.id)).toEqual(['b', 'c', 'a']);
+
+    // 未知 id 是安全空操作
+    useAppStore.getState().moveTab('missing', 'b');
+    expect(useAppStore.getState().openTabs.map((t) => t.id)).toEqual(['b', 'c', 'a']);
+
+    const parsed = JSON.parse(localStorage.getItem('kshell-tabs')!) as {
+      state: { openTabs: { id: string }[] };
+    };
+    expect(parsed.state.openTabs.map((t) => t.id)).toEqual(['b', 'c', 'a']);
+  });
+
+  it('terminalTitles：手动命名覆盖、空串清除，关闭终端时一并清理', () => {
+    useAppStore.getState().setTerminalTitle('t1', '跑测试');
+    expect(useAppStore.getState().terminalTitles.t1).toBe('跑测试');
+
+    // 空白输入等于清除覆盖
+    useAppStore.getState().setTerminalTitle('t1', '   ');
+    expect(useAppStore.getState().terminalTitles.t1).toBeUndefined();
+
+    useAppStore.getState().setTerminalTitle('t2', '构建');
+    useAppStore.getState().removeTerminal('t2');
+    expect(useAppStore.getState().terminalTitles.t2).toBeUndefined();
+
+    // 不落盘：重启后终端 ID 会复用，落盘会错配到新终端
+    const parsed = JSON.parse(localStorage.getItem('kshell-tabs') ?? '{}') as {
+      state?: { terminalTitles?: unknown };
+    };
+    expect(parsed.state?.terminalTitles).toBeUndefined();
   });
 
   it('applyChat：已退出的聊天收到 turn_done/error 不再复活为 ready', () => {

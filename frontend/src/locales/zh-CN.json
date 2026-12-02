@@ -590,6 +590,9 @@
         "split": "左右分割",
         "desc": "左右分割把中心区一分为二：左侧 agent 会话，右侧文件与终端。全局生效，也可用页签条右侧按钮快速切换。"
       },
+      "sidebar_side": {
+        "toggle": "交换文件面板与会话列表位置"
+      },
       "close_behavior": {
         "title": "关闭行为",
         "tray": "收进托盘",
@@ -1001,7 +1004,8 @@
       "exited_hint": "会话已退出",
       "exited_code": "会话已退出（退出码 {{code}}）",
       "drop_hint": "松开插入文件路径",
-      "ssh_label": "SSH"
+      "ssh_label": "SSH",
+      "rename_aria": "重命名终端标签：{{label}}"
     },
     "git": {
       "read_failed": "读取 git 失败：{{err}}",

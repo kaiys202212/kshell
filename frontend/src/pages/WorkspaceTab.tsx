@@ -40,6 +40,7 @@ import {
   saveCenterTabOrder,
 } from '../lib/centerTabOrder';
 import { displayTitle } from '../lib/title';
+import { terminalLabel } from '../lib/terminalLabel';
 import { TAB_ACTIVE, TAB_BASE } from '../lib/ui';
 import { sameWorkspacePath } from '../lib/workspacePath';
 import { LAYOUT_CENTER_DEFAULT, LAYOUT_CENTER_MAX, LAYOUT_CENTER_MIN } from '../state/store';
@@ -124,12 +125,15 @@ export default function WorkspaceTabView({ tab, visible }: { tab: WorkspaceTab; 
 
   const layout = useAppStore((s) => s.layout);
   const setLayout = useAppStore((s) => s.setLayout);
+  const sidebarSide = useAppStore((s) => s.sidebarSide);
   const layoutMode = useAppStore((s) => s.layoutMode);
   const setLayoutMode = useAppStore((s) => s.setLayoutMode);
   const terminals = useAppStore((s) => s.terminals);
   const chats = useAppStore((s) => s.chats);
   const chatPermissions = useAppStore((s) => s.chatPermissions);
   const terminalBusy = useAppStore((s) => s.terminalBusy);
+  const terminalTitles = useAppStore((s) => s.terminalTitles);
+  const setTerminalTitle = useAppStore((s) => s.setTerminalTitle);
   const notify = useAppStore((s) => s.notify);
 
   // 多页签模式下的活跃页签：跟随最后点击的半区
@@ -186,7 +190,7 @@ export default function WorkspaceTabView({ tab, visible }: { tab: WorkspaceTab; 
     const out: CenterSessionTabItem[] = [];
     for (const t of terms) {
       const badge = badgeFor(t.ToolID);
-      const label = displayTitle(t.Title) || tr('ui.workspace.new_session');
+      const label = terminalLabel(t, terminalTitles[t.ID], tr('ui.workspace.new_session'));
       out.push({
         id: t.ID,
         kind: 'terminal',
@@ -200,6 +204,7 @@ export default function WorkspaceTabView({ tab, visible }: { tab: WorkspaceTab; 
         }),
         titleAttr: t.ToolID ? tr('ui.workspace.tab_title_tool', { label, tool: badge.label }) : label,
         exited: t.Status === 'exited',
+        renamable: true,
       });
     }
     for (const c of chatsForWs) {
@@ -218,7 +223,7 @@ export default function WorkspaceTabView({ tab, visible }: { tab: WorkspaceTab; 
       });
     }
     return out;
-  }, [terms, chatsForWs, terminalBusy, chatPermissions, tr]);
+  }, [terms, chatsForWs, terminalBusy, chatPermissions, terminalTitles, tr]);
 
   // 会话列表选中态跟随左半（agent）活跃页签，右半切文件不影响高亮
   const selectedSessionID = useMemo(() => {
@@ -578,6 +583,8 @@ export default function WorkspaceTabView({ tab, visible }: { tab: WorkspaceTab; 
         onSubTab={setToolSubTab}
         onCloseTerminal={handleCloseTerminal}
         onNewShell={handleNewShell}
+        titles={terminalTitles}
+        onRename={setTerminalTitle}
       />
     </div>
   );
@@ -591,6 +598,136 @@ export default function WorkspaceTabView({ tab, visible }: { tab: WorkspaceTab; 
       <ChatView chat={c} active={agentVisible(c.ID)} onRevealInTree={revealInTreePane} />
     </div>
   ));
+
+  // 两侧面板位置可配：默认会话在左、文件在右。两个 aside 用固定 key + 条件表达式
+  // 参与同一个 keyed 列表；换位时 React 只移动 DOM 节点，不重建 FileTree/终端。
+  const sessionFirst = sidebarSide === 'sessions-left';
+
+  const sessionAside = (
+    <aside
+      key="sessions"
+      className={cn(
+        // 滚动隔离：面板整体不滚动（overflow-hidden），固定新建会话/归档行，仅会话列表内部滚动
+        'flex shrink-0 flex-col gap-2 overflow-hidden border-border bg-card p-2.5',
+        sessionFirst ? 'border-r' : 'border-l',
+      )}
+      style={{ width: layout.session }}
+      aria-label={tr('ui.workspace.session_sidebar_aria')}
+    >
+      {/* 「新建会话」本身就是下拉菜单：点开列 agent，选中即启动（不再并排一个工具下拉框） */}
+      <div className="flex shrink-0 items-center gap-2">
+        <div className="min-w-0 flex-1">
+          <NewSessionMenu
+            tools={tools}
+            value={toolId}
+            onChange={setToolId}
+            onSelect={(id) => void startSession(id)}
+            disabled={busy}
+          />
+        </div>
+        <label className="flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
+          <input
+            type="checkbox"
+            className="accent-primary"
+            checked={showArchived}
+            aria-label={tr('ui.workspace.show_archived_aria')}
+            onChange={(e) => setShowArchived(e.target.checked)}
+          />
+          {tr('ui.workspace.archived')}
+        </label>
+      </div>
+      {tools.length === 0 && (
+        <p className="shrink-0 text-xs text-muted-foreground">
+          {tr('ui.workspace.no_agent_hint')}
+        </p>
+      )}
+      <SessionList
+        workspacePath={tab.id}
+        selectedSessionID={selectedSessionID}
+        showArchived={showArchived}
+        activatingSessionID={activatingSessionID}
+        onSelectRow={(s) => {
+          if (s.Path.startsWith('live:')) {
+            selectCenterTab(s.Path.slice('live:'.length));
+            return;
+          }
+          handleSelectSessionRow(s);
+        }}
+        onActivate={openChatOrTerminal}
+        onArchive={(s) => {
+          void archiveSession(s.ID).then(() => {
+            const { archivedIDs, setArchivedIDs } = useAppStore.getState();
+            if (archivedIDs.includes(s.ID)) return;
+            setArchivedIDs([...archivedIDs, s.ID]);
+          });
+        }}
+        onRestore={(s) => {
+          void restoreSession(s.ID).then(() => {
+            // 名单以 archive:changed 为准；这里先从本地名单拿掉，避免等事件期间还留在归档视图
+            const { archivedIDs, setArchivedIDs } = useAppStore.getState();
+            setArchivedIDs(archivedIDs.filter((id) => id !== s.ID));
+          });
+        }}
+      />
+    </aside>
+  );
+
+  const filesAside = (
+    <aside
+      key="files"
+      // 滚动隔离：面板整体不滚动（overflow-hidden），页签条固定，各面板内部滚动
+      className={cn(
+        'flex shrink-0 flex-col overflow-hidden border-border bg-card p-2.5',
+        sessionFirst ? 'border-l' : 'border-r',
+      )}
+      style={{ width: layout.files }}
+      aria-label={tr('ui.workspace.right_panel_aria')}
+    >
+      <div className="mb-2 flex shrink-0 gap-0.5 border-b border-border">
+        <button
+          className={cn(paneTabBase, rightPane === 'files' && paneTabActive)}
+          aria-pressed={rightPane === 'files'}
+          onClick={() => setRightPane('files')}
+        >
+          {tr('ui.workspace.files_tab')}
+        </button>
+        <button
+          className={cn(paneTabBase, rightPane === 'git' && paneTabActive)}
+          aria-pressed={rightPane === 'git'}
+          onClick={() => setRightPane('git')}
+        >
+          Git
+        </button>
+        <button
+          className={cn(paneTabBase, rightPane === 'ssh' && paneTabActive)}
+          aria-pressed={rightPane === 'ssh'}
+          onClick={() => setRightPane('ssh')}
+        >
+          SSH
+        </button>
+        <button
+          className={cn(paneTabBase, rightPane === 'terminal' && paneTabActive)}
+          aria-pressed={rightPane === 'terminal'}
+          onClick={() => setRightPane('terminal')}
+        >
+          {tr('ui.workspace.active_terminals_tab')}
+        </button>
+      </div>
+      {/* 四面板常挂载，仅用 hidden 切换显示 */}
+      <div className={cn('min-h-0 flex-1', rightPane !== 'files' && 'hidden')}>
+        <FileTree wsPath={tab.id} onOpenFile={openFile} onEditFile={editFile} />
+      </div>
+      <div className={cn('min-h-0 flex-1 overflow-y-auto', rightPane !== 'git' && 'hidden')}>
+        <GitPanel wsPath={tab.id} visible={visible && rightPane === 'git'} onOpenDiff={openGitDiff} />
+      </div>
+      <div className={cn('min-h-0 flex-1 overflow-y-auto', rightPane !== 'ssh' && 'hidden')}>
+        <SshPanel wsPath={tab.id} onOpenRemote={handleOpenRemote} />
+      </div>
+      <div className={cn('min-h-0 flex-1 overflow-y-auto', rightPane !== 'terminal' && 'hidden')}>
+        <ActiveTerminalsPanel wsPath={tab.id} onNewShell={handleNewShell} />
+      </div>
+    </aside>
+  );
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -614,79 +751,19 @@ export default function WorkspaceTabView({ tab, visible }: { tab: WorkspaceTab; 
         </div>
       )}
       <div className="flex min-h-0 flex-1">
-      {/* 滚动隔离：左栏整体不滚动（overflow-hidden），固定新建会话/归档行，仅会话列表内部滚动 */}
-      <aside
-        className="flex shrink-0 flex-col gap-2 overflow-hidden border-r border-border bg-card p-2.5"
-        style={{ width: layout.left }}
-        aria-label={tr('ui.workspace.session_sidebar_aria')}
-      >
-        {/* 「新建会话」本身就是下拉菜单：点开列 agent，选中即启动（不再并排一个工具下拉框） */}
-        <div className="flex shrink-0 items-center gap-2">
-          <div className="min-w-0 flex-1">
-            <NewSessionMenu
-              tools={tools}
-              value={toolId}
-              onChange={setToolId}
-              onSelect={(id) => void startSession(id)}
-              disabled={busy}
-            />
-          </div>
-          <label className="flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
-            <input
-              type="checkbox"
-              className="accent-primary"
-              checked={showArchived}
-              aria-label={tr('ui.workspace.show_archived_aria')}
-              onChange={(e) => setShowArchived(e.target.checked)}
-            />
-            {tr('ui.workspace.archived')}
-          </label>
-        </div>
-        {tools.length === 0 && (
-          <p className="shrink-0 text-xs text-muted-foreground">
-            {tr('ui.workspace.no_agent_hint')}
-          </p>
-        )}
-        <SessionList
-          workspacePath={tab.id}
-          selectedSessionID={selectedSessionID}
-          showArchived={showArchived}
-          activatingSessionID={activatingSessionID}
-          onSelectRow={(s) => {
-            if (s.Path.startsWith('live:')) {
-              selectCenterTab(s.Path.slice('live:'.length));
-              return;
-            }
-            handleSelectSessionRow(s);
-          }}
-          onActivate={openChatOrTerminal}
-          onArchive={(s) => {
-            void archiveSession(s.ID).then(() => {
-              const { archivedIDs, setArchivedIDs } = useAppStore.getState();
-              if (archivedIDs.includes(s.ID)) return;
-              setArchivedIDs([...archivedIDs, s.ID]);
-            });
-          }}
-          onRestore={(s) => {
-            void restoreSession(s.ID).then(() => {
-              // 名单以 archive:changed 为准；这里先从本地名单拿掉，避免等事件期间还留在归档视图
-              const { archivedIDs, setArchivedIDs } = useAppStore.getState();
-              setArchivedIDs(archivedIDs.filter((id) => id !== s.ID));
-            });
-          }}
-        />
-      </aside>
+      {sessionFirst ? sessionAside : filesAside}
 
       <ResizeHandle
+        key="handle-left"
         side="left"
-        width={layout.left}
-        onResize={(w) => setLayout({ left: w })}
-        defaultWidth={LAYOUT_DEFAULT.left}
-        label={tr('ui.workspace.resize_sessions')}
+        width={sessionFirst ? layout.session : layout.files}
+        onResize={(w) => setLayout(sessionFirst ? { session: w } : { files: w })}
+        defaultWidth={sessionFirst ? LAYOUT_DEFAULT.session : LAYOUT_DEFAULT.files}
+        label={tr(sessionFirst ? 'ui.workspace.resize_sessions' : 'ui.workspace.resize_files')}
       />
 
       {tabsMode ? (
-        <main className="flex min-w-0 flex-1 flex-col">
+        <main key="main" className="flex min-w-0 flex-1 flex-col">
           <CenterSessionTabs
             variant="full"
             items={centerSessionItems}
@@ -713,6 +790,7 @@ export default function WorkspaceTabView({ tab, visible }: { tab: WorkspaceTab; 
             onFileDropChat={(id, path) => {
               appendChatInput(id, quotePathForShell(path));
             }}
+            onRename={setTerminalTitle}
           />
 
           <div className="min-h-0 flex-1 overflow-hidden">
@@ -726,7 +804,7 @@ export default function WorkspaceTabView({ tab, visible }: { tab: WorkspaceTab; 
           </div>
         </main>
       ) : (
-        <main className="flex min-w-0 flex-1">
+        <main key="main" className="flex min-w-0 flex-1">
           {/* 左半：agent（会话预览 + 会话页签） */}
           <section
             className="flex min-w-0 flex-col"
@@ -759,6 +837,7 @@ export default function WorkspaceTabView({ tab, visible }: { tab: WorkspaceTab; 
               onFileDropChat={(id, path) => {
                 appendChatInput(id, quotePathForShell(path));
               }}
+              onRename={setTerminalTitle}
             />
             <div className="min-h-0 flex-1 overflow-hidden">
               {sessionPreviewPane}
@@ -806,63 +885,15 @@ export default function WorkspaceTabView({ tab, visible }: { tab: WorkspaceTab; 
       )}
 
       <ResizeHandle
+        key="handle-right"
         side="right"
-        width={layout.right}
-        onResize={(w) => setLayout({ right: w })}
-        defaultWidth={LAYOUT_DEFAULT.right}
-        label={tr('ui.workspace.resize_files')}
+        width={sessionFirst ? layout.files : layout.session}
+        onResize={(w) => setLayout(sessionFirst ? { files: w } : { session: w })}
+        defaultWidth={sessionFirst ? LAYOUT_DEFAULT.files : LAYOUT_DEFAULT.session}
+        label={tr(sessionFirst ? 'ui.workspace.resize_files' : 'ui.workspace.resize_sessions')}
       />
 
-      {/* 滚动隔离：右栏整体不滚动（overflow-hidden），页签条固定，各面板内部滚动 */}
-      <aside
-        className="flex shrink-0 flex-col overflow-hidden border-l border-border bg-card p-2.5"
-        style={{ width: layout.right }}
-        aria-label={tr('ui.workspace.right_panel_aria')}
-      >
-        <div className="mb-2 flex shrink-0 gap-0.5 border-b border-border">
-          <button
-            className={cn(paneTabBase, rightPane === 'files' && paneTabActive)}
-            aria-pressed={rightPane === 'files'}
-            onClick={() => setRightPane('files')}
-          >
-            {tr('ui.workspace.files_tab')}
-          </button>
-          <button
-            className={cn(paneTabBase, rightPane === 'git' && paneTabActive)}
-            aria-pressed={rightPane === 'git'}
-            onClick={() => setRightPane('git')}
-          >
-            Git
-          </button>
-          <button
-            className={cn(paneTabBase, rightPane === 'ssh' && paneTabActive)}
-            aria-pressed={rightPane === 'ssh'}
-            onClick={() => setRightPane('ssh')}
-          >
-            SSH
-          </button>
-          <button
-            className={cn(paneTabBase, rightPane === 'terminal' && paneTabActive)}
-            aria-pressed={rightPane === 'terminal'}
-            onClick={() => setRightPane('terminal')}
-          >
-            {tr('ui.workspace.active_terminals_tab')}
-          </button>
-        </div>
-        {/* 四面板常挂载，仅用 hidden 切换显示 */}
-        <div className={cn('min-h-0 flex-1', rightPane !== 'files' && 'hidden')}>
-          <FileTree wsPath={tab.id} onOpenFile={openFile} onEditFile={editFile} />
-        </div>
-        <div className={cn('min-h-0 flex-1 overflow-y-auto', rightPane !== 'git' && 'hidden')}>
-          <GitPanel wsPath={tab.id} visible={visible && rightPane === 'git'} onOpenDiff={openGitDiff} />
-        </div>
-        <div className={cn('min-h-0 flex-1 overflow-y-auto', rightPane !== 'ssh' && 'hidden')}>
-          <SshPanel wsPath={tab.id} onOpenRemote={handleOpenRemote} />
-        </div>
-        <div className={cn('min-h-0 flex-1 overflow-y-auto', rightPane !== 'terminal' && 'hidden')}>
-          <ActiveTerminalsPanel wsPath={tab.id} onNewShell={handleNewShell} />
-        </div>
-      </aside>
+      {sessionFirst ? filesAside : sessionAside}
       </div>
       {loginOpen && loginPrompt && (
         <LoginDialog
