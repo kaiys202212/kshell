@@ -439,13 +439,20 @@ func (m *Manager) Write(id string, data []byte) error {
 	return err
 }
 
-// feedPrompt 从用户键入里收出第一行非空输入，当作新建会话的页签标题。
-// 只处理 KindNew：shell/ssh 和已有标题的恢复会话不动。调用方持锁。
+// feedPrompt 从用户键入里收出第一行非空输入，当作终端页签标题。
+// 新建 agent 会话用于替换占位标题；shell/ssh 用首条命令区分多个命令行页签。
+// 已有标题的恢复会话（KindSession）不动。调用方持锁。
 //
 // 必须跳过 OSC（ESC ] … BEL/ST）：xterm 对颜色查询的应答走 onData→Write，
 // 若只剥 CSI，会把 "4;0;rgb:…" 收成标题（OpenCode system 主题曾触发此路径）。
 func (s *session) feedPrompt(data []byte) (Info, bool) {
-	if s.promptTitleSet || s.info.Kind != KindNew {
+	if s.promptTitleSet {
+		return Info{}, false
+	}
+	switch s.info.Kind {
+	case KindNew, KindShell, KindSSH:
+		// 首条输入即任务/命令；其余类型（恢复会话、登录终端）保持原标题
+	default:
 		return Info{}, false
 	}
 	for _, b := range data {

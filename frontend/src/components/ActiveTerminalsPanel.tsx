@@ -2,7 +2,7 @@
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TerminalInfo } from '../lib/api';
-import { displayTitle } from '../lib/title';
+import { terminalLabel } from '../lib/terminalLabel';
 import { sameWorkspacePath } from '../lib/workspacePath';
 import { cn } from '../lib/cn';
 import { LIST_ROW_ACTIVE } from '../lib/ui';
@@ -30,6 +30,7 @@ export default function ActiveTerminalsPanel({
   const { t } = useTranslation();
   const [showAll, setShowAll] = useState(false);
   const terminals = useAppStore((s) => s.terminals);
+  const terminalTitles = useAppStore((s) => s.terminalTitles);
 
   const rows = useMemo(() => {
     return terminals.filter((x) => {
@@ -75,7 +76,7 @@ export default function ActiveTerminalsPanel({
           className="m-0 flex list-none flex-col gap-1.5 p-0"
         >
           {rows.map((term) => {
-            const label = displayTitle(term.Title) || t('ui.workspace.new_session');
+            const label = terminalLabel(term, terminalTitles[term.ID], t('ui.workspace.new_session'));
             const kindKey =
               term.Kind === 'ssh'
                 ? 'ui.workspace.active_terminals_kind_ssh'

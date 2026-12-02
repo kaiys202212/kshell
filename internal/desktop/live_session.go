@@ -43,7 +43,9 @@ func (a *App) ensureSessionHooks() {
 		if m := a.terminals(); m != nil {
 			m.SetOnInfo(func(info terminal.Info) {
 				a.Emit("terminal:meta", info)
-				if info.Prompted {
+				// shell/ssh 的首条命令也会置 Prompted（用于页签标题），但它们不会落会话文件，
+				// 不需要触发会话扫描——只让 agent 会话（新建/恢复）驱动重扫。
+				if info.Prompted && (info.Kind == terminal.KindNew || info.Kind == terminal.KindSession) {
 					a.nudgeDiscovery()
 				}
 			})

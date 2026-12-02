@@ -118,6 +118,41 @@ describe('CenterSessionTabs', () => {
   });
 });
 
+describe('CenterSessionTabs 重命名', () => {
+  const terminals: CenterSessionTabItem[] = [
+    { ...items[0], renamable: true },
+    { ...items[1], renamable: false },
+  ];
+
+  it('双击终端页签进入编辑，Enter 提交 onRename', () => {
+    const onRename = vi.fn();
+    setup({ items: terminals, order: ['t1', 'c1'], onRename });
+    fireEvent.doubleClick(screen.getByRole('tab', { name: '修登录页' }));
+    const input = screen.getByRole('textbox');
+    input.focus();
+    fireEvent.change(input, { target: { value: '登录页改造' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(onRename).toHaveBeenCalledWith('t1', '登录页改造');
+  });
+
+  it('Escape 取消编辑不提交', () => {
+    const onRename = vi.fn();
+    setup({ items: terminals, order: ['t1', 'c1'], onRename });
+    fireEvent.doubleClick(screen.getByRole('tab', { name: '修登录页' }));
+    const input = screen.getByRole('textbox');
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(onRename).not.toHaveBeenCalled();
+    expect(screen.queryByRole('textbox')).toBeNull();
+  });
+
+  it('聊天页签不参与重命名（双击不进入编辑）', () => {
+    const onRename = vi.fn();
+    setup({ items: terminals, order: ['t1', 'c1'], onRename });
+    fireEvent.doubleClick(screen.getByRole('tab', { name: '新会话' }));
+    expect(screen.queryByRole('textbox')).toBeNull();
+  });
+});
+
 describe('CenterSessionTabs variant（分割模式）', () => {
   it('variant=agent 隐藏右钉「文件」「终端」，会话页签照常', () => {
     setup({ variant: 'agent' });

@@ -36,6 +36,8 @@ export type CenterSessionTabItem = {
   titleAttr: string;
   /** 终端是否已退出（文件拖入时跳过写入） */
   exited?: boolean;
+  /** 是否支持双击重命名（仅终端页签） */
+  renamable?: boolean;
 };
 
 export interface CenterSessionTabsProps {
@@ -56,6 +58,8 @@ export interface CenterSessionTabsProps {
   onReorder(next: string[]): void;
   onFileDropTerminal(id: string, path: string, exited: boolean): void;
   onFileDropChat(id: string, path: string): void;
+  /** 双击终端页签提交重命名；空串表示恢复自动标题 */
+  onRename?(id: string, label: string): void;
 }
 
 export default function CenterSessionTabs({
@@ -74,6 +78,7 @@ export default function CenterSessionTabs({
   onReorder,
   onFileDropTerminal,
   onFileDropChat,
+  onRename,
 }: CenterSessionTabsProps) {
   const { t: tr } = useTranslation();
   const byId = useMemo(() => {
@@ -91,6 +96,20 @@ export default function CenterSessionTabs({
   const probeRef = useRef<HTMLSpanElement>(null);
   const [hiddenIds, setHiddenIds] = useState<string[]>([]);
   const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [draft, setDraft] = useState('');
+  // Escape 取消后浏览器仍可能补一个 blur：用一次性标记避免把草稿提交掉
+  const skipBlurRef = useRef(false);
+
+  const startRename = (id: string, label: string) => {
+    skipBlurRef.current = false;
+    setDraft(label);
+    setEditingId(id);
+  };
+  const commitRename = (id: string) => {
+    onRename?.(id, draft);
+    setEditingId(null);
+  };
 
   useLayoutEffect(() => {
     const strip = stripRef.current;
@@ -197,6 +216,7 @@ export default function CenterSessionTabs({
         {ordered.map((it) => {
           if (hiddenSet.has(it.id)) return null;
           const active = centerTab === it.id;
+          const editing = editingId === it.id;
           return (
             <div
               key={it.id}
@@ -206,7 +226,7 @@ export default function CenterSessionTabs({
                 active && centerTabActive,
                 draggingId === it.id && 'opacity-50',
               )}
-              draggable
+              draggable={!editing}
               onDragStart={(e) => onTabDragStart(e, it.id)}
               onDragEnd={onTabDragEnd}
               onClick={() => onSelect(it.id)}
@@ -220,14 +240,51 @@ export default function CenterSessionTabs({
               onDrop={(e) => onTabDrop(e, it.id, it)}
             >
               <AgentActivityIcon activity={it.activity} />
-              <button
-                role="tab"
-                aria-selected={active}
-                className="min-w-0 truncate text-xs"
-                title={it.titleAttr}
-              >
-                {it.label}
-              </button>
+              {editing ? (
+                <input
+                  autoFocus
+                  value={draft}
+                  aria-label={tr('ui.terminal.rename_aria', { label: it.label })}
+                  className="w-28 min-w-0 rounded-sm bg-background px-1 text-xs text-foreground outline-none ring-1 ring-primary/50"
+                  onChange={(e) => setDraft(e.target.value)}
+                  onClick={(e) => e.stopPropagation()}
+                  onDoubleClick={(e) => e.stopPropagation()}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onBlur={() => {
+                    if (skipBlurRef.current) {
+                      skipBlurRef.current = false;
+                      return;
+                    }
+                    commitRename(it.id);
+                  }}
+                  onKeyDown={(e) => {
+                    e.stopPropagation();
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      e.currentTarget.blur();
+                    } else if (e.key === 'Escape') {
+                      e.preventDefault();
+                      skipBlurRef.current = true;
+                      setEditingId(null);
+                    }
+                  }}
+                />
+              ) : (
+                <button
+                  role="tab"
+                  aria-selected={active}
+                  className="min-w-0 truncate text-xs"
+                  title={it.titleAttr}
+                  onDoubleClick={(e) => {
+                    if (!it.renamable || !onRename) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    startRename(it.id, it.label);
+                  }}
+                >
+                  {it.label}
+                </button>
+              )}
               {it.toolID && <ToolDot toolID={it.toolID} className="shrink-0" showLabel={false} />}
               <button
                 className={cn(
