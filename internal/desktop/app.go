@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -132,6 +133,9 @@ type Options struct {
 	// Wails 已按参数隐藏窗口，Startup 据此把 windowHidden 标志同步置位，
 	// 否则窗口实际隐藏而标志滞后为 false，热键/通知分流会误判「窗口可见」。
 	StartHidden bool
+	// Assets 是前端构建产物（根 main.go 经 go:embed 注入）。原生截图窗口的 WebView2
+	// 从这里内存供资源；nil 表示 dev 无嵌入（原生窗不可用→回退 overlay）。
+	Assets fs.FS
 }
 
 // App 是暴露给前端的绑定对象：薄封装 discovery/providers/window 等核心包，
@@ -208,20 +212,14 @@ type App struct {
 	// windowHidden 跟踪主窗口是否已收进托盘（wails v2.16 无 WindowIsVisible 可查）：
 	// 通知 dispatcher 据此决定要不要弹独立置顶气泡。
 	windowHidden bool
-	// editorWindow 记录当前截图编辑器浮窗的快照（非 nil = 正处于浮窗编辑态）：
-	// 离开编辑器时据此恢复主窗原状；exitCaptureEditorWindow 幂等的依据。mu 保护。
-	editorWindow *captureWindowSnapshot
-	// editorShowPending 表示浮窗已定位但尚未显示：等前端把编辑器/预览挂载完成
-	// 调 CaptureEditorReady，或兜底定时器到点后才 windowShow，避免中间几何闪动。
-	// editorShowTimer 是兜底显示定时器。二者均由 mu 保护。
-	editorShowPending bool
-	editorShowTimer   *time.Timer
-	// editorShowSince 是进入浮窗（置待显示）的时刻：显示时打印「进入→显示」耗时，
-	// 供 ~/.kshell/logs/desktop.log 定标前端拉图/解码的真实水位。mu 保护。
-	editorShowSince time.Time
-	// editorWinMu 串行化浮窗的进入/显示/退出：show（前端 ready 或兜底定时器）
-	// 与 exit（提交/取消/热键）来自不同 goroutine，必须保证「显示」不会落在
-	// 「恢复几何并隐藏」之后（否则已取消的预览会把主窗重新亮出来）。
+	// editorWindow 记录当前截图编辑器浮窗的快照（非 nil = 正处于浮窗编辑态）。
+	// editorOverlay 表示本次是否走了「主窗 overlay」回退（原生窗不可用时）。
+	// editorShown 表示原生窗是否已显示（前端 CaptureEditorReady 后置位，幂等）。均由 mu 保护。
+	editorWindow  *captureWindowSnapshot
+	editorOverlay bool
+	editorShown   bool
+	// editorWinMu 串行化浮窗的进入/显示/退出：show（前端 ready）与 exit（提交/取消/热键）
+	// 来自不同 goroutine，必须保证「显示」不会落在「关闭」之后。
 	editorWinMu sync.Mutex
 	// notifyDedup 是 agent 通知去重器（懒创建，mu 保护）：每个实例独立，
 	// 同 (termKey,event,summary) 在窗口内只放行一条，防气泡连刷。
@@ -1451,7 +1449,19 @@ func (a *App) sessionByIDReady(id string) (providers.Session, []discovery.Tool, 
 // Emit 对外转发事件（窗口关闭回调等内部使用；未就绪时静默丢弃）。
 func (a *App) Emit(name string, data ...any) {
 	emit := a.snapshot().Emit
-	if emit != nil {
-		emit(name, data...)
+	if emit == nil {
+		return
 	}
+	// 打开型事件（capture:edit/capture:gifpreview）走单一目标：原生窗承载时只发原生窗，
+	// 否则（未启用原生/overlay 回退）发主窗。若两边都发，主窗会在后台重复挂载一份全屏
+	// 编辑器/预览，attach 显示主窗后会露出这份陈旧浮层。其余事件一律走主窗。
+	if captureWindowEvents[name] {
+		if a.captureNativeActive() {
+			a.dispatchToNative(name, data...)
+			return
+		}
+		emit(name, data...)
+		return
+	}
+	emit(name, data...)
 }

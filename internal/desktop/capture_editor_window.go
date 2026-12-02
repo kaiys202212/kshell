@@ -3,8 +3,8 @@ package desktop
 import (
 	"fmt"
 	"image"
+	"io/fs"
 	"log"
-	"time"
 
 	"github.com/yangk/kshell/internal/capture"
 )
@@ -15,17 +15,16 @@ type imgPoint struct{ X, Y int }
 // editorRect 是浮窗目标矩形（虚拟屏绝对物理像素）。
 type editorRect struct{ X, Y, W, H int }
 
-// captureWindowSnapshot 是进入截图前记录的主窗状态，离开编辑器时据此恢复原状。
+// captureWindowSnapshot 记录进入编辑器前的语义状态。原生独立窗方案下主窗全程不被
+// 移动/缩放/显隐，快照只剩「收尾后是否把主窗带到前台」一个用途：attach 强制显示、
+// copy/关闭保持现状由调用方决定；overlay 回退路径仍按 hidden 恢复主窗可见性。
 type captureWindowSnapshot struct {
-	// hidden 是「收尾后是否保持隐藏」：截图前已在托盘，或为抓取隐藏过（hide_window）。
-	hidden     bool
-	maximised  bool         // 截图前是否最大化
-	minimised  bool         // 截图前是否最小化
-	rect       capture.Rect // 截图前窗口矩形（物理像素）
-	minW, minH int          // 恢复时还原的最小尺寸（main.go 的 960×640）
+	// hidden 是 overlay 回退路径的收尾可见性（原生路径不使用）：为 true 表示收尾
+	// 后保持隐藏。原生路径完全不碰主窗，故该字段只对 overlay 回退有意义。
+	hidden bool
 }
 
-// 主窗最小尺寸（对齐 main.go 的 MinWidth/MinHeight）；浮窗可能更小，进入前需放宽。
+// 主窗最小尺寸（对齐 main.go 的 MinWidth/MinHeight）。
 const (
 	captureEditorMinW = 960
 	captureEditorMinH = 640
@@ -36,35 +35,42 @@ const (
 	captureEditorMinLogicalH = 480
 )
 
-// 平台注入接缝：windows 实现注入真实 Win32 操作；其它平台注入 no-op。
-// 全部是函数变量，便于单测替换，避免真操作窗口。
+// captureOpener 是「原生独立截图窗口」的平台接缝：Windows 注入真实实现，其它平台为 nil
+//（截图本身 Windows-only）。所有方法都必须线程安全、不阻塞调用方：
+//   - Open 在独立消息循环线程上创建窗口 + 内嵌 WebView2，阻塞到 WebView2 就绪后返回是否成功；
+//   - Show 让已定位的窗口显示（前端渲染完成后调用）；
+//   - Resize 按物理像素调整窗口/视口（grip 拖拽）；
+//   - Rect 返回当前窗口物理矩形（记录位置记忆用）；
+//   - Close 关闭窗口并结束其消息循环。
+type captureOpener interface {
+	Open(app *App, spec captureStageSpec) bool
+	Show() bool
+	Resize(w, h int, scale float64) bool
+	Rect() (editorRect, bool)
+	Close()
+	// Dispatch 把一条事件派发到该窗口的前端（window.__captureDispatch）；窗口不可用时返回 false。
+	Dispatch(name string, payload any) bool
+}
+
+// captureNative 是「原生独立截图窗口」的平台实现（Windows 注入真实实现，其它平台 nil）。
+// 平台无关逻辑只经本变量操作窗口，方便测试替换。
 var (
-	// captureWindowHwnd 返回主窗句柄（0 表示取不到）。
-	captureWindowHwnd func() uintptr
-	// captureWindowRectFn 读取指定窗口的物理像素矩形。
-	captureWindowRectFn func(hwnd uintptr) (capture.Rect, bool)
-	// captureWindowZoomed 报告窗口是否最大化（IsZoomed）。
-	captureWindowZoomed func(hwnd uintptr) bool
-	// captureWindowIconic 报告窗口是否最小化（IsIconic）。
-	captureWindowIconic func(hwnd uintptr) bool
-	// captureWindowSetPos 把窗口移到 r（topmost 控制置顶）；show=false 时只定位、
-	// 保持隐藏（进入预览先定位，等前端渲染完成再统一显示），成功返回 true。
-	captureWindowSetPos func(hwnd uintptr, r editorRect, topmost, show bool) bool
-	// captureWindowClearMaximised 在窗口保持隐藏的前提下取消最大化（Win32 直接清
-	// WS_MAXIMIZE）。Wails 的 runtime.WindowUnmaximise 内部会 ShowWindow(SW_SHOW)，
-	// 会把隐藏的主窗在旧几何上闪出来；成功返回 true，失败回落 runtime 版本。
-	captureWindowClearMaximised func(hwnd uintptr) bool
-	// captureWindowTopmost 开/关置顶而不改几何。
-	captureWindowTopmost func(hwnd uintptr, on bool)
 	// editorPlacementsLoad/Save 读写位置记忆（按显示器签名分桶）。
 	editorPlacementsLoad func() map[string]imgPoint
 	editorPlacementsSave func(map[string]imgPoint) error
 )
 
-// captureEditorShowFallback 是前端未回调 CaptureEditorReady 时的兜底显示延迟：
-// 前端异常时窗口不能永远不出现，最坏退化为「稍晚出现」（旧行为）。
-// 留足大图（4K PNG base64 传输 + 解码）的时间，避免抢在渲染完成前显示旧界面。
-var captureEditorShowFallback = 3 * time.Second
+// captureNative 默认 nil（非 Windows）；Windows 由 init 注入真实实现。
+var captureNative captureOpener
+
+// captureStageSpec 是打开原生窗口所需的初始几何与资源。
+type captureStageSpec struct {
+	Rect   editorRect // 初始物理矩形（虚拟屏绝对坐标）
+	Scale  float64    // 显示器缩放（WebView2 光栅化比例）
+	Assets fs.FS      // 已定位到前端构建根（含 index.html）的只读资源
+}
+
+// captureEditorShowFallback 已删除：原生窗方案不再有兜底定时器，主窗也不会被抢显。
 
 // monitorSignature 返回显示器的稳定签名："WxH+X+Y"。
 // 按几何而非枚举序号，显示器布局变化时旧键自然失配，位置记忆自动回退居中。
@@ -180,94 +186,23 @@ func monitorFor(ms []capture.Monitor, p imgPoint) capture.Monitor {
 	return capture.Monitor{}
 }
 
-// captureWindowState 记录进入截图前的主窗状态，供 exit 恢复。
-// 返回的 hidden 只是「当前是否在托盘」的初值；调用方必须按收尾语义改写它
-// （见 screenshotSelectFlow / enterGifPreview）：它为 true 表示收尾后保持隐藏。
-// ctx/hwnd 缺失时返回零值快照（enter/exit 仍安全，只是不改窗口）。
+// captureWindowState 记录进入截图前的语义状态。原生独立窗方案下主窗不被触碰，
+// 快照只剩「overlay 回退时收尾是否保持隐藏」一个用途；调用方会按去向改写 hidden。
 func (a *App) captureWindowState() captureWindowSnapshot {
-	snap := captureWindowSnapshot{minW: captureEditorMinW, minH: captureEditorMinH}
 	a.mu.Lock()
-	snap.hidden = a.windowHidden
+	hidden := a.windowHidden
 	a.mu.Unlock()
-	if captureWindowHwnd == nil {
-		return snap
-	}
-	hwnd := captureWindowHwnd()
-	if hwnd == 0 {
-		return snap
-	}
-	if captureWindowZoomed != nil {
-		snap.maximised = captureWindowZoomed(hwnd)
-	}
-	if captureWindowIconic != nil {
-		snap.minimised = captureWindowIconic(hwnd)
-	}
-	if captureWindowRectFn != nil {
-		if r, ok := captureWindowRectFn(hwnd); ok {
-			snap.rect = r
-		}
-	}
-	return snap
+	return captureWindowSnapshot{hidden: hidden}
 }
 
-// enterCaptureEditorWindow 把主窗改造为贴合图片的浮窗（frameless 自绘，工具条即拖动区）。
-// 全程保持主窗隐藏，等前端预览挂载完成（CaptureEditorReady / 兜底定时器）才显示：
-// 否则用户会先看到主界面在旧几何（最大化）上闪一下再被压成小窗。
-// 复用现有编辑器 overlay：小窗铺满后看不到 kshell 界面。失败时回退到旧的全屏 overlay。
+// enterCaptureEditorWindow 为本次截图/GIF 预览打开一个「原生独立窗口」。
+// 主窗全程不移动、不缩放、不改显隐——只有收尾 attach 才经 exitCaptureEditorWindow-
+// WithVisibility 把主窗带回前台。返回 false 表示原生窗口不可用（非 Windows / WebView2
+// 创建失败），此时回退旧的全屏 overlay 路径（同步兜底，不是定时器）。
 func (a *App) enterCaptureEditorWindow(snap captureWindowSnapshot, imgW, imgH int, region capture.Rect) bool {
-	// 与 show/exit 串行：避免进入过程中被 ready 回调抢先显示。
+	// 与 show/exit 串行：避免进入过程中被 ready 回调抢先显示/关闭。
 	a.editorWinMu.Lock()
 	defer a.editorWinMu.Unlock()
-
-	a.mu.Lock()
-	ctx := a.ctx
-	a.mu.Unlock()
-
-	// fallbackFullscreen 回退到旧的全屏 overlay：取消「待就绪」并立刻显示主窗，
-	// 保证编辑器/预览至少可见。既然最终渲染在可见的主窗里，快照就不能再要求
-	// 「收尾后保持隐藏」——否则 copy/取消时会把用户正在看的主窗藏进托盘。
-	fallbackFullscreen := func() bool {
-		a.cancelCaptureEditorShow()
-		snap.hidden = false
-		a.ensureMainWindowVisible()
-		return false
-	}
-
-	hwnd := uintptr(0)
-	if captureWindowHwnd != nil {
-		hwnd = captureWindowHwnd()
-	}
-	if ctx == nil || hwnd == 0 {
-		// 取不到窗口（测试/异常）：回退旧行为，保证编辑器至少可见。
-		return fallbackFullscreen()
-	}
-
-	// 记录快照：无论后续几何是否成功，exit 都按它恢复。
-	a.mu.Lock()
-	a.editorWindow = &snap
-	a.editorShowPending = true
-	a.editorShowSince = time.Now()
-	a.mu.Unlock()
-
-	// 解除最小化/最大化：最大化窗口 SetWindowPos 不会缩小，必须先还原。
-	// 优先用 Win32 在隐藏状态下清 WS_MAXIMIZE；Wails 的 Unmaximise 内部会
-	// ShowWindow(SW_SHOW)，把主窗在还原后的几何上闪出来，只作失败回退。
-	if snap.minimised {
-		windowUnminimise(ctx)
-	}
-	if snap.maximised {
-		if captureWindowClearMaximised == nil || !captureWindowClearMaximised(hwnd) {
-			log.Printf("隐藏态清 WS_MAXIMIZE 失败，回落 Wails Unmaximise（可能闪一下）")
-			windowUnmaximise(ctx)
-		}
-	}
-	// 上面两步都可能让窗口重新可见（Wails Restore 内部 ShowWindow），统一再收起：
-	// 几何改动与前端渲染完成前主窗必须不可见。
-	windowHide(ctx)
-	a.setWindowHidden(true)
-	if windowSetMinSize != nil {
-		windowSetMinSize(ctx, 1, 1)
-	}
 
 	// 框选所在显示器（相对 region 中心判定），用其 WorkArea 定位并夹紧。
 	ms, _ := captureSystem().Monitors()
@@ -276,10 +211,23 @@ func (a *App) enterCaptureEditorWindow(snap captureWindowSnapshot, imgW, imgH in
 	if work.Empty() {
 		work = mon.Bounds
 	}
-	if work.Empty() {
-		// 拿不到显示器几何：回退全屏 overlay。
-		return fallbackFullscreen()
+
+	// fallbackOverlay 回退旧的全屏 overlay：主窗当浮窗、前端全屏渲染编辑器。
+	// 只有原生窗口不可用（非 Windows / WebView2 创建失败 / 拿不到显示器几何）时才走。
+	fallbackOverlay := func() bool {
+		a.mu.Lock()
+		a.editorWindow = &snap
+		a.editorOverlay = true
+		a.editorShown = false
+		a.mu.Unlock()
+		a.ensureMainWindowVisible()
+		return false
 	}
+
+	if captureNative == nil || work.Empty() {
+		return fallbackOverlay()
+	}
+
 	var remembered *imgPoint
 	if editorPlacementsLoad != nil {
 		if p, ok := editorPlacementsLoad()[monitorSignature(mon.Bounds)]; ok {
@@ -295,110 +243,71 @@ func (a *App) enterCaptureEditorWindow(snap captureWindowSnapshot, imgW, imgH in
 	minH := int(float64(captureEditorMinLogicalH)*scale + 0.5)
 	r := computeEditorWindowRect(imgW, imgH, work, remembered, chromeH, minW, minH)
 
-	// show=false：只定位，保持隐藏；等前端就绪再显示。
-	if captureWindowSetPos != nil && !captureWindowSetPos(hwnd, r, true, false) {
-		log.Printf("截图浮窗几何应用失败，回退全屏 overlay")
-		return fallbackFullscreen()
+	a.mu.Lock()
+	assets := a.opts.Assets
+	a.mu.Unlock()
+
+	if !captureNative.Open(a, captureStageSpec{Rect: r, Scale: scale, Assets: assets}) {
+		log.Printf("原生截图窗口创建失败，回退全屏 overlay")
+		return fallbackOverlay()
 	}
-	a.scheduleCaptureEditorShow()
-	log.Printf("截图浮窗已进入（隐藏待就绪）：显示器=%s 目标=%+v 图片=%dx%d", monitorSignature(mon.Bounds), r, imgW, imgH)
+
+	a.mu.Lock()
+	a.editorWindow = &snap
+	a.editorOverlay = false
+	a.editorShown = false
+	a.mu.Unlock()
+	log.Printf("原生截图窗口已创建（隐藏待就绪）：显示器=%s 目标=%+v 图片=%dx%d", monitorSignature(mon.Bounds), r, imgW, imgH)
 	return true
 }
 
-// scheduleCaptureEditorShow 在浮窗定位后安排兜底显示：前端异常时不至于窗口永不出现。
-func (a *App) scheduleCaptureEditorShow() {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if !a.editorShowPending {
+// CaptureEditorReady 由前端在编辑器/录制预览挂载完成后调用：原生窗口到这时才显示，
+// 避免用户看到空窗/旧内容。重复调用无害（幂等）。
+func (a *App) CaptureEditorReady() {
+	if captureNative == nil {
 		return
 	}
-	if a.editorShowTimer != nil {
-		a.editorShowTimer.Stop()
-	}
-	a.editorShowTimer = time.AfterFunc(captureEditorShowFallback, func() {
-		a.showCaptureEditorWindow()
-	})
-}
-
-// cancelCaptureEditorShow 取消待显示状态（幂等）：exit 与回退路径调用，避免前端
-// 晚到的 ready 或兜底定时器在主窗恢复后再显示一次。
-func (a *App) cancelCaptureEditorShow() {
-	a.mu.Lock()
-	a.editorShowPending = false
-	t := a.editorShowTimer
-	a.editorShowTimer = nil
-	a.mu.Unlock()
-	if t != nil {
-		t.Stop()
-	}
-}
-
-// showCaptureEditorWindow 显示浮窗（幂等）：CaptureEditorReady 与兜底定时器共用，
-// 只有仍处于待显示状态时才真正 windowShow。
-func (a *App) showCaptureEditorWindow() {
 	a.editorWinMu.Lock()
 	defer a.editorWinMu.Unlock()
 
 	a.mu.Lock()
-	if !a.editorShowPending {
+	if a.editorWindow == nil || a.editorOverlay || a.editorShown {
 		a.mu.Unlock()
 		return
 	}
-	a.editorShowPending = false
-	t := a.editorShowTimer
-	a.editorShowTimer = nil
-	since := a.editorShowSince
-	ctx := a.ctx
+	a.editorShown = true
 	a.mu.Unlock()
-	if t != nil {
-		t.Stop()
-	}
-	if ctx == nil {
-		return
-	}
-	windowShow(ctx)
-	a.setWindowHidden(false)
-	if since.IsZero() {
-		log.Printf("截图浮窗已显示")
-	} else {
-		log.Printf("截图浮窗已显示（进入→显示 %s）", time.Since(since).Round(time.Millisecond))
-	}
-}
 
-// CaptureEditorReady 由前端在编辑器/录制预览挂载完成后调用：窗口到这时才显示，
-// 避免用户在最终几何确定前看到主界面被压缩的中间态。重复调用无害。
-func (a *App) CaptureEditorReady() {
-	a.showCaptureEditorWindow()
+	if captureNative.Show() {
+		log.Printf("原生截图窗口已显示")
+	} else {
+		log.Printf("原生截图窗口显示失败（窗口可能已关闭）")
+	}
 }
 
 // ResizeCaptureEditorWindow 按逻辑像素调整编辑浮窗大小（前端 grip 调用）。
-// 仅在已进入浮窗时生效；越界自动夹紧到当前显示器工作区，保持左上角不变。
+// 仅在已进入原生浮窗时生效；越界自动夹紧到当前显示器工作区，保持左上角不变。
 func (a *App) ResizeCaptureEditorWindow(width, height int) error {
 	a.mu.Lock()
 	snap := a.editorWindow
+	overlay := a.editorOverlay
 	a.mu.Unlock()
-	if snap == nil {
+	if snap == nil || overlay {
 		return fmt.Errorf("err.capture.edit_expired|未处于编辑浮窗")
 	}
 	if width <= 0 || height <= 0 {
 		return fmt.Errorf("err.capture.edit_size_invalid|尺寸非法")
 	}
-	hwnd := uintptr(0)
-	if captureWindowHwnd != nil {
-		hwnd = captureWindowHwnd()
-	}
-	if hwnd == 0 || captureWindowSetPos == nil {
+	if captureNative == nil {
 		return fmt.Errorf("err.capture.edit_expired|取不到窗口")
 	}
 
 	scale := 1.0
 	work := capture.Rect{}
 	ms, _ := captureSystem().Monitors()
-	cur := editorRect{}
-	if captureWindowRectFn != nil {
-		if r, ok := captureWindowRectFn(hwnd); ok {
-			cur = editorRect{X: r.X, Y: r.Y, W: r.W, H: r.H}
-		}
+	cur, ok := captureNative.Rect()
+	if !ok {
+		return fmt.Errorf("err.capture.edit_expired|取不到窗口")
 	}
 	cx := cur.X + cur.W/2
 	cy := cur.Y + cur.H/2
@@ -419,38 +328,37 @@ func (a *App) ResizeCaptureEditorWindow(width, height int) error {
 	minW := int(float64(captureEditorMinLogicalW)*scale + 0.5)
 	minH := int(float64(captureEditorMinLogicalH)*scale + 0.5)
 	target := clampEditorResize(cur, wantW, wantH, work, minW, minH)
-	if !captureWindowSetPos(hwnd, target, true, true) {
+	if !captureNative.Resize(target.W, target.H, scale) {
 		return fmt.Errorf("err.capture.edit_resize_failed|调整大小失败")
 	}
 	return nil
 }
 
-// exitCaptureEditorWindow 从浮窗恢复主窗原状（幂等）：按快照语义决定可见性，
-// 为截图/录制隐藏过的主窗保持隐藏（copy/取消/关闭等去向不主动弹主窗）。
-// 仅供非结果去向（取消/关闭/丢弃/退出）使用；attach/copy 提交出口必须走
-// exitCaptureEditorWindowAfterDeliver，由它按去向决定是否强制显示主窗。
+// exitCaptureEditorWindow 从浮窗收尾（幂等）：仅供非结果去向（取消/关闭/丢弃/退出）使用。
+// 原生路径关闭窗口、完全不碰主窗；overlay 回退按快照恢复主窗可见性。
 func (a *App) exitCaptureEditorWindow() {
 	a.exitCaptureEditorWindowWithVisibility(false)
 }
 
-// exitCaptureEditorWindowAfterDeliver 按结果去向恢复主窗：仅 attach（添加到 Agent Hub
-// 输入框）时主动显示主窗，让用户看到刚加上的附件；copy/关闭等其它去向保持快照语义。
+// exitCaptureEditorWindowAfterDeliver 按结果去向收尾：仅 attach（添加到 Agent Hub
+// 输入框）把主窗带到前台，让用户看到刚加上的附件；copy/关闭不弹主窗。
 func (a *App) exitCaptureEditorWindowAfterDeliver(deliver string) {
 	a.exitCaptureEditorWindowWithVisibility(deliver == DeliverAttach)
 }
 
-// exitCaptureEditorWindowWithVisibility 从浮窗恢复主窗原状（幂等）：记录当前位置、
-// 关置顶、还原最小尺寸/最大化/矩形，再按 forceShow/快照恢复可见性。
-// forceShow 为 true 时无视快照直接显示主窗；否则 snap.hidden 决定收尾后是否保持隐藏。
-// 未进入浮窗时直接返回，不做任何窗口操作。
+// exitCaptureEditorWindowWithVisibility 从浮窗收尾（幂等）。
+//   - 原生路径：记录位置 → 关闭原生窗口；主窗全程未被截图流程改动，只有 forceShow（attach）
+//     才把主窗带回前台。copy/关闭保持主窗现状（若为抓取隐藏则继续隐藏）。
+//   - overlay 回退：按 forceShow / 快照恢复主窗显隐。
+// 未进入浮窗时直接返回。
 func (a *App) exitCaptureEditorWindowWithVisibility(forceShow bool) {
-	// 与 show 串行：先取消待显示，再恢复几何，晚到的 ready 不得在恢复后显示。
 	a.editorWinMu.Lock()
 	defer a.editorWinMu.Unlock()
 
-	a.cancelCaptureEditorShow()
 	a.mu.Lock()
 	snap := a.editorWindow
+	overlay := a.editorOverlay
+	a.editorShown = false
 	ctx := a.ctx
 	a.mu.Unlock()
 	if snap == nil {
@@ -459,51 +367,41 @@ func (a *App) exitCaptureEditorWindowWithVisibility(forceShow bool) {
 	// 先摘标记再操作，避免重入时重复恢复。
 	a.mu.Lock()
 	a.editorWindow = nil
+	a.editorOverlay = false
 	a.mu.Unlock()
 
-	hwnd := uintptr(0)
-	if captureWindowHwnd != nil {
-		hwnd = captureWindowHwnd()
+	if overlay {
+		// overlay 回退：编辑器渲染在可见主窗里，按快照/forceShow 恢复主窗可见性。
+		if ctx != nil {
+			if forceShow || !snap.hidden {
+				windowShow(ctx)
+				a.setWindowHidden(false)
+			} else {
+				windowHide(ctx)
+				a.setWindowHidden(true)
+			}
+		}
+		log.Printf("截图 overlay 已退出：隐藏=%v 强制显示=%v", snap.hidden, forceShow)
+		return
 	}
 
-	// 记录当前位置（按窗口所在显示器分桶），供下次该显示器复用。
-	if hwnd != 0 && captureWindowRectFn != nil {
-		if r, ok := captureWindowRectFn(hwnd); ok {
+	// 原生路径：记录当前位置（按窗口所在显示器分桶）→ 关闭窗口。主窗不受影响。
+	if captureNative != nil {
+		if r, ok := captureNative.Rect(); ok {
 			a.recordEditorPlacement(r)
 		}
+		captureNative.Close()
 	}
-
-	if hwnd != 0 && captureWindowTopmost != nil {
-		captureWindowTopmost(hwnd, false)
+	if ctx != nil && forceShow {
+		windowShow(ctx)
+		windowUnminimise(ctx)
+		a.setWindowHidden(false)
 	}
-	if ctx != nil && windowSetMinSize != nil {
-		windowSetMinSize(ctx, snap.minW, snap.minH)
-	}
-	// 恢复窗口几何/最大化。
-	if ctx != nil {
-		if snap.maximised {
-			windowMaximise(ctx)
-		} else if hwnd != 0 && captureWindowSetPos != nil {
-			captureWindowSetPos(hwnd, editorRect{
-				X: snap.rect.X, Y: snap.rect.Y, W: snap.rect.W, H: snap.rect.H,
-			}, false, false)
-		}
-	}
-	// 恢复可见性：attach 强制显示；其余按快照——原本隐藏/为抓取隐藏过的重新隐藏。
-	if ctx != nil {
-		if forceShow || !snap.hidden {
-			windowShow(ctx)
-			a.setWindowHidden(false)
-		} else {
-			windowHide(ctx)
-			a.setWindowHidden(true)
-		}
-	}
-	log.Printf("截图浮窗已退出：恢复最大化=%v 隐藏=%v 强制显示=%v 矩形=%+v", snap.maximised, snap.hidden, forceShow, snap.rect)
+	log.Printf("原生截图窗口已退出：强制显示主窗=%v", forceShow)
 }
 
 // recordEditorPlacement 把当前窗口位置按所在显示器记入位置表并落盘。
-func (a *App) recordEditorPlacement(rect capture.Rect) {
+func (a *App) recordEditorPlacement(rect editorRect) {
 	if editorPlacementsSave == nil {
 		return
 	}

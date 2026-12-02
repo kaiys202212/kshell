@@ -38,13 +38,14 @@ func (a *App) enterGifPreview(res CaptureResult, region capture.Rect, restoreVis
 	a.recentCapturePaths = pushRecentCapture(a.recentCapturePaths, res.Path)
 	a.captureMu.Unlock()
 
-	// 先进入浮窗（定位并置「待就绪」），再推送事件让前端拉取预览：
+	// 先进入浮窗（定位并置「待就绪」），再推送 capture:gifpreview（打开型事件，此时
+	// editorWindow 已置，Emit 会路由到原生窗或主窗其一），最后推状态。
 	// 顺序颠倒会让前端先回来调 CaptureEditorReady 时还没有 pending，窗口不显示。
 	// 返回值只表示「已进入 gifpreview 状态」——浮窗取不到窗口时回退全屏 overlay，
 	// 预览仍由前端渲染，状态不能回 idle。
 	a.enterCaptureEditorWindow(snap, res.Width, res.Height, region)
-	a.emitCaptureStatus()
 	a.Emit("capture:gifpreview", res)
+	a.emitCaptureStatus()
 	return true
 }
 

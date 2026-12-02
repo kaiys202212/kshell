@@ -85,6 +85,7 @@ var desktopApp = desktop.NewAppWith(desktop.Options{
 	TrayIcon:    trayIcon(),
 	StartHidden: startHiddenFromArgs(os.Args),
 	CLIBinary:   cliBinary(),
+	Assets:      assets,
 })
 
 // startHiddenFromArgs 判定本次是否为开机自启动的静默拉起：只认 os.Args[1]

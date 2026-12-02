@@ -198,16 +198,15 @@ func TestCommitScreenshotEditSavesAndCopies(t *testing.T) {
 	}
 }
 
-// attach 才主动显示主窗；copy 保持「为截图隐藏过」的状态，不弹回前台。
+// attach 才主动显示主窗；copy 完全不触碰主窗（原生独立窗方案：主窗全程未被改动）。
 func TestCommitScreenshotEditWindowVisibilityByDeliver(t *testing.T) {
 	cases := []struct {
 		name      string
 		deliver   string
 		wantShows int
-		wantHides int
 	}{
-		{"attach", DeliverAttach, 1, 0},
-		{"copy", DeliverCopy, 0, 1},
+		{"attach", DeliverAttach, 1},
+		{"copy", DeliverCopy, 0},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -215,22 +214,23 @@ func TestCommitScreenshotEditWindowVisibilityByDeliver(t *testing.T) {
 			stubCapture(t, fakeCapturer{monitors: monPrimary(), pos: image.Pt(5, 5)}, &bundle, nil)
 			a, _, _ := editTestApp(t)
 			a.ctx = context.Background()
-			stubEditorSeams(t)
-			windowSetMinSize = func(context.Context, int, int) {}
-			var shows, hides int
+			fake := stubEditorSeams(t)
+			var shows int
 			windowShow = func(context.Context) { shows++ }
-			windowHide = func(context.Context) { hides++ }
-			// 快照 hidden=true 模拟「截图前已隐藏/为截图隐藏过」。
-			a.editorWindow = &captureWindowSnapshot{hidden: true, minW: 960, minH: 640}
+			windowHide = func(context.Context) {}
+			// 模拟已进入原生浮窗（记录快照）。
+			a.editorWindow = &captureWindowSnapshot{}
 
 			png := mustPNG(t, 4, 3)
 			seq := a.beginScreenshotEdit(png, 4, 3)
 			if _, err := a.CommitScreenshotEdit(seq, base64.StdEncoding.EncodeToString(png), tc.deliver); err != nil {
 				t.Fatalf("CommitScreenshotEdit: %v", err)
 			}
-			if shows != tc.wantShows || hides != tc.wantHides {
-				t.Fatalf("deliver=%s: show=%d hide=%d, want show=%d hide=%d",
-					tc.deliver, shows, hides, tc.wantShows, tc.wantHides)
+			if shows != tc.wantShows {
+				t.Fatalf("deliver=%s: show=%d, want show=%d", tc.deliver, shows, tc.wantShows)
+			}
+			if fake.closed != 1 {
+				t.Fatalf("deliver=%s: 应关闭原生窗: %d", tc.deliver, fake.closed)
 			}
 		})
 	}

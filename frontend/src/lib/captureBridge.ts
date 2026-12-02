@@ -42,7 +42,9 @@ export function resolveCaptureHost(): CaptureHost | null {
 export function postRpc(method: string, args: unknown[]): void {
   const host = resolveCaptureHost();
   if (!host) return;
-  host.postMessage({ type: 'invoke', method, args });
+  // 必须发字符串：Go 侧 edge.MessageCallback 用 TryGetWebMessageAsString 取值，
+  // 传对象会被 WebView2 拒绝（HRESULT 失败 → 空串），RPC 全挂。
+  host.postMessage(JSON.stringify({ type: 'invoke', method, args }));
 }
 
 // ---- 事件分发（Go → 前端） ----
@@ -107,7 +109,8 @@ function makeInvoker(method: string): GoMethod {
     const id = ++rpcId;
     return new Promise<unknown>((resolve, reject) => {
       resultResolvers.set(id, { resolve, reject });
-      host.postMessage({ type: 'invoke', id, method, args });
+      // 同 postRpc：必须发字符串（Go 侧 TryGetWebMessageAsString）。
+      host.postMessage(JSON.stringify({ type: 'invoke', id, method, args }));
     });
   };
 }
@@ -151,16 +154,23 @@ export function installCaptureBridge(): void {
   // window.runtime：wailsjs/runtime/runtime.js 会把同名函数转发到 window.runtime.*，
   // 这里只实现复用层用到的事件订阅（EventsOnMultiple/EventsOn/EventsOff/EventsEmit）。
   if (!w.runtime) {
+    // wailsjs/runtime 的 EventsOn → EventsOnMultiple(eventName, cb, -1)；
+    // EventsOnce → EventsOnMultiple(eventName, cb, 1)。maxCallbacks>0 时达到次数后自动退订。
+    const eventsOnMultiple = (eventName: string, cb: EventCallback, maxCallbacks = -1) => {
+      if (maxCallbacks <= 0) return addHandler(eventName, cb);
+      let left = maxCallbacks;
+      let off: () => void = () => undefined;
+      off = addHandler(eventName, (...data: unknown[]) => {
+        cb(...data);
+        left -= 1;
+        if (left <= 0) off();
+      });
+      return off;
+    };
     w.runtime = {
-      EventsOnMultiple: (eventName: string, cb: EventCallback) => addHandler(eventName, cb),
-      EventsOn: (eventName: string, cb: EventCallback) => addHandler(eventName, cb),
-      EventsOnce: (eventName: string, cb: EventCallback) => {
-        const off = addHandler(eventName, (...data) => {
-          off();
-          cb(...data);
-        });
-        return off;
-      },
+      EventsOnMultiple: eventsOnMultiple,
+      EventsOn: (eventName: string, cb: EventCallback) => eventsOnMultiple(eventName, cb, -1),
+      EventsOnce: (eventName: string, cb: EventCallback) => eventsOnMultiple(eventName, cb, 1),
       EventsOff: (eventName: string, ...more: string[]) => {
         for (const name of [eventName, ...more]) eventHandlers.delete(name);
       },

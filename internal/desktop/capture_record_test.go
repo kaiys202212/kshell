@@ -108,9 +108,6 @@ func stubRecordDeps(t *testing.T, frameErr error, selectOK bool, bar *fakeStopBa
 
 func recordTestApp(t *testing.T, dir string) *App {
 	t.Helper()
-	origHwnd := captureWindowHwnd
-	captureWindowHwnd = func() uintptr { return 0 }
-	t.Cleanup(func() { captureWindowHwnd = origHwnd })
 	a := NewAppWith(Options{
 		Config: config.Config{Capture: config.CaptureConfig{
 			Enabled:         true,
@@ -854,10 +851,9 @@ func TestCommitGifPreviewWindowVisibilityByDeliver(t *testing.T) {
 		name      string
 		deliver   string
 		wantShows int
-		wantHides int
 	}{
-		{"attach", DeliverAttach, 1, 0},
-		{"copy", DeliverCopy, 0, 1},
+		{"attach", DeliverAttach, 1},
+		{"copy", DeliverCopy, 0},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -869,13 +865,12 @@ func TestCommitGifPreviewWindowVisibilityByDeliver(t *testing.T) {
 			stubRecordDeps(t, nil, true, &fakeStopBar{}, &fakeRegionBorder{})
 			a := recordTestApp(t, dir)
 			a.ctx = context.Background()
-			stubEditorSeams(t)
-			windowSetMinSize = func(context.Context, int, int) {}
-			var shows, hides int
+			fake := stubEditorSeams(t)
+			var shows int
 			windowShow = func(context.Context) { shows++ }
-			windowHide = func(context.Context) { hides++ }
-			// 快照 hidden=true 模拟「录制前隐藏/为录制隐藏过」。
-			a.editorWindow = &captureWindowSnapshot{hidden: true, minW: 960, minH: 640}
+			windowUnminimise = func(context.Context) {}
+			// 原生路径 copy/关闭完全不碰主窗：快照 hidden 已无副作用。
+			a.editorWindow = &captureWindowSnapshot{hidden: true}
 			a.captureMu.Lock()
 			a.pendingGifPreview = &gifPreview{res: CaptureResult{Kind: "gif", Path: path, Width: 10, Height: 10}}
 			a.captureState = CaptureStateGifPreview
@@ -884,9 +879,12 @@ func TestCommitGifPreviewWindowVisibilityByDeliver(t *testing.T) {
 			if _, err := a.CommitGifPreview(tc.deliver); err != nil {
 				t.Fatalf("CommitGifPreview: %v", err)
 			}
-			if shows != tc.wantShows || hides != tc.wantHides {
-				t.Fatalf("deliver=%s: show=%d hide=%d, want show=%d hide=%d",
-					tc.deliver, shows, hides, tc.wantShows, tc.wantHides)
+			// 均关闭原生窗；只有 attach 才把主窗带到前台（copy 不显示）。
+			if fake.closed != 1 {
+				t.Fatalf("deliver=%s: 应关闭原生窗一次: %d", tc.deliver, fake.closed)
+			}
+			if shows != tc.wantShows {
+				t.Fatalf("deliver=%s: show=%d, want show=%d", tc.deliver, shows, tc.wantShows)
 			}
 		})
 	}
@@ -1346,8 +1344,8 @@ func TestGifTimeoutEntersFinalizing(t *testing.T) {
 }
 
 // TestGifRecordingKeepsWindowHiddenDuringRecording 覆盖 I5：录制期间主窗保持隐藏，
-// 若选区覆盖主窗会被录进 GIF。收尾后进入预览浮窗，主窗恢复可见（windowHidden=false）。
-// 本用例无真实窗口句柄，预览走全屏 overlay 回退，关闭时 exit 无浮窗可恢复，保持可见。
+// 若选区覆盖主窗会被录进 GIF。收尾后进入原生独立预览窗，主窗依然不显示（原生窗方案），
+// 关闭预览（非 attach）后主窗继续保持隐藏。
 func TestGifRecordingKeepsWindowHiddenDuringRecording(t *testing.T) {
 	dir := t.TempDir()
 	bar := &fakeStopBar{}
@@ -1358,23 +1356,11 @@ func TestGifRecordingKeepsWindowHiddenDuringRecording(t *testing.T) {
 	a.opts.Config.Capture.GIF.MaxSeconds = 1
 	a.setWindowHidden(false)
 
+	fake := stubEditorSeams(t)
+	captureSystem = singleMonitor
 	var hides, shows int
-	origHide, origShow := windowHide, windowShow
 	windowHide = func(context.Context) { hides++ }
 	windowShow = func(context.Context) { shows++ }
-	// 收尾会改造主窗为预览浮窗（enterCaptureEditorWindow）：测试无真实 hwnd 时回退
-	// 全屏 overlay（ensureMainWindowVisible）。预览路径还会走 runtime，无 Wails ctx 需置空。
-	origHwnd := captureWindowHwnd
-	captureWindowHwnd = func() uintptr { return 0 }
-	origMax, origUnmin, origSetMin := windowMaximise, windowUnminimise, windowSetMinSize
-	windowMaximise = func(context.Context) {}
-	windowUnminimise = func(context.Context) {}
-	windowSetMinSize = func(context.Context, int, int) {}
-	t.Cleanup(func() {
-		windowHide, windowShow = origHide, origShow
-		captureWindowHwnd = origHwnd
-		windowMaximise, windowUnminimise, windowSetMinSize = origMax, origUnmin, origSetMin
-	})
 
 	if err := a.CaptureGifRegion(); err != nil {
 		t.Fatal(err)
@@ -1387,17 +1373,24 @@ func TestGifRecordingKeepsWindowHiddenDuringRecording(t *testing.T) {
 		t.Fatalf("录制中不得恢复主窗, got %d", shows)
 	}
 	waitState(t, a, CaptureStateGifPreview, 4*time.Second)
-	if shows < 1 {
-		t.Fatalf("进入预览后主窗应恢复可见, got shows=%d", shows)
+	if fake.opened != 1 {
+		t.Fatalf("进入预览应打开原生窗口: %d", fake.opened)
 	}
-	if a.windowHidden {
-		t.Fatal("进入预览后 windowHidden 应为 false")
+	// 原生窗方案：进入预览不显示主窗，主窗继续隐藏。
+	if shows != 0 {
+		t.Fatalf("进入预览不得显示主窗, got shows=%d", shows)
+	}
+	if !a.windowHidden {
+		t.Fatal("进入预览后 windowHidden 应保持 true")
 	}
 	_ = a.CloseGifPreview()
 	waitState(t, a, CaptureStateIdle, 2*time.Second)
-	// 无句柄走 overlay 回退：关闭预览不得把窗口弄丢。
-	if a.windowHidden {
-		t.Fatal("overlay 回退路径关闭预览后主窗应保持可见")
+	// 非 attach 收尾：原生窗关闭，主窗保持隐藏。
+	if fake.closed != 1 {
+		t.Fatalf("关闭预览应关闭原生窗口: %d", fake.closed)
+	}
+	if shows != 0 || !a.windowHidden {
+		t.Fatalf("关闭预览（非 attach）后主窗应保持隐藏: shows=%d hidden=%v", shows, a.windowHidden)
 	}
 }
 
@@ -1442,19 +1435,17 @@ func TestMaskStopBarBlackensOverlap(t *testing.T) {
 	}
 }
 
-// 录制结束进入预览前不得恢复主窗（旧 restoreWindow 会在最大化几何上闪一下）：
-// 全程隐藏到前端就绪；关闭预览后按「录制前是否可见 + 是否配置抓取前隐藏」决定
-// 显示主窗还是回托盘——只有 attach 才无条件显示。
+// 录制结束进入预览：原生独立窗方案下主窗全程不被显示/缩放，预览窗 ready 前隐藏、
+// ready 后才显示；关闭预览（非 attach）仅关闭原生窗，主窗保持录制时的隐藏状态。
 func TestGifPreviewWaitsForEditorReady(t *testing.T) {
 	cases := []struct {
-		name               string
-		hideWindow         bool
-		visibleBefore      bool
-		wantShowAfterClose bool
+		name          string
+		hideWindow    bool
+		visibleBefore bool
 	}{
-		{"hide_configured_visible", true, true, false},
-		{"no_hide_visible", false, true, true},
-		{"tray_before", true, false, false},
+		{"hide_configured_visible", true, true},
+		{"no_hide_visible", false, true},
+		{"tray_before", true, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1465,26 +1456,13 @@ func TestGifPreviewWaitsForEditorReady(t *testing.T) {
 			a.ctx = context.Background()
 			a.opts.Config.Capture.HideWindow = tc.hideWindow
 			a.setWindowHidden(!tc.visibleBefore)
-			stubEditorSeams(t)
-
-			const hwnd = uintptr(0xB001)
-			captureWindowHwnd = func() uintptr { return hwnd }
-			captureWindowZoomed = func(uintptr) bool { return false }
-			captureWindowIconic = func(uintptr) bool { return false }
-			captureWindowRectFn = func(uintptr) (capture.Rect, bool) {
-				return capture.Rect{X: 0, Y: 0, W: 1280, H: 800}, true
-			}
-			captureWindowClearMaximised = func(uintptr) bool { return true }
-			captureWindowSetPos = func(uintptr, editorRect, bool, bool) bool { return true }
-			captureWindowTopmost = func(uintptr, bool) {}
-			editorPlacementsLoad = func() map[string]imgPoint { return nil }
-			editorPlacementsSave = func(map[string]imgPoint) error { return nil }
-			windowSetMinSize = func(context.Context, int, int) {}
+			fake := stubEditorSeams(t)
+			captureSystem = singleMonitor
 
 			var mu sync.Mutex
-			var shows, hides int
+			var shows int
 			windowShow = func(context.Context) { mu.Lock(); shows++; mu.Unlock() }
-			windowHide = func(context.Context) { mu.Lock(); hides++; mu.Unlock() }
+			windowHide = func(context.Context) {}
 
 			if err := a.CaptureGifRegion(); err != nil {
 				t.Fatal(err)
@@ -1500,43 +1478,40 @@ func TestGifPreviewWaitsForEditorReady(t *testing.T) {
 			got := shows
 			mu.Unlock()
 			if got != 0 {
-				t.Fatalf("进入预览前不得恢复主窗（restoreWindow 不应被调用）: show=%d", got)
+				t.Fatalf("进入预览前不得显示主窗: show=%d", got)
 			}
 			a.mu.Lock()
-			pending := a.editorShowPending
+			pending := a.editorWindow != nil && !a.editorOverlay && !a.editorShown
 			a.mu.Unlock()
 			if !pending {
-				t.Fatal("进入预览后应处于待前端就绪状态")
+				t.Fatal("进入预览后应处于待前端就绪状态（原生窗隐藏）")
+			}
+			if fake.showed != 0 {
+				t.Fatalf("ready 前原生窗不得显示: %d", fake.showed)
 			}
 
 			a.CaptureEditorReady()
-			mu.Lock()
-			got = shows
-			mu.Unlock()
-			if got != 1 {
-				t.Fatalf("ready 后应显示一次: show=%d", got)
+			if fake.showed != 1 {
+				t.Fatalf("ready 后原生窗应显示一次: %d", fake.showed)
 			}
+			// 原生窗方案：预览全程不改变主窗显隐（主窗保持录制时的状态）。
+			wantHidden := tc.hideWindow || !tc.visibleBefore
 
 			_ = a.CloseGifPreview()
 			waitState(t, a, CaptureStateIdle, 2*time.Second)
 
+			// 关闭预览（非 attach）：原生窗关闭，主窗全程未显示。
+			if fake.closed != 1 {
+				t.Fatalf("关闭预览应关闭原生窗: %d", fake.closed)
+			}
 			mu.Lock()
-			finalShows, finalHides := shows, hides
+			finalShows := shows
 			mu.Unlock()
-			if tc.wantShowAfterClose {
-				if finalShows != 2 {
-					t.Fatalf("未配置隐藏且录制前可见：关闭预览应再次显示主窗: show=%d", finalShows)
-				}
-				if a.windowHidden {
-					t.Fatal("未配置隐藏且录制前可见：关闭预览后 windowHidden 应为 false")
-				}
-			} else {
-				if finalShows != 1 {
-					t.Fatalf("为录制隐藏过/托盘：关闭预览不得显示主窗: show=%d", finalShows)
-				}
-				if finalHides == 0 || !a.windowHidden {
-					t.Fatalf("为录制隐藏过/托盘：关闭预览应保持隐藏: hides=%d hidden=%v", finalHides, a.windowHidden)
-				}
+			if finalShows != 0 {
+				t.Fatalf("关闭预览（非 attach）不得显示主窗: show=%d", finalShows)
+			}
+			if a.windowHidden != wantHidden {
+				t.Fatalf("关闭预览后主窗显隐应保持录制时状态: hidden=%v want %v", a.windowHidden, wantHidden)
 			}
 		})
 	}

@@ -1,7 +1,6 @@
 package desktop
 
 import (
-	"context"
 	"math"
 	"testing"
 
@@ -158,50 +157,27 @@ func TestClampEditorResize(t *testing.T) {
 // ResizeCaptureEditorWindow：逻辑像素 × scale → 物理，再夹紧并应用。
 func TestResizeCaptureEditorWindowScalesLogical(t *testing.T) {
 	a, _, _ := editTestApp(t)
-	stubEditorSeams(t)
-	const hwnd = uintptr(0x7777)
-	captureWindowHwnd = func() uintptr { return hwnd }
+	fake := stubEditorSeams(t)
 	captureSystem = func() capture.Capturer {
 		return fakeCapturer{monitors: []capture.Monitor{{
 			ID: "mon-0", Bounds: capture.Rect{X: 0, Y: 0, W: 2560, H: 1440},
 			WorkArea: capture.Rect{X: 0, Y: 0, W: 2560, H: 1400}, Primary: true, Scale: 2,
 		}}}
 	}
-	var applied []editorRect
-	captureWindowSetPos = func(h uintptr, r editorRect, topmost, show bool) bool {
-		applied = append(applied, r)
-		return true
-	}
-	captureWindowRectFn = func(uintptr) (capture.Rect, bool) {
-		return capture.Rect{X: 40, Y: 60, W: 1520, H: 960}, true
-	}
-	var maximised int
-	windowMaximise = func(context.Context) { maximised++ }
-	windowUnminimise = func(context.Context) {}
-	windowMinimise = func(context.Context) {}
-	windowSetMinSize = func(context.Context, int, int) {}
-	editorPlacementsLoad = func() map[string]imgPoint { return nil }
-	editorPlacementsSave = func(map[string]imgPoint) error { return nil }
-	windowShow = func(context.Context) {}
-	windowHide = func(context.Context) {}
-	_ = maximised
-
-	a.ctx = context.Background()
-	a.enterCaptureEditorWindow(captureWindowSnapshot{rect: capture.Rect{X: 0, Y: 0, W: 1280, H: 800}, minW: 960, minH: 640}, 300, 200, capture.Rect{X: 0, Y: 0, W: 100, H: 100})
-	applied = nil // 只看 resize 那次
+	a.enterCaptureEditorWindow(captureWindowSnapshot{}, 300, 200, capture.Rect{X: 0, Y: 0, W: 100, H: 100})
+	// enter 会把 fake.rect 覆盖成初始几何；resize 用位置较低的小窗更直观地观察夹紧。
+	fake.rect = editorRect{X: 40, Y: 60, W: 1520, H: 960}
+	fake.resized = nil // 只看 resize 那次
 
 	// 目标 900×600 逻辑 ×scale2 = 1800×1200 物理。
 	if err := a.ResizeCaptureEditorWindow(900, 600); err != nil {
 		t.Fatalf("ResizeCaptureEditorWindow: %v", err)
 	}
-	if len(applied) != 1 {
-		t.Fatalf("应应用一次几何: %v", applied)
+	if len(fake.resized) != 1 {
+		t.Fatalf("应应用一次几何: %v", fake.resized)
 	}
-	if applied[0].W != 1800 || applied[0].H != 1200 {
-		t.Fatalf("逻辑应 ×scale=2: got %dx%d", applied[0].W, applied[0].H)
-	}
-	if applied[0].X != 40 || applied[0].Y != 60 {
-		t.Fatalf("应保持左上角: %+v", applied[0])
+	if fake.resized[0].W != 1800 || fake.resized[0].H != 1200 {
+		t.Fatalf("逻辑应 ×scale=2: got %dx%d", fake.resized[0].W, fake.resized[0].H)
 	}
 }
 

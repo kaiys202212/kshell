@@ -1,0 +1,600 @@
+//go:build windows
+
+package desktop
+
+import (
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"log"
+	"net/url"
+	"os"
+	"path"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+	"unsafe"
+
+	"github.com/wailsapp/go-webview2/pkg/edge"
+	"github.com/wailsapp/wails/v2/pkg/assetserver"
+	"golang.org/x/sys/windows"
+
+	"github.com/yangk/kshell/internal/config"
+)
+
+// 截图/预览的「原生独立窗口」：一个 WS_POPUP 置顶无框窗口，内嵌独立 WebView2 实例，
+// 加载前端专用入口（?mode=capture-editor）。与 Wails 主窗彻底解耦——主窗全程不被
+// 移动/缩放/显隐，只有收尾 attach 才主动把主窗带回前台。
+//
+// 关键点：
+//   - 独立消息循环线程（LockOSThread），WebView2 的 Embed() 会自跑消息泵，必须与窗口
+//     创建同线程；窗口线程还用 GetMessage 泵本窗口的请求/销毁消息。
+//   - 双 WebView2 必须用独立 user-data 目录（DataPath），否则与主窗争用同一环境。
+//   - 前端资源经 WebResourceRequestedCallback 从嵌入 FS 内存供；无需起 HTTP 服务。
+//   - 前端 ↔ Go：前端 chrome.webview.postMessage 发 {type:'invoke',id,method,args}；
+//     Go 经 window.__captureResult / window.__captureDispatch 回送（在窗口线程 Eval）。
+
+const (
+	captureStageClassName = "KShellCaptureStage"
+	captureStageURL       = "http://kshell.capture/index.html?mode=capture-editor"
+
+	wmApp            = 0x8000
+	wmCaptureRunJobs = wmApp + 1 // 投递到窗口线程执行的作业队列（Show/Resize/Eval/Dispatch）
+	swShow           = 5         // SW_SHOW
+	swpNoMove        = 0x0002
+	swpNoZOrder      = 0x0004
+	wmNCLButtonDown  = 0x00A1
+	htCaption        = 2
+)
+
+var (
+	procGetWindowRect    = user32.NewProc("GetWindowRect")
+	procPostQuitMessage  = user32.NewProc("PostQuitMessage")
+	procReleaseCapture   = user32.NewProc("ReleaseCapture")
+	procSendMessageW     = user32.NewProc("SendMessageW")
+	procSetForegroundWin = user32.NewProc("SetForegroundWindow")
+	user32PostMessageW   = user32.NewProc("PostMessageW")
+
+	// gCaptureStage 是当前窗口的全局引用，供 WndProc 回调（无上下文）取用。单例语义：
+	// 同一时刻最多一个截图窗口。
+	gCaptureStage atomic.Pointer[captureStage]
+)
+
+type winRect struct{ Left, Top, Right, Bottom int32 }
+
+// captureStage 是原生窗口 + WebView2 的运行时状态。created/closed 由 done channel 判定。
+type captureStage struct {
+	app      *App
+	scale    float64
+	ready    chan struct{} // WebView2 就绪或创建失败时关闭
+	done     chan struct{} // 消息循环退出时关闭
+
+	mu        sync.Mutex
+	hwnd      windows.HWND
+	tid       uint32
+	chromium  *edge.Chromium
+	destroyed bool
+
+	jobsMu sync.Mutex
+	jobs   []func() // 待窗口线程执行的作业
+}
+
+// rpcEnvelope 是前端发来的 IPC 包（与 captureBridge.ts / CaptureStage.postRpc 对齐）。
+type rpcEnvelope struct {
+	Type   string          `json:"type"`
+	ID     int             `json:"id"`
+	Method string          `json:"method"`
+	Args   []json.RawMessage `json:"args"`
+}
+
+func init() {
+	editorPlacementsLoad = loadEditorPlacements
+	editorPlacementsSave = saveEditorPlacements
+	captureNative = &nativeCaptureOpener{}
+}
+
+// nativeCaptureOpener 是 captureOpener 的 Windows 实现（进程内单例）。
+type nativeCaptureOpener struct {
+	mu    sync.Mutex
+	stage *captureStage
+}
+
+func (o *nativeCaptureOpener) current() *captureStage {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.stage
+}
+
+// Open 解析前端资源并启动窗口线程，阻塞到 WebView2 就绪（或失败）返回是否成功。
+func (o *nativeCaptureOpener) Open(app *App, spec captureStageSpec) bool {
+	if spec.Assets == nil {
+		log.Printf("截图窗口：未注入前端资源（Options.Assets 为空），回退 overlay")
+		return false
+	}
+	dir, err := assetserver.FindPathToFile(spec.Assets, "index.html")
+	if err != nil {
+		log.Printf("截图窗口：嵌入资源内找不到 index.html（dev 空 embed？）: %v", err)
+		return false
+	}
+	sub, err := fs.Sub(spec.Assets, path.Clean(dir))
+	if err != nil {
+		log.Printf("截图窗口：定位前端资源根失败: %v", err)
+		return false
+	}
+	spec.Assets = sub
+
+	o.mu.Lock()
+	if o.stage != nil {
+		old := o.stage
+		o.stage = nil
+		o.mu.Unlock()
+		old.close()
+		o.mu.Lock()
+	}
+	st := &captureStage{
+		app:   app,
+		scale: spec.Scale,
+		ready: make(chan struct{}),
+		done:  make(chan struct{}),
+	}
+	o.stage = st
+	o.mu.Unlock()
+
+	go st.run(spec)
+	// 有界等待就绪：正常几百毫秒内 Embed 完成；若 WebView2 环境创建失败，Embed 的内部
+	// 消息泵可能拿不到 inited 而无限阻塞（主窗同样依赖 WebView2，实际极少发生），
+	// 这里超时后主动关窗并回退 overlay，避免整个截图流程挂死。
+	select {
+	case <-st.ready:
+	case <-time.After(15 * time.Second):
+		log.Printf("截图窗口 WebView2 就绪超时，回退 overlay")
+		st.close()
+		return false
+	}
+	st.mu.Lock()
+	ok := st.hwnd != 0 && st.chromium != nil
+	st.mu.Unlock()
+	if !ok {
+		st.close()
+		return false
+	}
+	return true
+}
+
+func (o *nativeCaptureOpener) Show() bool {
+	st := o.current()
+	if st == nil {
+		return false
+	}
+	return st.post(func() {
+		st.mu.Lock()
+		hwnd := st.hwnd
+		c := st.chromium
+		st.mu.Unlock()
+		procShowWindow.Call(uintptr(hwnd), swShow)
+		procSetForegroundWin.Call(uintptr(hwnd))
+		if c != nil {
+			if ctl := c.GetController(); ctl != nil {
+				_ = ctl.MoveFocus(edge.COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)
+			}
+		}
+	})
+}
+
+func (o *nativeCaptureOpener) Resize(w, h int, scale float64) bool {
+	st := o.current()
+	if st == nil {
+		return false
+	}
+	return st.post(func() {
+		st.mu.Lock()
+		hwnd := st.hwnd
+		c := st.chromium
+		st.mu.Unlock()
+		procSetWindowPos.Call(uintptr(hwnd), 0, 0, 0, uintptr(int32(w)), uintptr(int32(h)), swpNoMove|swpNoZOrder|swpNoactivate)
+		resizeCaptureViewport(c, w, h, scale)
+	})
+}
+
+func (o *nativeCaptureOpener) Rect() (editorRect, bool) {
+	st := o.current()
+	if st == nil {
+		return editorRect{}, false
+	}
+	st.mu.Lock()
+	hwnd := st.hwnd
+	destroyed := st.destroyed
+	st.mu.Unlock()
+	if hwnd == 0 || destroyed {
+		return editorRect{}, false
+	}
+	var r winRect
+	if ret, _, _ := procGetWindowRect.Call(uintptr(hwnd), uintptr(unsafe.Pointer(&r))); ret == 0 {
+		return editorRect{}, false
+	}
+	return editorRect{X: int(r.Left), Y: int(r.Top), W: int(r.Right - r.Left), H: int(r.Bottom - r.Top)}, true
+}
+
+func (o *nativeCaptureOpener) Close() {
+	o.mu.Lock()
+	st := o.stage
+	o.stage = nil
+	o.mu.Unlock()
+	if st != nil {
+		st.close()
+	}
+}
+
+func (o *nativeCaptureOpener) Dispatch(name string, payload any) bool {
+	st := o.current()
+	if st == nil {
+		return false
+	}
+	return st.dispatch(name, payload)
+}
+
+// run 是窗口线程入口：创建窗口 → 内嵌 WebView2（阻塞自泵到就绪）→ 进入消息循环。
+func (s *captureStage) run(spec captureStageSpec) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	defer close(s.done)
+
+	s.tid = windows.GetCurrentThreadId()
+	if err := windows.CoInitializeEx(0, windows.COINIT_APARTMENTTHREADED); err != nil {
+		log.Printf("截图窗口 CoInitializeEx: %v", err)
+	}
+
+	hwnd := createCaptureStageWindow(spec.Rect)
+	if hwnd == 0 {
+		log.Printf("截图窗口 CreateWindowExW 失败")
+		close(s.ready)
+		return
+	}
+	s.mu.Lock()
+	s.hwnd = hwnd
+	s.mu.Unlock()
+	gCaptureStage.Store(s)
+
+	c := edge.NewChromium()
+	// 独立 user-data 目录：与主窗 WebView2 隔离，避免环境争用。
+	c.DataPath = captureStageDataPath()
+	c.SetErrorCallback(func(err error) { log.Printf("截图窗口 WebView2 错误: %v", err) })
+	c.WebResourceRequestedCallback = func(req *edge.ICoreWebView2WebResourceRequest, args *edge.ICoreWebView2WebResourceRequestedEventArgs) {
+		s.serveResource(spec.Assets, req, args)
+	}
+	c.MessageCallback = func(message string, _ *edge.ICoreWebView2, _ *edge.ICoreWebView2WebMessageReceivedEventArgs) {
+		s.onMessage(message)
+	}
+	c.NavigationCompletedCallback = func(_ *edge.ICoreWebView2, _ *edge.ICoreWebView2NavigationCompletedEventArgs) {
+		log.Printf("截图窗口页面加载完成")
+	}
+
+	// Embed 阻塞自跑消息泵直到 WebView2 就绪（末尾会自动 Init window.external）。
+	// 本窗口的 WndProc 在此期间接收并处理 WM_*（含我们的作业消息）。
+	c.Embed(uintptr(hwnd))
+	log.Printf("截图窗口 WebView2 就绪")
+
+	c.AddWebResourceRequestedFilter("*", edge.COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)
+	resizeCaptureViewport(c, spec.Rect.W, spec.Rect.H, spec.Scale)
+	c.Navigate(captureStageURL)
+
+	s.mu.Lock()
+	s.chromium = c
+	s.mu.Unlock()
+	close(s.ready)
+
+	var m msgStruct
+	for {
+		ret, _, _ := procGetMessageW.Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0)
+		if int32(ret) <= 0 {
+			break
+		}
+		procTranslateMessage.Call(uintptr(unsafe.Pointer(&m)))
+		procDispatchMessageW.Call(uintptr(unsafe.Pointer(&m)))
+	}
+	s.mu.Lock()
+	s.destroyed = true
+	s.mu.Unlock()
+	gCaptureStage.Store(nil)
+	log.Printf("截图窗口消息循环退出")
+}
+
+// post 把一个作业投递到窗口线程执行（跨线程安全，避免 Go 指针经 PostMessage 传递）。
+func (s *captureStage) post(fn func()) bool {
+	s.mu.Lock()
+	hwnd, tid, destroyed := s.hwnd, s.tid, s.destroyed
+	s.mu.Unlock()
+	if hwnd == 0 || destroyed {
+		return false
+	}
+	s.jobsMu.Lock()
+	s.jobs = append(s.jobs, fn)
+	s.jobsMu.Unlock()
+	if ret, _, _ := user32PostMessageW.Call(uintptr(hwnd), wmCaptureRunJobs, 0, 0); ret == 0 {
+		return false
+	}
+	procPostThreadMessageW.Call(uintptr(tid), wmNull, 0, 0)
+	return true
+}
+
+func (s *captureStage) runJobs() {
+	for {
+		s.jobsMu.Lock()
+		if len(s.jobs) == 0 {
+			s.jobsMu.Unlock()
+			return
+		}
+		fn := s.jobs[0]
+		s.jobs = s.jobs[1:]
+		s.jobsMu.Unlock()
+		fn()
+	}
+}
+
+// close 请求窗口线程销毁窗口并退出消息循环，有界等待（避免挂死调用方）。
+func (s *captureStage) close() {
+	s.mu.Lock()
+	hwnd, tid := s.hwnd, s.tid
+	s.mu.Unlock()
+	if hwnd != 0 {
+		if ret, _, _ := user32PostMessageW.Call(uintptr(hwnd), wmClose, 0, 0); ret == 0 && tid != 0 {
+			procPostThreadMessageW.Call(uintptr(tid), wmClose, 0, 0)
+		}
+	}
+	select {
+	case <-s.done:
+	case <-time.After(2 * time.Second):
+		log.Printf("截图窗口关闭超时（消息循环未退出）")
+	}
+}
+
+// evalAsync 在窗口线程执行一段 JS。
+func (s *captureStage) evalAsync(script string) bool {
+	return s.post(func() {
+		s.mu.Lock()
+		c := s.chromium
+		s.mu.Unlock()
+		if c != nil {
+			c.Eval(script)
+		}
+	})
+}
+
+// dispatch 把事件派发到前端 window.__captureDispatch(name, payload)。
+func (s *captureStage) dispatch(name string, payload any) bool {
+	pj, err := json.Marshal(payload)
+	if err != nil {
+		pj = []byte("null")
+	}
+	nj, _ := json.Marshal(name)
+	script := "window.__captureDispatch&&window.__captureDispatch(" + string(nj) + "," + string(pj) + ")"
+	return s.evalAsync(script)
+}
+
+// onMessage 处理前端 IPC（在窗口线程回调中执行）。带 id 的方法在独立 goroutine 执行并回送
+// 结果（避免大图 base64 解码等阻塞窗口消息泵）；无 id 的（CaptureStartDrag）就地处理。
+func (s *captureStage) onMessage(message string) {
+	var env rpcEnvelope
+	if err := json.Unmarshal([]byte(message), &env); err != nil {
+		return
+	}
+	if env.Type != "invoke" {
+		return
+	}
+	if env.ID == 0 {
+		s.handleNoResult(env.Method, env.Args)
+		return
+	}
+	go func() {
+		value, err := s.app.captureRPC(env.Method, env.Args)
+		s.complete(env.ID, value, err)
+	}()
+}
+
+func (s *captureStage) complete(id int, value any, err error) {
+	var payload any
+	ok := err == nil
+	if err != nil {
+		payload = err.Error()
+	} else {
+		payload = value
+	}
+	b, _ := json.Marshal([]any{id, ok, payload})
+	s.evalAsync("window.__captureResult&&window.__captureResult.apply(null," + string(b) + ")")
+}
+
+// handleNoResult 处理无返回值的即时动作（目前仅 CaptureStartDrag）。
+func (s *captureStage) handleNoResult(method string, _ []json.RawMessage) {
+	if method != "CaptureStartDrag" {
+		return
+	}
+	s.post(func() {
+		s.mu.Lock()
+		hwnd := s.hwnd
+		s.mu.Unlock()
+		// 无框窗拖动：释放鼠标捕获并交给系统拖动标题栏（HTCAPTION）。
+		procReleaseCapture.Call()
+		procSendMessageW.Call(uintptr(hwnd), wmNCLButtonDown, uintptr(htCaption), 0)
+	})
+}
+
+// serveResource 从嵌入 FS 读取前端资源并作为 WebResourceResponse 返回（内存供资源）。
+func (s *captureStage) serveResource(assets fs.FS, req *edge.ICoreWebView2WebResourceRequest, args *edge.ICoreWebView2WebResourceRequestedEventArgs) {
+	s.mu.Lock()
+	c := s.chromium
+	s.mu.Unlock()
+	if c == nil || c.Environment() == nil {
+		return
+	}
+	env := c.Environment()
+	uri, err := req.GetUri()
+	if err != nil {
+		return
+	}
+	u, err := url.Parse(uri)
+	if err != nil {
+		return
+	}
+	rel := strings.TrimPrefix(path.Clean("/"+u.Path), "/")
+	if rel == "" || rel == "." {
+		rel = "index.html"
+	}
+
+	data, ferr := fs.ReadFile(assets, rel)
+	status := 200
+	reason := "OK"
+	headers := ""
+	if ferr != nil {
+		data = []byte("not found")
+		status = 404
+		reason = "Not Found"
+		headers = "Content-Type: text/plain\r\n"
+	} else {
+		mime := assetserver.GetMimetype(rel, data)
+		if mime == "" {
+			mime = "application/octet-stream"
+		}
+		headers = "Content-Type: " + mime + "\r\n"
+	}
+	resp, rerr := env.CreateWebResourceResponse(data, status, reason, headers)
+	if rerr != nil {
+		log.Printf("截图窗口构造资源响应失败 (%s): %v", rel, rerr)
+		return
+	}
+	defer resp.Release()
+	_ = args.PutResponse(resp)
+}
+
+// resizeCaptureViewport 按物理像素设置 WebView2 视口与光栅化比例（在窗口线程调用）。
+// WS_POPUP 无边框，客户区即 w×h；PutBounds 用 raw pixels，CSS 宽 = w/scale。
+func resizeCaptureViewport(c *edge.Chromium, w, h int, scale float64) {
+	if c == nil {
+		return
+	}
+	ctl := c.GetController()
+	if ctl == nil {
+		return
+	}
+	if scale > 0 {
+		if c3 := ctl.GetICoreWebView2Controller3(); c3 != nil {
+			_ = c3.PutRasterizationScale(scale)
+		}
+	}
+	_ = ctl.PutBounds(edge.Rect{Left: 0, Top: 0, Right: int32(w), Bottom: int32(h)})
+}
+
+// createCaptureStageWindow 创建隐藏的置顶无框窗口（WS_POPUP，无 WS_VISIBLE）。
+func createCaptureStageWindow(r editorRect) windows.HWND {
+	className, _ := windows.UTF16PtrFromString(captureStageClassName)
+	cursor, _, _ := procLoadCursorW.Call(0, uintptr(idcArrow))
+
+	var wc wndClassExW
+	wc.size = uint32(unsafe.Sizeof(wc))
+	wc.wndProc = syscall.NewCallback(captureStageWndProc)
+	wc.cursor = windows.Handle(cursor)
+	wc.className = className
+	// 类已注册时再次 RegisterClassExW 失败，忽略即可（同一进程重复开窗）。
+	procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
+
+	hwnd, _, _ := procCreateWindowExW.Call(
+		uintptr(wsExTopmost|wsExToolwindow), // 置顶 + 不进任务栏/Alt-Tab
+		uintptr(unsafe.Pointer(className)),
+		0,
+		uintptr(wsPopup), // 纯无框、初始隐藏（无 WS_VISIBLE）
+		uintptr(int32(r.X)), uintptr(int32(r.Y)),
+		uintptr(int32(r.W)), uintptr(int32(r.H)),
+		0, 0, 0, 0,
+	)
+	if hwnd == 0 {
+		return 0
+	}
+	return windows.HWND(hwnd)
+}
+
+func captureStageWndProc(hwnd windows.HWND, msg uint32, wParam, lParam uintptr) uintptr {
+	switch msg {
+	case wmCaptureRunJobs:
+		if st := gCaptureStage.Load(); st != nil {
+			st.runJobs()
+		}
+		return 0
+	case wmDestroy:
+		procPostQuitMessage.Call(0)
+		return 0
+	}
+	r, _, _ := procDefWindowProcW.Call(uintptr(hwnd), uintptr(msg), wParam, lParam)
+	return r
+}
+
+// captureStageDataPath 返回独立 WebView2 user-data 目录（与主窗隔离）。
+func captureStageDataPath() string {
+	base := os.Getenv("LOCALAPPDATA")
+	if base == "" {
+		base = os.TempDir()
+	}
+	p := filepath.Join(base, "kshell", "webview2-capture")
+	_ = os.MkdirAll(p, 0o755)
+	return p
+}
+
+// ---- 位置记忆落盘（原 capture_editor_window_windows.go 迁入）----
+
+var editorPlacementsMu sync.Mutex
+
+const (
+	editorStateFile = "capture_editor_window.json"
+)
+
+// editorPlacementsPath 返回位置记忆落盘路径（~/.kshell/state/capture_editor_window.json）。
+func editorPlacementsPath() string {
+	layout, err := config.Paths()
+	if err != nil || layout.State == "" {
+		return ""
+	}
+	return filepath.Join(layout.State, editorStateFile)
+}
+
+type editorPlacementFile struct {
+	Placements map[string]imgPoint `json:"placements"`
+}
+
+func loadEditorPlacements() map[string]imgPoint {
+	p := editorPlacementsPath()
+	if p == "" {
+		return nil
+	}
+	data, err := os.ReadFile(p)
+	if err != nil {
+		return nil
+	}
+	var f editorPlacementFile
+	if err := json.Unmarshal(data, &f); err != nil {
+		return nil
+	}
+	return f.Placements
+}
+
+func saveEditorPlacements(m map[string]imgPoint) error {
+	p := editorPlacementsPath()
+	if p == "" {
+		return errors.New("err.capture.editor_no_state_dir")
+	}
+	editorPlacementsMu.Lock()
+	defer editorPlacementsMu.Unlock()
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(editorPlacementFile{Placements: m}, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := p + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, p)
+}

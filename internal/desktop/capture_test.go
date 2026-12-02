@@ -93,14 +93,8 @@ func captureTestApp(t *testing.T, dir string) (*App, *[]string, *sync.Mutex) {
 	origShow, origUnmin := windowShow, windowUnminimise
 	windowShow = func(context.Context) {}
 	windowUnminimise = func(context.Context) {}
-	// 截图流程会走 enterCaptureEditorWindow；测试进程没有真实主窗，禁止它操作真实
-	// Win32（可能命中用户正在运行的桌面版）。返回 0 句柄即走 ensureMainWindowVisible
-	// 回退（已用上方 no-op 覆盖），不触碰真实窗口。
-	origHwnd := captureWindowHwnd
-	captureWindowHwnd = func() uintptr { return 0 }
 	t.Cleanup(func() {
 		windowShow, windowUnminimise = origShow, origUnmin
-		captureWindowHwnd = origHwnd
 	})
 	a := NewAppWith(Options{
 		Config: config.Config{Capture: config.CaptureConfig{
@@ -884,20 +878,6 @@ func TestScreenshotSnapshotHiddenReflectsHideWindowConfig(t *testing.T) {
 			a.opts.Config.Capture.HideWindow = tc.hideWindow
 			a.setWindowHidden(false)
 			stubEditorSeams(t)
-
-			const hwnd = uintptr(0xA002)
-			captureWindowHwnd = func() uintptr { return hwnd }
-			captureWindowZoomed = func(uintptr) bool { return false }
-			captureWindowIconic = func(uintptr) bool { return false }
-			captureWindowRectFn = func(uintptr) (capture.Rect, bool) {
-				return capture.Rect{X: 0, Y: 0, W: 1280, H: 800}, true
-			}
-			captureWindowClearMaximised = func(uintptr) bool { return true }
-			captureWindowTopmost = func(uintptr, bool) {}
-			captureWindowSetPos = func(uintptr, editorRect, bool, bool) bool { return true }
-			editorPlacementsLoad = func() map[string]imgPoint { return nil }
-			editorPlacementsSave = func(map[string]imgPoint) error { return nil }
-			windowSetMinSize = func(context.Context, int, int) {}
 			windowShow = func(context.Context) {}
 			windowHide = func(context.Context) {}
 			windowMaximise = func(context.Context) {}
@@ -1265,8 +1245,8 @@ func TestPushRecentCaptureBounded(t *testing.T) {
 	}
 }
 
-// 截图成功进入浮窗后必须保持隐藏：不得再走 doRestore() 在旧几何上显示主窗，
-// 直到前端编辑器挂载完成调 CaptureEditorReady 才显示（消除「闪一下变小」）。
+// 截图成功进入原生独立窗后必须保持隐藏：主窗全程不被显示/缩放，直到前端编辑器
+// 挂载完成调 CaptureEditorReady 才显示「原生窗」——主窗始终不受影响（消除闪缩）。
 func TestScreenshotFlowWaitsForEditorReadyBeforeShow(t *testing.T) {
 	dir := t.TempDir()
 	stubCapture(t, fakeCapturer{monitors: monPrimary(), pos: image.Pt(5, 5)}, nil, nil)
@@ -1274,34 +1254,14 @@ func TestScreenshotFlowWaitsForEditorReadyBeforeShow(t *testing.T) {
 	a.ctx = context.Background()
 	a.opts.Config.Capture.HideWindow = true
 	a.setWindowHidden(false)
-	stubEditorSeams(t)
-
-	// 真实主窗路径：句柄/几何/最小尺寸接缝全部注入，避免触碰真实 Win32。
-	const hwnd = uintptr(0xA001)
-	captureWindowHwnd = func() uintptr { return hwnd }
-	captureWindowZoomed = func(uintptr) bool { return true }
-	captureWindowIconic = func(uintptr) bool { return false }
-	captureWindowRectFn = func(uintptr) (capture.Rect, bool) {
-		return capture.Rect{X: 0, Y: 0, W: 1280, H: 800}, true
-	}
-	captureWindowClearMaximised = func(uintptr) bool { return true }
-	captureWindowTopmost = func(uintptr, bool) {}
-	editorPlacementsLoad = func() map[string]imgPoint { return nil }
-	editorPlacementsSave = func(map[string]imgPoint) error { return nil }
-	windowSetMinSize = func(context.Context, int, int) {}
+	fake := stubEditorSeams(t)
+	captureSystem = singleMonitor
 
 	var mu sync.Mutex
-	var shows, maximises int
-	var showFlags []bool
+	var shows int
 	windowShow = func(context.Context) { mu.Lock(); shows++; mu.Unlock() }
 	windowHide = func(context.Context) {}
-	windowMaximise = func(context.Context) { mu.Lock(); maximises++; mu.Unlock() }
-	captureWindowSetPos = func(_ uintptr, _ editorRect, _, show bool) bool {
-		mu.Lock()
-		showFlags = append(showFlags, show)
-		mu.Unlock()
-		return true
-	}
+	windowMaximise = func(context.Context) {}
 
 	origSel := captureSelectRegion
 	captureSelectRegion = func(context.Context, capture.Rect, string) (capture.Rect, bool, error) {
@@ -1319,18 +1279,23 @@ func TestScreenshotFlowWaitsForEditorReadyBeforeShow(t *testing.T) {
 		mu.Unlock()
 		t.Fatalf("前端未就绪不得显示主窗: show=%d", shows)
 	}
-	if len(showFlags) != 1 || showFlags[0] {
-		mu.Unlock()
-		t.Fatalf("enter 定位必须 show=false: %v", showFlags)
-	}
 	mu.Unlock()
+	if fake.opened != 1 {
+		t.Fatalf("进入编辑应打开原生窗口: %d", fake.opened)
+	}
+	if fake.showed != 0 {
+		t.Fatalf("ready 前原生窗不得显示: %d", fake.showed)
+	}
 
 	a.CaptureEditorReady()
+	if fake.showed != 1 {
+		t.Fatalf("ready 后原生窗应显示一次: %d", fake.showed)
+	}
 	mu.Lock()
 	got := shows
 	mu.Unlock()
-	if got != 1 {
-		t.Fatalf("ready 后应显示一次: show=%d", got)
+	if got != 0 {
+		t.Fatalf("原生窗显示不得连带显示主窗: show=%d", got)
 	}
 
 	a.captureMu.Lock()
@@ -1342,11 +1307,14 @@ func TestScreenshotFlowWaitsForEditorReadyBeforeShow(t *testing.T) {
 	if seq != 0 {
 		_ = a.CancelScreenshotEdit(seq)
 	}
-	// 用户要求：最大化状态下截图 → 取消预览 → 主窗仍最大化。
+	// 取消预览（非 attach）：原生窗关闭，主窗全程未显示、未缩放。
+	if fake.closed != 1 {
+		t.Fatalf("取消预览应关闭原生窗: %d", fake.closed)
+	}
 	mu.Lock()
-	got = maximises
+	got = shows
 	mu.Unlock()
-	if got != 1 {
-		t.Fatalf("取消预览应恢复最大化: maximise=%d", got)
+	if got != 0 {
+		t.Fatalf("取消预览不得显示主窗: show=%d", got)
 	}
 }

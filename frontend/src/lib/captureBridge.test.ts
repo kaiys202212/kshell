@@ -9,10 +9,17 @@ async function freshModule() {
 
 type Posted = { type: string; id?: number; method?: string; args?: unknown[] };
 
+// Go 侧 edge.MessageCallback 用 TryGetWebMessageAsString 取值，前端必须发 JSON 字符串；
+// 这里还原成对象便于断言。
 function installFakeWebview(): { posted: Posted[] } {
   const posted: Posted[] = [];
   (window as unknown as { chrome?: { webview?: { postMessage: (m: unknown) => void } } }).chrome = {
-    webview: { postMessage: (m: unknown) => posted.push(m as Posted) },
+    webview: {
+      postMessage: (m: unknown) => {
+        if (typeof m !== 'string') throw new Error('captureBridge 必须发送 JSON 字符串消息');
+        posted.push(JSON.parse(m) as Posted);
+      },
+    },
   };
   return { posted };
 }
