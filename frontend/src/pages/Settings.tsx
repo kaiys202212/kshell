@@ -185,8 +185,7 @@ export default function Settings() {
   const setNotifySound = useAppStore((s) => s.setNotifySound);
   const layoutMode = useAppStore((s) => s.layoutMode);
   const setLayoutMode = useAppStore((s) => s.setLayoutMode);
-  const sidebarSide = useAppStore((s) => s.sidebarSide);
-  const setSidebarSide = useAppStore((s) => s.setSidebarSide);
+  const toggleSidebarSide = useAppStore((s) => s.toggleSidebarSide);
   const { t, i18n } = useTranslation();
   // 语言选中态：store 为准（main.tsx 启动接线 + language:changed 事件写入），
   // 本地 state 只做点击后的即时反馈。依赖整个对象：事件携带新对象身份，
@@ -988,17 +987,16 @@ export default function Settings() {
             {t(s.labelKey)}
           </button>
         ))}
-        {/* 两侧面板位置快捷切换：放在导航底部，图标双态不便用文字表达，靠 tooltip/aria 说明 */}
+        {/* 两侧面板位置切换：图标 + 文字（只给图标时用户找不到入口），贴导航底部 */}
         <button
           type="button"
-          className="mt-auto flex items-center justify-center rounded border border-border px-2 py-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+          className="mt-auto flex items-center gap-1.5 rounded border border-border px-2 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
           aria-label={t('ui.settings.sidebar_side.toggle')}
           title={t('ui.settings.sidebar_side.toggle')}
-          onClick={() =>
-            setSidebarSide(sidebarSide === 'sessions-left' ? 'files-left' : 'sessions-left')
-          }
+          onClick={toggleSidebarSide}
         >
-          <ArrowLeftRight className="h-4 w-4" aria-hidden />
+          <ArrowLeftRight className="h-4 w-4 shrink-0" aria-hidden />
+          <span className="truncate">{t('ui.settings.sidebar_side.label')}</span>
         </button>
       </nav>
 

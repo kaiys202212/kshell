@@ -259,6 +259,8 @@ interface AppState {
   // 两侧面板位置（持久化，全局生效）
   sidebarSide: SidebarSide;
   setSidebarSide(side: SidebarSide): void;
+  // 在两种位置之间切换（设置页与工作区条尾按钮共用）
+  toggleSidebarSide(): void;
   // 中心区布局模式（持久化，全局生效）
   layoutMode: LayoutMode;
   setLayoutMode(mode: LayoutMode): void;
@@ -781,6 +783,10 @@ export const useAppStore = create<AppState>()(
 
       sidebarSide: DEFAULT_SIDEBAR_SIDE,
       setSidebarSide: (sidebarSide) => set({ sidebarSide }),
+      toggleSidebarSide: () =>
+        set((s) => ({
+          sidebarSide: s.sidebarSide === 'sessions-left' ? 'files-left' : 'sessions-left',
+        })),
 
       layoutMode: 'tabs',
       setLayoutMode: (layoutMode) => set({ layoutMode }),

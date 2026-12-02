@@ -197,4 +197,18 @@ describe('CenterSessionTabs variant（分割模式）', () => {
     expect(screen.queryByRole('button', { name: tt('ui.workspace.layout_toggle_split') })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: tt('ui.workspace.layout_toggle_tabs') })).not.toBeInTheDocument();
   });
+
+  it('传 onSwapSide 时条尾渲染「换边」按钮，点击回调', () => {
+    const onSwapSide = vi.fn();
+    setup({ onSwapSide });
+    const btn = screen.getByRole('button', { name: tt('ui.workspace.swap_sidebar') });
+    expect(btn).toHaveTextContent(tt('ui.workspace.swap_sidebar_short'));
+    fireEvent.click(btn);
+    expect(onSwapSide).toHaveBeenCalledTimes(1);
+  });
+
+  it('未传 onSwapSide 时不渲染「换边」按钮（tool 变体不重复）', () => {
+    setup({ variant: 'tool' });
+    expect(screen.queryByRole('button', { name: tt('ui.workspace.swap_sidebar') })).not.toBeInTheDocument();
+  });
 });
