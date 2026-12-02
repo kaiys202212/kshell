@@ -177,7 +177,8 @@ beforeEach(() => {
     chats: [chat],
     chatPermissions: {},
     terminalBusy: {},
-    layout: { left: 288, right: 300, center: 480 },
+    layout: { session: 288, files: 300, center: 480 },
+    sidebarSide: 'sessions-left',
     layoutMode: 'tabs',
   });
 });
@@ -615,5 +616,25 @@ describe('WorkspaceTabView 恢复 pending 反馈', () => {
         (t) => t.tone === 'error' && t.title.includes(tt('ui.workspace.open_session_failed').split('{{')[0]),
       ),
     ).toBe(true);
+  });
+});
+
+describe('WorkspaceTabView 两侧面板位置', () => {
+  it('默认会话在左；切到 files-left 后文件面板在最左，且面板 DOM 节点被移动而非重建', () => {
+    render(<WorkspaceTabView tab={{ id: 'D:\\proj-a', name: 'proj-a' }} visible />);
+    const sessions = screen.getByLabelText(tt('ui.workspace.session_sidebar_aria'));
+    const files = screen.getByLabelText(tt('ui.workspace.right_panel_aria'));
+    const row = sessions.parentElement!;
+    expect(files.parentElement).toBe(row);
+    expect([...row.children].indexOf(sessions)).toBeLessThan([...row.children].indexOf(files));
+
+    act(() => useAppStore.getState().setSidebarSide('files-left'));
+
+    const sessionsAfter = screen.getByLabelText(tt('ui.workspace.session_sidebar_aria'));
+    const filesAfter = screen.getByLabelText(tt('ui.workspace.right_panel_aria'));
+    expect([...row.children].indexOf(filesAfter)).toBeLessThan([...row.children].indexOf(sessionsAfter));
+    // key 稳定 → React 只移动节点；会话列表/文件树状态不会被重建
+    expect(sessionsAfter).toBe(sessions);
+    expect(filesAfter).toBe(files);
   });
 });

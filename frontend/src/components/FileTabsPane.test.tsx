@@ -80,4 +80,15 @@ describe('FileTabsPane', () => {
     expect(screen.getByTestId('git-commit-diff')).toHaveTextContent('abcdef123456');
     expect(screen.queryByTestId('git-diff')).not.toBeInTheDocument();
   });
+
+  it('二级页签分组靠右（ml-auto），溢出时仍可横向滚动', () => {
+    const state = openPreview(emptyFileTabs(), 'D:\\proj\\a.ts');
+    render(
+      <FileTabsPane wsPath="D:\\proj" state={state} dirty={{}} onChange={() => {}} onDirty={() => {}} />,
+    );
+    const strip = screen.getByRole('tablist', { name: tt('ui.files.tabs_aria') });
+    expect(strip.className).toMatch(/overflow-x-auto/);
+    const group = screen.getByRole('tab', { name: /a\.ts/ }).parentElement!.parentElement!;
+    expect(group.className).toMatch(/ml-auto/);
+  });
 });

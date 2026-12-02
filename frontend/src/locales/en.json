@@ -590,6 +590,9 @@
         "split": "Split",
         "desc": "Split divides the center area: agent sessions on the left, files and terminals on the right. Applies globally; also togglable via the button on the tab bar."
       },
+      "sidebar_side": {
+        "toggle": "Swap the file panel and session list"
+      },
       "close_behavior": {
         "title": "Close behavior",
         "tray": "Minimize to tray",
@@ -1001,7 +1004,8 @@
       "exited_hint": "Session exited",
       "exited_code": "Session exited (code {{code}})",
       "drop_hint": "Release to insert the file path",
-      "ssh_label": "SSH"
+      "ssh_label": "SSH",
+      "rename_aria": "Rename terminal tab: {{label}}"
     },
     "git": {
       "read_failed": "Failed to read git: {{err}}",

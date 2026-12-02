@@ -3,7 +3,7 @@
 // 窗口控件走 Wails runtime：最小化 / 最大化切换 / 关闭；最大化图标靠
 // WindowIsMaximised + resize 事件（防抖）校正——Wails v2 不推窗口状态事件，
 // 用户用 Win+↑ 或贴边改变状态时只能靠尺寸变化间接发现。
-import { useCallback, useEffect, useMemo, useState, type MouseEvent as ReactMouseEvent } from 'react';
+import { useCallback, useEffect, useMemo, useState, type DragEvent, type MouseEvent as ReactMouseEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Quit,
@@ -22,6 +22,9 @@ import AgentActivityIcon from './AgentActivityIcon';
 // 工作区页签 max-w-48（~192px）加宽，避免长项目名几乎看不见
 const tabBase = `kshell-no-drag group ${TAB_BASE} h-7 max-w-48`;
 const tabActive = TAB_ACTIVE;
+
+/** 顶部项目页签拖动排序的私有 MIME：避免与文件树拖入等其他拖拽互相误触发 */
+export const PROJECT_TAB_MIME = 'application/x-kshell-project-tab';
 
 // 窗口控件按钮：Windows 习惯的热区，关闭键 hover 变危险色
 const controlBase =
@@ -103,11 +106,14 @@ interface Props {
   activeTabId: string | null;
   onSelectTab(id: string | null): void;
   onCloseTab(id: string): void;
+  /** 拖动页签排序：把 fromId 移到 toId 的位置（首页/设置不参与） */
+  onReorderTabs?(fromId: string, toId: string): void;
 }
 
-export default function TitleBar({ tabs, activeTabId, onSelectTab, onCloseTab }: Props) {
+export default function TitleBar({ tabs, activeTabId, onSelectTab, onCloseTab, onReorderTabs }: Props) {
   const { t: tr } = useTranslation();
   const [maximised, setMaximised] = useState(false);
+  const [draggingId, setDraggingId] = useState<string | null>(null);
   const chats = useAppStore((s) => s.chats);
   const terminals = useAppStore((s) => s.terminals);
   const chatPermissions = useAppStore((s) => s.chatPermissions);
@@ -166,6 +172,28 @@ export default function TitleBar({ tabs, activeTabId, onSelectTab, onCloseTab }:
     toggleMaximise();
   };
 
+  // 项目页签拖动排序：仅工作区页签参与，首页/设置固定不动
+  const onTabDragStart = (e: DragEvent, id: string) => {
+    if (!onReorderTabs) return;
+    e.dataTransfer.setData(PROJECT_TAB_MIME, id);
+    e.dataTransfer.effectAllowed = 'move';
+    setDraggingId(id);
+  };
+  const onTabDragEnd = () => setDraggingId(null);
+  const onTabDragOver = (e: DragEvent) => {
+    if ([...e.dataTransfer.types].includes(PROJECT_TAB_MIME)) {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+    }
+  };
+  const onTabDrop = (e: DragEvent, toId: string) => {
+    const fromId = e.dataTransfer.getData(PROJECT_TAB_MIME);
+    if (!fromId) return;
+    e.preventDefault();
+    if (fromId !== toId) onReorderTabs?.(fromId, toId);
+    setDraggingId(null);
+  };
+
   return (
     <header
       className="kshell-drag flex h-8 shrink-0 items-stretch border-b border-border bg-card pl-2"
@@ -198,7 +226,7 @@ export default function TitleBar({ tabs, activeTabId, onSelectTab, onCloseTab }:
           return (
             <div
               key={t.id}
-              className={cn(tabBase, active && tabActive)}
+              className={cn(tabBase, active && tabActive, draggingId === t.id && 'opacity-50')}
               // 整条页签可点（名称右侧的关闭钮间隙/留白此前点不动）
               onClick={() => onSelectTab(t.id)}
               onAuxClick={(e) => {
@@ -207,6 +235,11 @@ export default function TitleBar({ tabs, activeTabId, onSelectTab, onCloseTab }:
                   onCloseTab(t.id);
                 }
               }}
+              draggable={!!onReorderTabs}
+              onDragStart={(e) => onTabDragStart(e, t.id)}
+              onDragEnd={onTabDragEnd}
+              onDragOver={onTabDragOver}
+              onDrop={(e) => onTabDrop(e, t.id)}
             >
               {running ? <AgentActivityIcon activity="running" /> : null}
               <button className="kshell-no-drag min-w-0 truncate" title={t.id}>

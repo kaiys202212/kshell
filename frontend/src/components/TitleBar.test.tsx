@@ -4,7 +4,7 @@
 import '@testing-library/jest-dom/vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import TitleBar from './TitleBar';
+import TitleBar, { PROJECT_TAB_MIME } from './TitleBar';
 import { SETTINGS_TAB_ID, useAppStore } from '../state/store';
 import { tt } from '../test/i18n';
 
@@ -195,5 +195,43 @@ describe('TitleBar', () => {
     setup();
     const wrapper = screen.getByRole('button', { name: 'proj-a' }).closest('div.group')!;
     expect(wrapper.className).toMatch(/max-w-48/);
+  });
+
+  it('拖动项目页签排序：回调 onReorderTabs(from, to)', () => {
+    const onReorderTabs = vi.fn();
+    setup({ onReorderTabs });
+    const from = screen.getByRole('button', { name: 'proj-a' }).closest('div.group')!;
+    const to = screen.getByRole('button', { name: 'proj-b' }).closest('div.group')!;
+
+    fireEvent.dragStart(from, {
+      dataTransfer: { setData: vi.fn(), effectAllowed: 'move', types: [PROJECT_TAB_MIME] },
+    });
+    // jsdom 的 dataTransfer 在 dragStart/drop 之间不共享，手动在 drop 注入
+    fireEvent.drop(to, {
+      dataTransfer: {
+        types: [PROJECT_TAB_MIME],
+        getData: (mime: string) => (mime === PROJECT_TAB_MIME ? 'D:\\proj-a' : ''),
+      },
+    });
+
+    expect(onReorderTabs).toHaveBeenCalledWith('D:\\proj-a', 'D:\\proj-b');
+  });
+
+  it('拖动中源页签半透明；未传 onReorderTabs 时不可拖动', () => {
+    const onReorderTabs = vi.fn();
+    setup({ onReorderTabs });
+    const from = screen.getByRole('button', { name: 'proj-a' }).closest('div.group')!;
+    expect(from).toHaveAttribute('draggable', 'true');
+    fireEvent.dragStart(from, {
+      dataTransfer: { setData: vi.fn(), effectAllowed: 'move', types: [PROJECT_TAB_MIME] },
+    });
+    expect(from.className).toMatch(/opacity-50/);
+    fireEvent.dragEnd(from);
+    expect(from.className).not.toMatch(/opacity-50/);
+
+    cleanup();
+    setup();
+    const plain = screen.getByRole('button', { name: 'proj-a' }).closest('div.group')!;
+    expect(plain).toHaveAttribute('draggable', 'false');
   });
 });

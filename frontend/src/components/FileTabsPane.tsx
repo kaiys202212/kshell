@@ -47,50 +47,53 @@ export default function FileTabsPane({
         role="tablist"
         aria-label={tr('ui.files.tabs_aria')}
       >
-        {state.tabs.map((t) => {
-          const selected = state.activePath === t.path;
-          const label = fileTabLabel(t.path);
-          const isDirty = !!dirty[t.path];
-          return (
-            <div
-              key={t.path}
-              className={cn(subTabBase, selected && TAB_ACTIVE, t.preview && 'italic')}
-              data-preview={t.preview ? 'true' : 'false'}
-              data-dirty={isDirty ? 'true' : 'false'}
-              onClick={() => onChange({ ...state, activePath: t.path })}
-              onAuxClick={(e) => {
-                if (e.button === 1) {
-                  e.preventDefault();
-                  closeOne(t.path);
-                }
-              }}
-            >
-              <button
-                role="tab"
-                aria-selected={selected}
-                className="min-w-0 truncate text-xs"
-                title={t.path}
-              >
-                {isDirty ? '● ' : ''}
-                {label}
-              </button>
-              <button
-                className={cn(
-                  'ml-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-sm text-sm leading-none text-muted-foreground transition-opacity hover:bg-muted hover:text-foreground',
-                  selected ? 'opacity-70 hover:opacity-100' : 'opacity-0 group-hover:opacity-100',
-                )}
-                aria-label={tr('ui.files.close_tab', { label })}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  closeOne(t.path);
+        {/* 二级页签默认靠右：ml-auto 在有空余时贴右；页签多到溢出时自动回落到左侧可滚动 */}
+        <div className="ml-auto flex shrink-0 items-stretch">
+          {state.tabs.map((t) => {
+            const selected = state.activePath === t.path;
+            const label = fileTabLabel(t.path);
+            const isDirty = !!dirty[t.path];
+            return (
+              <div
+                key={t.path}
+                className={cn(subTabBase, selected && TAB_ACTIVE, t.preview && 'italic')}
+                data-preview={t.preview ? 'true' : 'false'}
+                data-dirty={isDirty ? 'true' : 'false'}
+                onClick={() => onChange({ ...state, activePath: t.path })}
+                onAuxClick={(e) => {
+                  if (e.button === 1) {
+                    e.preventDefault();
+                    closeOne(t.path);
+                  }
                 }}
               >
-                ×
-              </button>
-              {selected && <span className={TAB_UNDERLINE} />}
-            </div>
-          );
-        })}
+                <button
+                  role="tab"
+                  aria-selected={selected}
+                  className="min-w-0 truncate text-xs"
+                  title={t.path}
+                >
+                  {isDirty ? '● ' : ''}
+                  {label}
+                </button>
+                <button
+                  className={cn(
+                    'ml-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-sm text-sm leading-none text-muted-foreground transition-opacity hover:bg-muted hover:text-foreground',
+                    selected ? 'opacity-70 hover:opacity-100' : 'opacity-0 group-hover:opacity-100',
+                  )}
+                  aria-label={tr('ui.files.close_tab', { label })}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    closeOne(t.path);
+                  }}
+                >
+                  ×
+                </button>
+                {selected && <span className={TAB_UNDERLINE} />}
+              </div>
+            );
+          })}
+        </div>
       </div>
       <div className="min-h-0 flex-1 overflow-hidden p-3">
         {state.tabs.length === 0 && (

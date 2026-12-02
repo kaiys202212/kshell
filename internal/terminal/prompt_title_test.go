@@ -67,19 +67,9 @@ func TestWriteIgnoresOSCColorReplyForPromptTitle(t *testing.T) {
 	}
 }
 
-func TestWriteEnterIgnoresShellAndEscape(t *testing.T) {
+func TestWriteEnterIgnoresEscapeAndAppliesBackspace(t *testing.T) {
 	b := &stubBackend{}
 	m := NewManager(b, nil, nil)
-	info, err := m.Open("sh:1", Info{Kind: KindShell, Workspace: `D:\ws`, Title: "终端"}, Spec{Path: "cmd"}, 80, 24)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := m.Write(info.ID, []byte("dir\r")); err != nil {
-		t.Fatal(err)
-	}
-	if m.List()[0].Title != "终端" || m.List()[0].Prompted {
-		t.Fatalf("shell should stay: %+v", m.List()[0])
-	}
 
 	agent, err := m.Open("new:2", Info{Kind: KindNew, Title: "占位", Workspace: `D:\ws`}, Spec{Path: "claude"}, 80, 24)
 	if err != nil {
@@ -89,7 +79,7 @@ func TestWriteEnterIgnoresShellAndEscape(t *testing.T) {
 	if err := m.Write(agent.ID, []byte("\x1b[A修复\x7f好\r")); err != nil {
 		t.Fatal(err)
 	}
-	if got := m.List()[1].Title; got != "修好" {
+	if got := m.List()[0].Title; got != "修好" {
 		t.Fatalf("title = %q", got)
 	}
 }
@@ -149,5 +139,41 @@ func TestPrepareSpecSkipsNonAgentKinds(t *testing.T) {
 				t.Fatalf("kind=%s 不应注入, args = %#v", c.kind, got)
 			}
 		})
+	}
+}
+
+func TestWriteEnterSetsPromptTitleForShellAndSSH(t *testing.T) {
+	for _, kind := range []string{KindShell, KindSSH} {
+		t.Run(kind, func(t *testing.T) {
+			b := &stubBackend{}
+			m := NewManager(b, nil, nil)
+			info, err := m.Open("k:"+kind, Info{Kind: kind, Workspace: `D:\ws`, Title: "终端"}, Spec{Path: "sh"}, 80, 24)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := m.Write(info.ID, []byte("npm run dev\r")); err != nil {
+				t.Fatal(err)
+			}
+			got := m.List()[0]
+			if got.Title != "npm run dev" || !got.Prompted {
+				t.Fatalf("%s 首条命令应成为标题: %+v", kind, got)
+			}
+		})
+	}
+}
+
+func TestWriteDoesNotRetitleRestoredSession(t *testing.T) {
+	b := &stubBackend{}
+	m := NewManager(b, nil, nil)
+	info, err := m.Open("session:s1", Info{Kind: KindSession, SessionID: "s1", Title: "旧会话"}, Spec{Path: "claude"}, 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Write(info.ID, []byte("另一句\r")); err != nil {
+		t.Fatal(err)
+	}
+	got := m.List()[0]
+	if got.Title != "旧会话" || got.Prompted {
+		t.Fatalf("恢复会话不应改标题: %+v", got)
 	}
 }
