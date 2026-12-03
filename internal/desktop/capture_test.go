@@ -21,16 +21,29 @@ import (
 
 // fakeCapturer 返回固定帧，避免测试触碰真实屏幕。
 type fakeCapturer struct {
-	monitors       []capture.Monitor
-	pos            image.Point
-	err            error // Monitors/CursorPosition 失败
-	captureErr     error // 仅抓帧失败（录制丢帧路径用）
-	captureEntered chan struct{}
-	captureRelease chan struct{}
-	captureRect    chan capture.Rect // 记录抓帧矩形（缓冲 1，非阻塞）
+	monitors        []capture.Monitor
+	pos             image.Point
+	err             error // Monitors/CursorPosition 失败
+	captureErr      error // 仅抓帧失败（录制丢帧路径用）
+	monitorsEntered chan struct{}
+	monitorsRelease chan struct{}
+	captureEntered  chan struct{}
+	captureRelease  chan struct{}
+	captureRect     chan capture.Rect // 记录抓帧矩形（缓冲 1，非阻塞）
 }
 
 func (f fakeCapturer) Monitors() ([]capture.Monitor, error) {
+	if f.monitorsEntered != nil {
+		// 非阻塞重入保护：测试里同一 fake 可能被多次调用（如取消后重试）。
+		select {
+		case <-f.monitorsEntered:
+		default:
+			close(f.monitorsEntered)
+		}
+	}
+	if f.monitorsRelease != nil {
+		<-f.monitorsRelease
+	}
 	if f.err != nil {
 		return nil, f.err
 	}
@@ -364,90 +377,120 @@ func TestCaptureDirPrefersConfiguredOutput(t *testing.T) {
 	}
 }
 
-func TestCaptureScreenshotRegionEntersEditingWithoutArtifacts(t *testing.T) {
+func TestCaptureScreenshotRegionEntersOverlayWithoutArtifacts(t *testing.T) {
 	dir := t.TempDir()
 	rectCh := make(chan capture.Rect, 1)
 	var bundle ClipboardBundle
 	var toasts []string
 	stubCapture(t, fakeCapturer{monitors: monPrimary(), pos: image.Pt(5, 5), captureRect: rectCh}, &bundle, &toasts)
+	win := stubEditorSeams(t)
 	a, events, mu := captureTestApp(t, dir)
-
-	want := capture.Rect{X: -640, Y: 120, W: 320, H: 200}
-	origSel := captureSelectRegion
-	captureSelectRegion = func(ctx context.Context, initial capture.Rect, hint string) (capture.Rect, bool, error) {
-		return want, true, nil
-	}
-	t.Cleanup(func() { captureSelectRegion = origSel })
 
 	if err := a.CaptureScreenshotRegion(); err != nil {
 		t.Fatalf("CaptureScreenshotRegion: %v", err)
 	}
-	waitState(t, a, CaptureStateEditing, 3*time.Second)
+	waitState(t, a, CaptureStateOverlay, 3*time.Second)
 
+	// 浮层方案先抓整虚拟屏快照，截图内容由前端圈选后回传。
+	want := capture.UnionMonitors(monPrimary())
 	select {
 	case got := <-rectCh:
 		if got != want {
-			t.Fatalf("抓帧矩形 = %+v, want %+v", got, want)
+			t.Fatalf("抓帧矩形 = %+v, want 虚拟屏 %+v", got, want)
 		}
 	default:
 		t.Fatal("未调用 Capture")
 	}
 
-	// 编辑器确认前：不落盘、不写剪贴板、不弹 toast、不发 capture:done。
+	// 浮层确认前：不落盘、不写剪贴板、不弹 toast、不发 capture:done。
 	if len(bundle.PNG) != 0 || len(bundle.DIB) != 0 {
-		t.Fatal("进入编辑前不得写剪贴板")
+		t.Fatal("进入浮层前不得写剪贴板")
 	}
 	if len(toasts) != 0 {
-		t.Fatalf("进入编辑前不得弹 toast: %v", toasts)
+		t.Fatalf("进入浮层前不得弹 toast: %v", toasts)
 	}
 	files, _ := os.ReadDir(dir)
 	for _, f := range files {
 		if strings.HasSuffix(f.Name(), ".png") {
-			t.Fatalf("进入编辑前不得落盘: %s", f.Name())
+			t.Fatalf("进入浮层前不得落盘: %s", f.Name())
 		}
 	}
 	a.captureMu.Lock()
-	p := a.pendingShot
+	p := a.pendingOverlay
 	a.captureMu.Unlock()
 	if p == nil {
-		t.Fatal("应保留待编辑截图")
+		t.Fatal("应保留待确认快照")
 	}
-	if p.width != 320 || p.height != 200 {
-		t.Fatalf("pending 尺寸 = %dx%d, want 320x200", p.width, p.height)
+	if p.width != want.W || p.height != want.H {
+		t.Fatalf("pending 尺寸 = %dx%d, want %dx%d", p.width, p.height, want.W, want.H)
+	}
+	if win.opened != 1 {
+		t.Fatalf("应打开原生浮层窗口一次: %d", win.opened)
+	}
+	if win.showed != 0 {
+		t.Fatalf("前端未就绪前浮层不得显示: %d", win.showed)
+	}
+	var overlayEvents int
+	for _, n := range win.dispatched {
+		if n == "capture:overlay" {
+			overlayEvents++
+		}
+	}
+	if overlayEvents != 1 {
+		t.Fatalf("原生窗应收到 capture:overlay 一次, got %d (%v)", overlayEvents, win.dispatched)
 	}
 	mu.Lock()
-	var editCount, doneCount int
+	var doneCount int
 	for _, e := range *events {
-		switch e {
-		case "capture:edit":
-			editCount++
-		case "capture:done":
+		if e == "capture:done" {
 			doneCount++
 		}
 	}
 	mu.Unlock()
-	if editCount != 1 || doneCount != 0 {
-		t.Fatalf("事件 capture:edit=%d capture:done=%d, want 1/0", editCount, doneCount)
+	if doneCount != 0 {
+		t.Fatalf("浮层确认前不得有 capture:done, got %d", doneCount)
 	}
+	// 收尾：丢弃 pending 并关闭浮层，避免遗留状态串扰后续用例。
+	_ = a.CancelScreenshotOverlay(p.seq)
 }
 
+// 框选阶段（尚未提交抓图）取消：不抓帧、不开浮层、不产生任何产物。
 func TestCaptureScreenshotRegionCancelNoCapture(t *testing.T) {
 	dir := t.TempDir()
 	rectCh := make(chan capture.Rect, 1)
 	var bundle ClipboardBundle
 	var toasts []string
-	stubCapture(t, fakeCapturer{monitors: monPrimary(), pos: image.Pt(5, 5), captureRect: rectCh}, &bundle, &toasts)
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	stubCapture(t, fakeCapturer{
+		monitors:        monPrimary(),
+		pos:             image.Pt(5, 5),
+		captureRect:     rectCh,
+		monitorsEntered: entered,
+		monitorsRelease: release,
+	}, &bundle, &toasts)
+	stubEditorSeams(t)
 	a, events, mu := captureTestApp(t, dir)
-
-	origSel := captureSelectRegion
-	captureSelectRegion = func(ctx context.Context, initial capture.Rect, hint string) (capture.Rect, bool, error) {
-		return capture.Rect{}, false, nil
-	}
-	t.Cleanup(func() { captureSelectRegion = origSel })
 
 	if err := a.CaptureScreenshotRegion(); err != nil {
 		t.Fatalf("CaptureScreenshotRegion: %v", err)
 	}
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		close(release)
+		t.Fatal("截图未进入显示器枚举")
+	}
+	// 枚举期间仍处于 selecting，取消后提交必须失败。
+	if got := a.currentCaptureState(); got != CaptureStateSelecting {
+		close(release)
+		t.Fatalf("取消前状态 = %s, want selecting", got)
+	}
+	if err := a.CancelCaptureSelection(); err != nil {
+		close(release)
+		t.Fatalf("CancelCaptureSelection: %v", err)
+	}
+	close(release)
 	waitState(t, a, CaptureStateIdle, 3*time.Second)
 
 	select {
@@ -492,13 +535,8 @@ func TestCaptureScreenshotRegionEmitsCapturingBeforeFrame(t *testing.T) {
 		captureEntered: entered,
 		captureRelease: release,
 	}, nil, nil)
+	stubEditorSeams(t)
 	a, _, _ := captureTestApp(t, t.TempDir())
-
-	origSel := captureSelectRegion
-	captureSelectRegion = func(ctx context.Context, initial capture.Rect, hint string) (capture.Rect, bool, error) {
-		return capture.Rect{X: 0, Y: 0, W: 10, H: 10}, true, nil
-	}
-	t.Cleanup(func() { captureSelectRegion = origSel })
 
 	status := make(chan CaptureSettingsView, 1)
 	a.opts.Emit = func(name string, data ...any) {
@@ -526,23 +564,24 @@ func TestCaptureScreenshotRegionEmitsCapturingBeforeFrame(t *testing.T) {
 	case <-status:
 	case <-time.After(500 * time.Millisecond):
 		close(release)
-		waitState(t, a, CaptureStateEditing, 2*time.Second)
 		t.Fatal("抓帧已阻塞，但未先收到 capturing 状态事件")
 	}
 	close(release)
-	waitState(t, a, CaptureStateEditing, 2*time.Second)
+	waitState(t, a, CaptureStateOverlay, 2*time.Second)
+
+	a.captureMu.Lock()
+	p := a.pendingOverlay
+	a.captureMu.Unlock()
+	if p == nil {
+		t.Fatal("抓帧成功后应保留快照进入浮层")
+	}
+	_ = a.CancelScreenshotOverlay(p.seq)
 }
 
 func TestCaptureScreenshotRegionRealErrorReportsAndIdle(t *testing.T) {
 	dir := t.TempDir()
-	stubCapture(t, fakeCapturer{monitors: monPrimary(), pos: image.Pt(5, 5)}, nil, nil)
+	stubCapture(t, fakeCapturer{err: errors.New("monitors boom")}, nil, nil)
 	a, _, _ := captureTestApp(t, dir)
-
-	origSel := captureSelectRegion
-	captureSelectRegion = func(ctx context.Context, initial capture.Rect, hint string) (capture.Rect, bool, error) {
-		return capture.Rect{}, false, errors.New("selector boom")
-	}
-	t.Cleanup(func() { captureSelectRegion = origSel })
 
 	var errCount, doneCount int
 	a.opts.Emit = func(name string, data ...any) {
@@ -577,12 +616,6 @@ func TestCaptureScreenshotRegionCaptureFailureReportsAndIdle(t *testing.T) {
 	}, nil, nil)
 	a, _, _ := captureTestApp(t, dir)
 
-	origSel := captureSelectRegion
-	captureSelectRegion = func(ctx context.Context, initial capture.Rect, hint string) (capture.Rect, bool, error) {
-		return capture.Rect{X: 0, Y: 0, W: 10, H: 10}, true, nil
-	}
-	t.Cleanup(func() { captureSelectRegion = origSel })
-
 	var errCount, doneCount int
 	a.opts.Emit = func(name string, data ...any) {
 		switch name {
@@ -605,29 +638,35 @@ func TestCaptureScreenshotRegionCaptureFailureReportsAndIdle(t *testing.T) {
 	}
 }
 
-// context.Canceled 走取消语义：selector 内主动取消、以 ctx.Err() 返回后，
-// 不得抓帧/落盘/剪贴板/toast/error/done，状态回到 idle。
+// 关闭应用时正处于框选：abortCaptureOnShutdown 取消会话，不得抓帧/落盘/
+// 剪贴板/toast/error/done，状态回到 idle。
 func TestCaptureScreenshotRegionContextCanceledNoArtifacts(t *testing.T) {
 	dir := t.TempDir()
 	rectCh := make(chan capture.Rect, 1)
 	var bundle ClipboardBundle
 	var toasts []string
-	stubCapture(t, fakeCapturer{monitors: monPrimary(), pos: image.Pt(5, 5), captureRect: rectCh}, &bundle, &toasts)
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	stubCapture(t, fakeCapturer{
+		monitors:        monPrimary(),
+		pos:             image.Pt(5, 5),
+		captureRect:     rectCh,
+		monitorsEntered: entered,
+		monitorsRelease: release,
+	}, &bundle, &toasts)
 	a, events, mu := captureTestApp(t, dir)
-
-	origSel := captureSelectRegion
-	captureSelectRegion = func(ctx context.Context, initial capture.Rect, hint string) (capture.Rect, bool, error) {
-		if err := a.CancelCaptureSelection(); err != nil {
-			return capture.Rect{}, false, err
-		}
-		<-ctx.Done()
-		return capture.Rect{}, false, ctx.Err()
-	}
-	t.Cleanup(func() { captureSelectRegion = origSel })
 
 	if err := a.CaptureScreenshotRegion(); err != nil {
 		t.Fatalf("CaptureScreenshotRegion: %v", err)
 	}
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		close(release)
+		t.Fatal("截图未进入显示器枚举")
+	}
+	a.abortCaptureOnShutdown()
+	close(release)
 	waitState(t, a, CaptureStateIdle, 3*time.Second)
 
 	select {
@@ -780,28 +819,41 @@ func TestScreenshotOldSelectionCannotResetNewSession(t *testing.T) {
 }
 
 // runHotkeyCancelSelecting 在框选中途调用截图热键，断言只触发取消、无错误/通知/
-// 新会话。gif=true 走 GIF 框选入口，否则走截图框选入口——两者同为 selecting 态。
+// 新会话。gif=true 走 GIF 框选入口（selector 阻塞），否则走截图入口（显示器枚举
+// 阻塞，此时仍在 selecting）——两者同为 selecting 态。
 func runHotkeyCancelSelecting(t *testing.T, gif bool) {
 	t.Helper()
 	dir := t.TempDir()
-	stubRecordDeps(t, nil, false, &fakeStopBar{}, &fakeRegionBorder{})
 
-	var selectCalls int32
 	entered := make(chan struct{})
-	selectorRelease := make(chan struct{})
+	release := make(chan struct{})
 	var releaseOnce sync.Once
-	origSel := captureSelectRegion
-	captureSelectRegion = func(ctx context.Context, initial capture.Rect, hint string) (capture.Rect, bool, error) {
-		if atomic.AddInt32(&selectCalls, 1) == 1 {
-			close(entered)
-		}
-		<-ctx.Done()
-		releaseOnce.Do(func() { close(selectorRelease) })
-		return capture.Rect{}, false, ctx.Err()
-	}
-	t.Cleanup(func() { captureSelectRegion = origSel })
+	releaseAll := func() { releaseOnce.Do(func() { close(release) }) }
 
-	a := recordTestApp(t, dir)
+	var a *App
+	var selectCalls int32
+	if gif {
+		stubRecordDeps(t, nil, false, &fakeStopBar{}, &fakeRegionBorder{})
+		origSel := captureSelectRegion
+		captureSelectRegion = func(ctx context.Context, initial capture.Rect, hint string) (capture.Rect, bool, error) {
+			if atomic.AddInt32(&selectCalls, 1) == 1 {
+				close(entered)
+			}
+			<-ctx.Done()
+			return capture.Rect{}, false, ctx.Err()
+		}
+		t.Cleanup(func() { captureSelectRegion = origSel })
+		a = recordTestApp(t, dir)
+	} else {
+		stubCapture(t, fakeCapturer{
+			monitors:        monPrimary(),
+			pos:             image.Pt(5, 5),
+			monitorsEntered: entered,
+			monitorsRelease: release,
+		}, nil, nil)
+		a = recordTestApp(t, dir)
+	}
+
 	var errCount, toastCount int
 	a.opts.Emit = func(name string, data ...any) {
 		if name == "capture:error" {
@@ -827,24 +879,22 @@ func runHotkeyCancelSelecting(t *testing.T, gif bool) {
 	select {
 	case <-entered:
 	case <-time.After(2 * time.Second):
+		releaseAll()
 		t.Fatal("未进入框选")
 	}
 	if got := a.currentCaptureState(); got != CaptureStateSelecting {
+		releaseAll()
 		t.Fatalf("框选状态 = %s, want selecting", got)
 	}
 
 	a.onScreenshotHotkey()
-
-	select {
-	case <-selectorRelease:
-	case <-time.After(2 * time.Second):
-		_ = a.CancelCaptureSelection()
-		t.Fatal("selecting 时截图热键未取消当前框选")
-	}
+	releaseAll()
 	waitState(t, a, CaptureStateIdle, 2*time.Second)
 
-	if got := atomic.LoadInt32(&selectCalls); got != 1 {
-		t.Fatalf("热键不应启动新框选：selector 调用 = %d, want 1", got)
+	if gif {
+		if got := atomic.LoadInt32(&selectCalls); got != 1 {
+			t.Fatalf("热键不应启动新框选：selector 调用 = %d, want 1", got)
+		}
 	}
 	if errCount != 0 {
 		t.Fatalf("selecting 时热键应静默取消，不应 capture:error（got %d）", errCount)
@@ -883,51 +933,49 @@ func TestScreenshotSnapshotHiddenReflectsHideWindowConfig(t *testing.T) {
 			windowHide = func(context.Context) {}
 			windowMaximise = func(context.Context) {}
 
-			origSel := captureSelectRegion
-			captureSelectRegion = func(context.Context, capture.Rect, string) (capture.Rect, bool, error) {
-				return capture.Rect{X: 0, Y: 0, W: 10, H: 10}, true, nil
-			}
-			t.Cleanup(func() { captureSelectRegion = origSel })
-
 			if err := a.CaptureScreenshotRegion(); err != nil {
 				t.Fatalf("CaptureScreenshotRegion: %v", err)
 			}
-			waitState(t, a, CaptureStateEditing, 3*time.Second)
+			waitState(t, a, CaptureStateOverlay, 3*time.Second)
 
 			a.mu.Lock()
 			snap := a.editorWindow
 			a.mu.Unlock()
 			if snap == nil {
-				t.Fatal("成功进入编辑态后应记录窗口快照")
+				t.Fatal("成功进入浮层后应记录窗口快照")
 			}
 			if snap.hidden != tc.wantHidden {
 				t.Fatalf("快照 hidden=%v want %v（hide_window=%v）", snap.hidden, tc.wantHidden, tc.hideWindow)
 			}
+			if !snap.overlay {
+				t.Fatal("截图浮层快照应标记 overlay（退出时不记忆位置）")
+			}
 
 			a.captureMu.Lock()
 			var seq uint64
-			if a.pendingShot != nil {
-				seq = a.pendingShot.seq
+			if a.pendingOverlay != nil {
+				seq = a.pendingOverlay.seq
 			}
 			a.captureMu.Unlock()
 			if seq != 0 {
-				_ = a.CancelScreenshotEdit(seq)
+				_ = a.CancelScreenshotOverlay(seq)
 			}
 		})
 	}
 }
 
-// 成功/异常/取消路径都必须先恢复主窗（windowShow）再推送最终 idle；
+// 取消/异常路径都必须先恢复主窗（windowShow）再推送最终 idle；
 // 之前成功路径在 defer 前 setIdle，窄竞态下新会话可抢 idle 后被旧 restore 显示窗口。
+// 成功路径进入浮层后由前端就绪握手显示原生窗（见 TestScreenshotFlowWaitsForEditorReadyBeforeShow），
+// 不再在此恢复主窗。
 func TestCaptureScreenshotRegionRestoresWindowBeforeIdle(t *testing.T) {
 	cases := []struct {
 		name       string
-		selectOK   bool
 		captureErr error
+		cancel     bool
 	}{
-		{"success", true, nil},
-		{"cancel", false, nil},
-		{"capture_error", true, errors.New("capture boom")},
+		{"cancel_before_commit", nil, true},
+		{"capture_error", errors.New("capture boom"), false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -938,11 +986,6 @@ func TestCaptureScreenshotRegionRestoresWindowBeforeIdle(t *testing.T) {
 			a.opts.Config.Capture.HideWindow = true
 			a.setWindowHidden(false)
 
-			// 区域截图成功后停在 editing（等待编辑器确认），失败/取消回 idle。
-			finalState := CaptureStateIdle
-			if tc.selectOK && tc.captureErr == nil {
-				finalState = CaptureStateEditing
-			}
 			var orderMu sync.Mutex
 			var order []string
 			showCh := make(chan struct{})
@@ -967,7 +1010,7 @@ func TestCaptureScreenshotRegionRestoresWindowBeforeIdle(t *testing.T) {
 					return
 				}
 				view, ok := data[0].(CaptureSettingsView)
-				if !ok || view.State != finalState {
+				if !ok || view.State != CaptureStateIdle {
 					return
 				}
 				orderMu.Lock()
@@ -976,17 +1019,34 @@ func TestCaptureScreenshotRegionRestoresWindowBeforeIdle(t *testing.T) {
 				onceIdle.Do(func() { close(idleCh) })
 			}
 
-			origSel := captureSelectRegion
-			captureSelectRegion = func(ctx context.Context, initial capture.Rect, hint string) (capture.Rect, bool, error) {
-				if !tc.selectOK {
-					return capture.Rect{}, false, nil
+			if tc.cancel {
+				seamEntered := make(chan struct{})
+				seamRelease := make(chan struct{})
+				origHook := screenshotCommitHook
+				screenshotCommitHook = func() {
+					close(seamEntered)
+					<-seamRelease
 				}
-				return capture.Rect{X: 0, Y: 0, W: 10, H: 10}, true, nil
-			}
-			t.Cleanup(func() { captureSelectRegion = origSel })
+				t.Cleanup(func() { screenshotCommitHook = origHook })
 
-			if err := a.CaptureScreenshotRegion(); err != nil {
-				t.Fatalf("CaptureScreenshotRegion: %v", err)
+				if err := a.CaptureScreenshotRegion(); err != nil {
+					t.Fatalf("CaptureScreenshotRegion: %v", err)
+				}
+				select {
+				case <-seamEntered:
+				case <-time.After(2 * time.Second):
+					close(seamRelease)
+					t.Fatal("未进入提交前 seam")
+				}
+				if err := a.CancelCaptureSelection(); err != nil {
+					close(seamRelease)
+					t.Fatalf("CancelCaptureSelection: %v", err)
+				}
+				close(seamRelease)
+			} else {
+				if err := a.CaptureScreenshotRegion(); err != nil {
+					t.Fatalf("CaptureScreenshotRegion: %v", err)
+				}
 			}
 			select {
 			case <-showCh:
@@ -1246,7 +1306,7 @@ func TestPushRecentCaptureBounded(t *testing.T) {
 	}
 }
 
-// 截图成功进入原生独立窗后必须保持隐藏：主窗全程不被显示/缩放，直到前端编辑器
+// 截图成功进入原生全屏浮层后必须保持隐藏：主窗全程不被显示/缩放，直到前端浮层
 // 挂载完成调 CaptureEditorReady 才显示「原生窗」——主窗始终不受影响（消除闪缩）。
 func TestScreenshotFlowWaitsForEditorReadyBeforeShow(t *testing.T) {
 	dir := t.TempDir()
@@ -1264,16 +1324,20 @@ func TestScreenshotFlowWaitsForEditorReadyBeforeShow(t *testing.T) {
 	windowHide = func(context.Context) {}
 	windowMaximise = func(context.Context) {}
 
-	origSel := captureSelectRegion
-	captureSelectRegion = func(context.Context, capture.Rect, string) (capture.Rect, bool, error) {
-		return capture.Rect{X: 0, Y: 0, W: 10, H: 10}, true, nil
-	}
-	t.Cleanup(func() { captureSelectRegion = origSel })
-
 	if err := a.CaptureScreenshotRegion(); err != nil {
 		t.Fatalf("CaptureScreenshotRegion: %v", err)
 	}
-	waitState(t, a, CaptureStateEditing, 3*time.Second)
+	waitState(t, a, CaptureStateOverlay, 3*time.Second)
+
+	a.mu.Lock()
+	snap := a.editorWindow
+	a.mu.Unlock()
+	if snap == nil || !snap.overlay {
+		t.Fatalf("应记录整屏浮层快照: %+v", snap)
+	}
+	if fake.rect != (editorRect{X: 0, Y: 0, W: 1920, H: 1080}) {
+		t.Fatalf("浮层几何应为整虚拟屏: %+v", fake.rect)
+	}
 
 	mu.Lock()
 	if shows != 0 {
@@ -1282,7 +1346,7 @@ func TestScreenshotFlowWaitsForEditorReadyBeforeShow(t *testing.T) {
 	}
 	mu.Unlock()
 	if fake.opened != 1 {
-		t.Fatalf("进入编辑应打开原生窗口: %d", fake.opened)
+		t.Fatalf("进入浮层应打开原生窗口: %d", fake.opened)
 	}
 	if fake.showed != 0 {
 		t.Fatalf("ready 前原生窗不得显示: %d", fake.showed)
@@ -1301,12 +1365,12 @@ func TestScreenshotFlowWaitsForEditorReadyBeforeShow(t *testing.T) {
 
 	a.captureMu.Lock()
 	var seq uint64
-	if a.pendingShot != nil {
-		seq = a.pendingShot.seq
+	if a.pendingOverlay != nil {
+		seq = a.pendingOverlay.seq
 	}
 	a.captureMu.Unlock()
 	if seq != 0 {
-		_ = a.CancelScreenshotEdit(seq)
+		_ = a.CancelScreenshotOverlay(seq)
 	}
 	// 取消预览（非 attach）：原生窗关闭，主窗全程未显示、未缩放。
 	if fake.closed != 1 {

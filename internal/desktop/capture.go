@@ -24,9 +24,10 @@ const (
 	CaptureStateSelecting  = "selecting"
 	CaptureStateRecording  = "recording"
 	CaptureStateFinalizing = "finalizing"
-	// CaptureStateEditing：截图已抓到但未确认，等待编辑器的 Get/Commit/Cancel。
+	// CaptureStateOverlay：全屏快照已抓到、浮层待确认，等待
+	// GetScreenshotOverlay/CommitScreenshotOverlay/CancelScreenshotOverlay。
 	// 此状态下不落盘、不写剪贴板，也没有任何产物路径。
-	CaptureStateEditing = "editing"
+	CaptureStateOverlay = "overlay"
 	// CaptureStateGifPreview：录制已落盘，主窗改造为预览浮窗，等待用户选择
 	// 添加到输入框 / 仅复制 / 关闭。此状态下剪贴板尚未写入。
 	CaptureStateGifPreview = "gifpreview"
@@ -37,23 +38,25 @@ const (
 const (
 	DeliverAttach = "attach"
 	DeliverCopy   = "copy"
+	// DeliverSave 只落盘到输出目录（仍写剪贴板），不触发主窗显示。
+	DeliverSave = "save"
 )
 
 // validDeliver 校验去向取值（空值用于整屏直出等无预览场景，不在此列）。
 func validDeliver(deliver string) bool {
-	return deliver == DeliverAttach || deliver == DeliverCopy
+	return deliver == DeliverAttach || deliver == DeliverCopy || deliver == DeliverSave
 }
-
 
 // 抓取相关稳定错误 key（前端 translateBackend 翻译）。
 var (
 	errCaptureDisabled          = errors.New("err.capture.disabled")
 	errCaptureBusy              = errors.New("err.capture.busy")
 	errCaptureResultUnavailable = errors.New("err.capture.result_unavailable")
-	// 编辑器相关：pending 已失效（被新截图覆盖/已取消）或提交内容非法。
-	errCaptureEditExpired      = errors.New("err.capture.edit_expired")
-	errCaptureEditInvalidImage = errors.New("err.capture.edit_invalid_image")
-	// deliver 取值非法（前端只应发 attach/copy）。
+	// 浮层相关：pending 已失效（被新截图覆盖/已取消）或提交内容非法。
+	// key 沿用 edit_* 以复用既有本地化文案。
+	errCaptureOverlayExpired      = errors.New("err.capture.edit_expired")
+	errCaptureOverlayInvalidImage = errors.New("err.capture.edit_invalid_image")
+	// deliver 取值非法（前端只应发 attach/copy/save）。
 	errCaptureDeliverInvalid = errors.New("err.capture.deliver_invalid")
 )
 
@@ -522,12 +525,12 @@ func (a *App) onScreenshotHotkey() {
 	case CaptureStateSelecting:
 		_ = a.CancelCaptureSelection()
 		return
-	case CaptureStateEditing:
-		// 编辑器里的标注还没确认，按热键视为「重新截一张」：丢弃当前待编辑图
-		// 再进框选，与「框选中再按热键=取消」的语义保持一致。
-		a.discardPendingEdit("截图热键")
+	case CaptureStateOverlay:
+		// 浮层里的标注还没确认，按热键视为「重新截一张」：丢弃当前待确认快照
+		// 再进新流程，与「抓取中再按热键=取消」的语义保持一致。
+		a.discardPendingOverlay("截图热键")
 	case CaptureStateGifPreview:
-		// GIF 预览中按截图热键：丢弃当前预览并重新框选（与 editing 一致）。
+		// GIF 预览中按截图热键：丢弃当前预览并重新框选（与 overlay 一致）。
 		a.discardGifPreview("截图热键")
 	}
 	if err := a.CaptureScreenshotRegion(); err != nil {
@@ -536,21 +539,7 @@ func (a *App) onScreenshotHotkey() {
 	}
 }
 
-// discardPendingEdit 丢弃待编辑截图并回 idle（不发结果事件、不弹通知）。
-func (a *App) discardPendingEdit(reason string) {
-	a.captureMu.Lock()
-	p := a.pendingShot
-	if p == nil || a.captureState != CaptureStateEditing {
-		a.captureMu.Unlock()
-		return
-	}
-	a.pendingShot = nil
-	a.captureState = CaptureStateIdle
-	a.captureMu.Unlock()
-	log.Printf("%s：丢弃未确认的截图 seq=%d", reason, p.seq)
-	a.exitCaptureEditorWindow()
-	a.emitCaptureStatus()
-}
+// discardPendingOverlay 已移到 capture_overlay.go（随 pending 单槽一起维护）。
 
 // reportCaptureError 统一失败出口：日志 + 状态事件 + 系统通知。
 func (a *App) reportCaptureError(kind string, err error) {

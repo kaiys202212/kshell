@@ -405,25 +405,31 @@
   "ui": {
     "capture": {
       "editor": {
-        "title": "截图编辑",
+        "preview_title": "录制预览",
+        "preview_close": "关闭",
+        "copy": "仅复制到剪贴板",
+        "attach": "添加到输入框"
+      },
+      "overlay": {
+        "title": "截图",
+        "select": "选择/移动",
         "rect": "矩形",
         "arrow": "箭头",
         "pen": "画笔",
         "text": "文字",
-        "mosaic": "马赛克",
         "undo": "撤销",
         "redo": "重做",
         "cancel": "取消",
-        "done": "完成",
         "color": "颜色",
         "width_thin": "细线",
         "width_medium": "中线",
         "width_thick": "粗线",
         "text_placeholder": "输入文字…",
-        "copy": "仅复制到剪贴板",
+        "hint": "拖动选择区域 · Esc 退出",
+        "copy": "复制到剪贴板",
         "attach": "添加到输入框",
-        "preview_title": "录制预览",
-        "preview_close": "关闭"
+        "attach_short": "添加",
+        "save": "保存到文件"
       }
     },
     "toolsync": {

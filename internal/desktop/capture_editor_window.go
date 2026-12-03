@@ -17,13 +17,16 @@ type imgPoint struct{ X, Y int }
 // editorRect 是浮窗目标矩形（虚拟屏绝对物理像素）。
 type editorRect struct{ X, Y, W, H int }
 
-// captureWindowSnapshot 记录进入编辑器前的语义状态。原生独立窗方案下主窗全程不被
+// captureWindowSnapshot 记录进入浮层前的语义状态。原生独立窗方案下主窗全程不被
 // 移动/缩放/显隐，快照只剩「收尾后是否把主窗带到前台」一个用途：attach 强制显示、
-// copy/关闭保持现状由调用方决定；overlay 回退路径仍按 hidden 恢复主窗可见性。
+// copy/save/关闭保持现状由调用方决定；overlay 回退路径仍按 hidden 恢复主窗可见性。
 type captureWindowSnapshot struct {
 	// hidden 是 overlay 回退路径的收尾可见性（原生路径不使用）：为 true 表示收尾
 	// 后保持隐藏。原生路径完全不碰主窗，故该字段只对 overlay 回退有意义。
 	hidden bool
+	// overlay 表示本窗口是「全屏快照浮层」（而非 GIF 预览小窗）：收尾不记忆
+	// 窗口位置（每次都要覆盖整个虚拟屏）。
+	overlay bool
 }
 
 // 主窗最小尺寸（对齐 main.go 的 MinWidth/MinHeight）。
@@ -118,9 +121,9 @@ func (a *App) failCaptureWindowHandshake() {
 	a.captureMu.Lock()
 	reset := false
 	switch a.captureState {
-	case CaptureStateEditing:
-		if a.pendingShot != nil {
-			a.pendingShot = nil
+	case CaptureStateOverlay:
+		if a.pendingOverlay != nil {
+			a.pendingOverlay = nil
 			reset = true
 		}
 	case CaptureStateGifPreview:
@@ -262,10 +265,11 @@ func (a *App) captureWindowState() captureWindowSnapshot {
 	return captureWindowSnapshot{hidden: hidden}
 }
 
-// enterCaptureEditorWindow 为本次截图/GIF 预览打开一个「原生独立窗口」。
-// 主窗全程不移动、不缩放、不改显隐——只有收尾 attach 才经 exitCaptureEditorWindow-
-// WithVisibility 把主窗带回前台。返回 false 表示原生窗口不可用（非 Windows / WebView2
-// 创建失败），此时回退旧的全屏 overlay 路径（同步兜底，不是定时器）。
+// enterCaptureEditorWindow 为 GIF 预览打开一个「原生独立窗口」（截图走
+// enterCaptureOverlayWindow，覆盖整个虚拟屏）。主窗全程不移动、不缩放、不改显隐——
+// 只有收尾 attach 才经 exitCaptureEditorWindowWithVisibility 把主窗带回前台。
+// 返回 false 表示原生窗口不可用（非 Windows / WebView2 创建失败），此时回退旧的全屏
+// overlay 路径（同步兜底，不是定时器）。
 func (a *App) enterCaptureEditorWindow(snap captureWindowSnapshot, imgW, imgH int, region capture.Rect) bool {
 	// 与 show/exit 串行：避免进入过程中被 ready 回调抢先显示/关闭。
 	a.editorWinMu.Lock()
@@ -334,7 +338,48 @@ func (a *App) enterCaptureEditorWindow(snap captureWindowSnapshot, imgW, imgH in
 	return true
 }
 
-// CaptureEditorReady 由前端在编辑器/录制预览挂载完成后调用：原生窗口到这时才显示，
+// enterCaptureOverlayWindow 为截图打开覆盖整个虚拟屏的「快照浮层」原生窗。
+// 与 GIF 预览小窗共用 Open / 显示握手 / 兜底，但矩形固定为虚拟屏并集（可为负
+// 坐标）且不做位置记忆。返回 false 表示原生窗不可用（非 Windows / WebView2
+// 创建失败 / 拿不到虚拟屏几何）：截图浮层没有主窗 overlay 回退（旧编辑器已移除），
+// 调用方按失败出口报告。
+func (a *App) enterCaptureOverlayWindow(snap captureWindowSnapshot, virt capture.Rect, scale float64) bool {
+	a.editorWinMu.Lock()
+	defer a.editorWinMu.Unlock()
+
+	if captureNative == nil || virt.Empty() {
+		return false
+	}
+	if scale <= 0 {
+		scale = 1
+	}
+	a.mu.Lock()
+	assets := a.opts.Assets
+	a.mu.Unlock()
+
+	r := editorRect{X: virt.X, Y: virt.Y, W: virt.W, H: virt.H}
+	if !captureNative.Open(a, captureStageSpec{Rect: r, Scale: scale, Assets: assets}) {
+		log.Printf("截图浮层创建失败")
+		return false
+	}
+
+	snap.overlay = true
+	a.mu.Lock()
+	a.editorWindow = &snap
+	a.editorOverlay = false
+	a.editorShown = false
+	a.mu.Unlock()
+	log.Printf("截图浮层已创建（隐藏待就绪）：虚拟屏=%s", monitorSignature(virt))
+	// 与编辑器小窗共用显示握手兜底：超时未 ready 则关窗并复位状态。
+	captureWinTokenMu.Lock()
+	captureWinToken++
+	token := captureWinToken
+	captureWinTokenMu.Unlock()
+	a.armCaptureReadyWatchdog(token)
+	return true
+}
+
+// CaptureEditorReady 由前端在浮层/录制预览挂载完成后调用：原生窗口到这时才显示，
 // 避免用户看到空窗/旧内容。重复调用无害（幂等）。
 func (a *App) CaptureEditorReady() {
 	if captureNative == nil {
@@ -458,10 +503,13 @@ func (a *App) exitCaptureEditorWindowWithVisibility(forceShow bool) {
 		return
 	}
 
-	// 原生路径：记录当前位置（按窗口所在显示器分桶）→ 关闭窗口。主窗不受影响。
+	// 原生路径：普通预览窗记录当前位置（按窗口所在显示器分桶）→ 关闭窗口。
+	// 全屏截图浮层不记忆位置（每次都覆盖整个虚拟屏）。主窗不受影响。
 	if captureNative != nil {
-		if r, ok := captureNative.Rect(); ok {
-			a.recordEditorPlacement(r)
+		if !snap.overlay {
+			if r, ok := captureNative.Rect(); ok {
+				a.recordEditorPlacement(r)
+			}
 		}
 		captureNative.Close()
 	}

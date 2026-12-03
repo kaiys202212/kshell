@@ -87,7 +87,7 @@ func TestEmitRoutesOpenEventsToNativeOnly(t *testing.T) {
 	a.opts.Emit = func(name string, _ ...any) { mainEvents = append(mainEvents, name) }
 
 	a.enterCaptureEditorWindow(captureWindowSnapshot{}, 300, 200, capture.Rect{X: 0, Y: 0, W: 100, H: 100})
-	a.Emit("capture:edit", map[string]any{"Seq": 1})
+	a.Emit("capture:overlay", map[string]any{"Seq": 1})
 	a.Emit("capture:done", CaptureResult{Path: "x.png"})
 	a.Emit("capture:status", nil)
 
@@ -97,12 +97,12 @@ func TestEmitRoutesOpenEventsToNativeOnly(t *testing.T) {
 	}
 	found := false
 	for _, n := range fake.dispatched {
-		if n == "capture:edit" {
+		if n == "capture:overlay" {
 			found = true
 		}
 	}
 	if !found {
-		t.Fatalf("capture:edit 应派发到原生窗，实际 %v", fake.dispatched)
+		t.Fatalf("capture:overlay 应派发到原生窗，实际 %v", fake.dispatched)
 	}
 }
 

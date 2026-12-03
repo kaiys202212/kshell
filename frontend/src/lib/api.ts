@@ -904,9 +904,9 @@ interface AppBindings {
   ReadCaptureData(path: string): Promise<FileBytes>;
   RevealCapture(path: string): Promise<void>;
   GetCaptureSnapshot(): Promise<CaptureSnapshot>;
-  GetScreenshotEdit(seq: number): Promise<ScreenshotEditView>;
-  CommitScreenshotEdit(seq: number, pngBase64: string, deliver: string): Promise<CaptureResult>;
-  CancelScreenshotEdit(seq: number): Promise<void>;
+  GetScreenshotOverlay(seq: number): Promise<ScreenshotOverlayView>;
+  CommitScreenshotOverlay(seq: number, pngBase64: string, deliver: string): Promise<CaptureResult>;
+  CancelScreenshotOverlay(seq: number): Promise<void>;
   ResizeCaptureEditorWindow(width: number, height: number): Promise<void>;
   CaptureEditorReady(): Promise<void>;
   GetGifPreview(): Promise<FileBytes>;
@@ -3086,46 +3086,46 @@ export function onCaptureError(cb: (payload: { Key: string; Kind: string }) => v
   return EventsOn('capture:error', (payload: { Key: string; Kind: string }) => cb(payload ?? { Key: '', Kind: '' }));
 }
 
-/** 待编辑截图的只读载荷（PNG 为 base64）。 */
-export interface ScreenshotEditView {
+/** 截图浮层的元数据：快照尺寸与资源地址（PNG 本身经 URL 取，避免大 base64 过 IPC）。 */
+export interface ScreenshotOverlayView {
   Seq: number;
   Width: number;
   Height: number;
-  PNG: string;
+  URL: string;
 }
 
 /** CaptureStage（原生独立窗口）挂载后主动拉取的当前态：补发在监听注册前可能已派发
- *  而丢失的打开型事件。state=editing 且 editSeq>0 时按截图编辑处理；gifPreview 非空时
- *  按 GIF 预览处理。 */
+ *  而丢失的打开型事件。state=overlay 且 overlaySeq>0 时按截图浮层处理；gifPreview
+ *  非空时按 GIF 预览处理。 */
 export interface CaptureSnapshot {
   state: string;
-  editSeq: number;
-  editWidth: number;
-  editHeight: number;
+  overlaySeq: number;
+  overlayWidth: number;
+  overlayHeight: number;
   gifPreview: CaptureResult | null;
 }
 
-// getCaptureSnapshot 拉取当前待编辑/待预览状态；无绑定时返回 null。
+// getCaptureSnapshot 拉取当前待确认/待预览状态；无绑定时返回 null。
 export async function getCaptureSnapshot(): Promise<CaptureSnapshot | null> {
   const a = app();
   if (!a || typeof a.GetCaptureSnapshot !== 'function') return null;
   return a.GetCaptureSnapshot();
 }
 
-// getScreenshotEdit 拉取待编辑截图；seq 过期（被新截图覆盖/已取消）时后端返回
+// getScreenshotOverlay 拉取浮层元数据；seq 过期（被新截图覆盖/已取消）时后端返回
 // err.capture.edit_expired。
-export async function getScreenshotEdit(seq: number): Promise<ScreenshotEditView> {
+export async function getScreenshotOverlay(seq: number): Promise<ScreenshotOverlayView> {
   const a = app();
   if (!a) throw new Error(ERR_NO_BINDING);
-  return a.GetScreenshotEdit(seq);
+  return a.GetScreenshotOverlay(seq);
 }
 
-// commitScreenshotEdit 提交编辑器合成结果：后端落盘 + 写剪贴板 + 推 capture:done。
-// deliver 决定结果去向（attach|copy），仅影响事件字段，产物与剪贴板一致。
-export async function commitScreenshotEdit(seq: number, pngBase64: string, deliver: string): Promise<CaptureResult> {
+// commitScreenshotOverlay 提交浮层合成结果：后端落盘 + 写剪贴板 + 推 capture:done。
+// deliver 决定结果去向（attach|copy|save）。
+export async function commitScreenshotOverlay(seq: number, pngBase64: string, deliver: string): Promise<CaptureResult> {
   const a = app();
   if (!a) throw new Error(ERR_NO_BINDING);
-  return a.CommitScreenshotEdit(seq, pngBase64, deliver);
+  return a.CommitScreenshotOverlay(seq, pngBase64, deliver);
 }
 
 // resizeCaptureEditorWindow 按逻辑像素调整编辑浮窗大小（grip 拖拽时调用）。
@@ -3158,17 +3158,17 @@ export async function captureEditorReady(): Promise<void> {
   await a.CaptureEditorReady();
 }
 
-// cancelScreenshotEdit 放弃本次截图（不产生文件、不动剪贴板）；无绑定时静默返回。
-export async function cancelScreenshotEdit(seq: number): Promise<void> {
+// cancelScreenshotOverlay 放弃本次截图（不产生文件、不动剪贴板）；无绑定时静默返回。
+export async function cancelScreenshotOverlay(seq: number): Promise<void> {
   const a = app();
   if (!a) return;
-  await a.CancelScreenshotEdit(seq);
+  await a.CancelScreenshotOverlay(seq);
 }
 
-// onCaptureEdit 订阅「截图已就绪，等待编辑」事件；payload 只有 seq 与尺寸，
-// 图片经 getScreenshotEdit 拉取（避免事件通道传大 base64）。
-export function onCaptureEdit(cb: (p: { Seq: number; Width: number; Height: number }) => void): () => void {
-  return EventsOn('capture:edit', (p: { Seq: number; Width: number; Height: number }) => cb(p));
+// onCaptureOverlay 订阅「截屏快照已就绪，等待圈选/标注」事件；payload 只有 seq 与
+// 尺寸，图片经 URL 资源地址取（见 ScreenshotOverlayView）。
+export function onCaptureOverlay(cb: (p: { Seq: number; Width: number; Height: number }) => void): () => void {
+  return EventsOn('capture:overlay', (p: { Seq: number; Width: number; Height: number }) => cb(p));
 }
 
 // getGifPreview 拉取待选 GIF 的字节（base64+mime）供 <img> 播放动画；无绑定时返回 null。

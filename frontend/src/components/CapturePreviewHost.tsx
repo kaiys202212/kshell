@@ -1,5 +1,5 @@
 // CapturePreviewHost：订阅 capture:gifpreview，拉取待选 GIF 并挂载预览浮窗。
-// 与 CaptureEditorHost 并列放在 App 根节点，任何入口（热键/托盘/AgentHub）录完
+// 与 CaptureOverlayHost 并列放在 App 根节点，任何入口（热键/托盘/AgentHub）录完
 // 都经此弹出预览，让用户选择「添加到输入框 / 仅复制 / 关闭」。
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
@@ -15,7 +15,7 @@ import {
 import { backendError } from '../lib/errors';
 import { useAppStore } from '../state/store';
 import GifPreview from './GifPreview';
-import type { CaptureDeliver } from './CaptureEditor';
+import type { CaptureDeliver } from '../lib/captureOverlay';
 
 interface PreviewState {
   res: CaptureResult;

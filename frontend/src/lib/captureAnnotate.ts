@@ -1,10 +1,10 @@
-// 截图编辑器的纯逻辑层：形状模型、几何计算与重绘。
+// 截图标注的纯逻辑层：形状模型、几何计算与重绘。
 // 与 React 组件分离，便于在 jsdom 下用 stub context 单测（无真实 canvas）。
 //
-// 坐标系一律是「原图像素」：画布内部分辨率等于截图尺寸，显示层只做 CSS 缩放，
-// 因此这里不需要关心 DPI / 缩放比。
+// 坐标系一律是「快照物理像素」：浮层铺满虚拟屏、快照按视口实测比例缩放，
+// 标注按快照坐标存，导出时整体平移裁剪，因此这里不需要关心 DPI / 缩放比。
 
-export type ToolKind = 'rect' | 'arrow' | 'pen' | 'text' | 'mosaic';
+export type ToolKind = 'rect' | 'arrow' | 'pen' | 'text';
 
 export interface RectShape {
   kind: 'rect';
@@ -33,12 +33,6 @@ export interface PenShape {
   width: number;
 }
 
-export interface MosaicShape {
-  kind: 'mosaic';
-  points: [number, number][];
-  block: number;
-}
-
 export interface TextShape {
   kind: 'text';
   x: number;
@@ -48,10 +42,10 @@ export interface TextShape {
   fontSize: number;
 }
 
-export type Shape = RectShape | ArrowShape | PenShape | MosaicShape | TextShape;
+export type Shape = RectShape | ArrowShape | PenShape | TextShape;
 
 /** 描边类形状（用于渲染上下文）。 */
-interface StrokeCtx {
+export interface StrokeCtx {
   lineWidth: number;
   lineCap: CanvasLineCap;
   lineJoin: CanvasLineJoin;
@@ -65,12 +59,9 @@ interface StrokeCtx {
   stroke(): void;
   fill(): void;
   strokeRect(x: number, y: number, w: number, h: number): void;
-  fillRect(x: number, y: number, w: number, h: number): void;
   fillText(text: string, x: number, y: number): void;
   save(): void;
   restore(): void;
-  translate(x: number, y: number): void;
-  rotate(angle: number): void;
   closePath(): void;
 }
 
@@ -108,24 +99,7 @@ export function appendPoint(points: [number, number][], x: number, y: number, mi
   return true;
 }
 
-/** 落点覆盖的马赛克块左上角坐标（去重、夹紧画布内），键为 "x,y"。 */
-export function mosaicBlockKeys(points: [number, number][], block: number, width: number, height: number): string[] {
-  if (block <= 0) return [];
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const [px, py] of points) {
-    const bx = Math.floor(px / block) * block;
-    const by = Math.floor(py / block) * block;
-    if (bx < 0 || by < 0 || bx >= width || by >= height) continue;
-    const key = `${bx},${by}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(key);
-  }
-  return out;
-}
-
-/** 绘制单个非马赛克形状。 */
+/** 绘制单个形状。 */
 export function drawShape(ctx: StrokeCtx, shape: Shape): void {
   switch (shape.kind) {
     case 'rect': {
@@ -180,40 +154,12 @@ export function drawShape(ctx: StrokeCtx, shape: Shape): void {
       ctx.fillText(shape.text, shape.x, shape.y);
       return;
     }
-    case 'mosaic':
-      // 马赛克需要源像素，单独由 drawMosaic 处理（见 drawShapes）。
-      return;
   }
 }
 
-/** 从源像素缓存取块中心颜色并填满整块。 */
-export function drawMosaic(
-  ctx: StrokeCtx,
-  shape: MosaicShape,
-  source: ImageData,
-): void {
-  const { width, height, data } = source;
-  for (const key of mosaicBlockKeys(shape.points, shape.block, width, height)) {
-    const [sx, sy] = key.split(',');
-    const bx = Number(sx);
-    const by = Number(sy);
-    const cx = Math.min(width - 1, bx + Math.floor(shape.block / 2));
-    const cy = Math.min(height - 1, by + Math.floor(shape.block / 2));
-    const idx = (cy * width + cx) * 4;
-    ctx.fillStyle = `rgb(${data[idx]},${data[idx + 1]},${data[idx + 2]})`;
-    ctx.fillRect(bx, by, shape.block, shape.block);
-  }
-}
-
-/** 按顺序重放所有形状。source 为空时马赛克跳过（正常流程一定有源像素）。 */
-export function drawShapes(ctx: StrokeCtx, shapes: Shape[], source?: ImageData | null): void {
-  for (const shape of shapes) {
-    if (shape.kind === 'mosaic') {
-      if (source) drawMosaic(ctx, shape, source);
-      continue;
-    }
-    drawShape(ctx, shape);
-  }
+/** 按顺序重放所有形状。 */
+export function drawShapes(ctx: StrokeCtx, shapes: Shape[]): void {
+  for (const shape of shapes) drawShape(ctx, shape);
 }
 
 /** 撤销指针语义：index 表示「当前生效的形状数量」，范围 0..shapes.length。 */

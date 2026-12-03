@@ -405,25 +405,31 @@
   "ui": {
     "capture": {
       "editor": {
-        "title": "Edit screenshot",
+        "preview_title": "Recording preview",
+        "preview_close": "Close",
+        "copy": "Copy to clipboard only",
+        "attach": "Add to input"
+      },
+      "overlay": {
+        "title": "Screenshot",
+        "select": "Select / move",
         "rect": "Rectangle",
         "arrow": "Arrow",
         "pen": "Pen",
         "text": "Text",
-        "mosaic": "Mosaic",
         "undo": "Undo",
         "redo": "Redo",
         "cancel": "Cancel",
-        "done": "Done",
         "color": "Color",
         "width_thin": "Thin",
         "width_medium": "Medium",
         "width_thick": "Thick",
         "text_placeholder": "Type text…",
-        "copy": "Copy only",
+        "hint": "Drag to select an area · Esc to exit",
+        "copy": "Copy to clipboard",
         "attach": "Add to input",
-        "preview_title": "Recording preview",
-        "preview_close": "Close"
+        "attach_short": "Add",
+        "save": "Save to file"
       }
     },
     "toolsync": {

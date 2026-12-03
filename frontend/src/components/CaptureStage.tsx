@@ -1,11 +1,11 @@
 // CaptureStage：截图/预览「原生独立窗口」的前端根组件。
 //
-// main.tsx 检测到 ?mode=capture-editor 时渲染本组件（替代 App）。它只装载截图编辑器/
+// main.tsx 检测到 ?mode=capture-editor 时渲染本组件（替代 App）。它只装载截图浮层/
 // GIF 预览宿主与轻量 toast，不引入 App 外壳（会话/终端/文件树等），保证该窗口只做
 // 「标注 + 交付」这一件事。见 docs/plans/2026-12-02-capture-native-window-design.md。
 import { useEffect } from 'react';
 import i18next from 'i18next';
-import CaptureEditorHost from './CaptureEditorHost';
+import CaptureOverlayHost from './CaptureOverlayHost';
 import CapturePreviewHost from './CapturePreviewHost';
 import { Toaster } from './ui/toaster';
 import { useAppStore } from '../state/store';
@@ -51,7 +51,7 @@ export default function CaptureStage() {
 
   return (
     <>
-      <CaptureEditorHost />
+      <CaptureOverlayHost />
       <CapturePreviewHost />
       <Toaster />
     </>

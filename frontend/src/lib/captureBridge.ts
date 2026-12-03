@@ -8,7 +8,7 @@
 //   - window.go.desktop.App[method](...args) → JSON 经 chrome.webview.postMessage 发给 Go
 //   - window.runtime.EventsOn(name, cb)       ← Go 经 ExecuteScript 调 window.__captureDispatch 回送
 //
-// 复用层的 lib/api.ts 与 wailsjs/runtime 都只依赖上面两个全局对象，故 CaptureEditor /
+// 复用层的 lib/api.ts 与 wailsjs/runtime 都只依赖上面两个全局对象，故 CaptureOverlay /
 // GifPreview / captureEditor 绘图库无需改动即可在此窗口内工作。
 //
 // 说明：本文件不得依赖 lib/api.ts（否则形成循环），保持零内部依赖，便于单测。
@@ -120,9 +120,9 @@ function makeInvoker(method: string): GoMethod {
 const BRIDGE_METHODS = [
   'GetLanguage',
   'GetCaptureSnapshot',
-  'GetScreenshotEdit',
-  'CommitScreenshotEdit',
-  'CancelScreenshotEdit',
+  'GetScreenshotOverlay',
+  'CommitScreenshotOverlay',
+  'CancelScreenshotOverlay',
   'ResizeCaptureEditorWindow',
   'CaptureEditorReady',
   'GetGifPreview',

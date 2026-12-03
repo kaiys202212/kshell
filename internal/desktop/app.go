@@ -290,10 +290,10 @@ type App struct {
 	recentCapturePaths []string
 	// gif 是当前录制会话（nil = 空闲）；captureMu 保护。
 	gif *gifRecording
-	// pendingShot 是等待编辑器确认的截图（内存单槽，nil = 无）；captureMu 保护。
+	// pendingOverlay 是等待浮层确认的整屏快照（内存单槽，nil = 无）；captureMu 保护。
 	// 只保留最新一张：新截图覆盖旧的，旧 seq 立即失效，避免过期页面写盘。
-	pendingShot    *pendingScreenshotEdit
-	pendingShotSeq uint64
+	pendingOverlay    *pendingScreenshotOverlay
+	pendingOverlaySeq uint64
 	// pendingGifPreview 是已落盘、等待用户在预览浮窗选择去向的 GIF（内存单槽，
 	// nil = 无）；captureMu 保护。新录制覆盖旧的。
 	pendingGifPreview *gifPreview
@@ -1452,9 +1452,9 @@ func (a *App) Emit(name string, data ...any) {
 	if emit == nil {
 		return
 	}
-	// 打开型事件（capture:edit/capture:gifpreview）走单一目标：原生窗承载时只发原生窗，
-	// 否则（未启用原生/overlay 回退）发主窗。若两边都发，主窗会在后台重复挂载一份全屏
-	// 编辑器/预览，attach 显示主窗后会露出这份陈旧浮层。其余事件一律走主窗。
+	// 打开型事件（capture:overlay/capture:gifpreview）走单一目标：原生窗承载时只发原生窗，
+	// 否则（未启用原生）发主窗。若两边都发，主窗会在后台重复挂载一份全屏
+	// 浮层/预览，attach 显示主窗后会露出这份陈旧浮层。其余事件一律走主窗。
 	if captureWindowEvents[name] {
 		if a.captureNativeActive() {
 			a.dispatchToNative(name, data...)

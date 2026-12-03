@@ -221,8 +221,8 @@ func (a *App) abortCaptureOnShutdown() {
 	switch state {
 	case CaptureStateSelecting:
 		_ = a.CancelCaptureSelection()
-	case CaptureStateEditing:
-		// 退出时正处于编辑浮窗：恢复主窗原状，避免下次启动窗口卡在小尺寸。
+	case CaptureStateOverlay:
+		// 退出时正处于截图浮层：关闭原生窗（快照只在内存，无需删除）。
 		a.exitCaptureEditorWindow()
 	case CaptureStateGifPreview:
 		// 退出时正处于 GIF 预览浮窗：恢复主窗原状（文件已落盘，无需删除）。
@@ -385,15 +385,14 @@ func (a *App) CaptureScreenshotRegion() error {
 	return nil
 }
 
-// screenshotSelectFlow 隐藏主窗 → 框选 → 精确抓图 → 进入编辑态。配置了
-// hide_window 时主窗保持隐藏到抓帧完成（与录制同策略），避免截进 kshell 自身；
-// 默认不隐藏。抓帧成功后先恢复主窗再发布 editing：编辑器渲染在主窗内，窗口
-// 不可见时用户看不到任何东西。取消/抓图失败发生在浮窗之前，恢复函数直接把
-// 主窗还给用户（此时还没有 copy/attach 去向可选）。
-// 取消保持 selecting 直到 selector 退出，由 finishCaptureSelection 收口；
-// 抓图失败按既有失败出口报告并回 idle。
+// screenshotSelectFlow 隐藏主窗 → 抓整个虚拟桌面快照 → 打开全屏浮层等待圈选/标注。
+// 快照在浮层创建之前抓取，天然不会抓到自己；配置 hide_window 时主窗保持隐藏到
+// 收尾（与录制同策略），默认不隐藏。取消/抓图失败/浮层创建失败都在浮层之前发生，
+// 恢复函数直接把主窗还给用户（此时还没有 copy/attach 去向可选）。
+// 取消保持 selecting 直到流程退出，由 finishCaptureSelection 收口；
+// 抓图或建窗失败按既有失败出口报告并回 idle。
 func (a *App) screenshotSelectFlow(ctx context.Context, cfg config.CaptureConfig) {
-	// 进入截图前记录主窗原状（隐藏/最大化/矩形），供离开编辑器时恢复。
+	// 进入截图前记录主窗原状（隐藏/最大化/矩形），供离开浮层时恢复。
 	windowSnap := a.captureWindowState()
 	// 快照 hidden 是「收尾后是否保持隐藏」：配置了「抓取前隐藏」时，即使主窗原本
 	// 可见也算作为截图藏起来——copy/取消后保持隐藏，只有 attach 才主动显示。
@@ -410,17 +409,17 @@ func (a *App) screenshotSelectFlow(ctx context.Context, cfg config.CaptureConfig
 		restore()
 	}
 	committed := false
-	editing := false
-	enteredEditor := false
+	overlay := false
+	entered := false
 	defer func() {
-		// 已进入浮窗：可见性与几何由 exitCaptureEditorWindow 按快照恢复，
+		// 已进入浮层：可见性与几何由 exitCaptureEditorWindow 按快照恢复，
 		// 这里不能再 show（会打断「隐藏待前端就绪」的状态）。
-		if !enteredEditor {
+		if !entered {
 			doRestore()
 		}
 		switch {
-		case editing:
-			// 状态已由 beginScreenshotEdit 落到 editing，这里不再改状态。
+		case overlay:
+			// 状态已由 beginScreenshotOverlay 落到 overlay，这里不再改状态。
 		case committed:
 			a.setCaptureState(CaptureStateIdle)
 		default:
@@ -437,31 +436,18 @@ func (a *App) screenshotSelectFlow(ctx context.Context, cfg config.CaptureConfig
 		a.abortScreenshot(err)
 		return
 	}
-	initial := capture.Rect{}
-	if pos, perr := sys.CursorPosition(); perr == nil {
-		if mon, ok := capture.MonitorAt(ms, pos); ok {
-			initial = mon.Bounds
-		}
-	}
-	if initial.Empty() && len(ms) > 0 {
-		initial = ms[0].Bounds
-	}
-	if initial.Empty() {
+	virt := capture.UnionMonitors(ms)
+	if virt.Empty() {
 		a.abortScreenshot(fmt.Errorf("%w|没有可抓取的显示器", capture.ErrNoMonitor))
 		return
 	}
-
-	region, ok, err := captureSelectRegion(ctx, initial, applang.T("overlay.capture_hint"))
-	// selector 返回后、抓图前，同时核对取消信号和会话身份。
-	if ctx.Err() != nil || !a.captureSelectionCurrent(ctx) {
-		return
-	}
-	if err != nil {
-		a.abortScreenshot(err)
-		return
-	}
-	if !ok || region.Empty() {
-		return
+	// 光栅化比例取光标所在显示器（仅影响清晰度）；坐标换算由前端按视口/快照比例
+	// 实测，不依赖该值。
+	scale := 1.0
+	if pos, perr := sys.CursorPosition(); perr == nil {
+		if mon, ok := capture.MonitorAt(ms, pos); ok && mon.Scale > 0 {
+			scale = mon.Scale
+		}
 	}
 	// 提交：selecting → capturing。必须在抓图完成前完成状态转移，且不得调用
 	// finishCaptureSelection（它会把状态提前改回 idle，破坏抓取中状态）。
@@ -472,20 +458,20 @@ func (a *App) screenshotSelectFlow(ctx context.Context, cfg config.CaptureConfig
 		return
 	}
 	committed = true
-	pngBytes, img, err := a.grabScreenshot(cfg, region)
+	pngBytes, img, err := a.grabScreenshot(cfg, virt)
 	if err != nil {
 		// 提交窗口内的取消已由 commit 静默吞掉；此处只报告真实错误。
 		a.abortScreenshot(err)
 		return
 	}
-	// 主窗保持隐藏进入浮窗：先定位，等前端渲染完成（CaptureEditorReady）才显示，
-	// 避免用户在最大化等旧几何上看到「闪一下变小」。进入失败时回退全屏 overlay。
-	enteredEditor = a.enterCaptureEditorWindow(windowSnap, img.Bounds().Dx(), img.Bounds().Dy(), region)
-	if !enteredEditor {
-		doRestore()
+	// 浮层在抓帧完成后创建（隐藏待前端就绪），窗口覆盖整个虚拟屏。
+	entered = a.enterCaptureOverlayWindow(windowSnap, virt, scale)
+	if !entered {
+		a.abortScreenshot(fmt.Errorf("%w|截图浮层创建失败", capture.ErrCaptureFailed))
+		return
 	}
-	a.beginScreenshotEdit(pngBytes, img.Bounds().Dx(), img.Bounds().Dy())
-	editing = true
+	a.beginScreenshotOverlay(pngBytes, img.Bounds().Dx(), img.Bounds().Dy())
+	overlay = true
 }
 
 // commitScreenshotSelection 在 captureMu 内把框选会话提交为抓取中：校验取消

@@ -6,14 +6,14 @@ import (
 )
 
 // captureSnapshot 是原生窗前端挂载后主动拉取的当前态：用于补发在监听注册前可能已
-// 派发（丢失）的打开型事件（capture:edit / capture:gifpreview）。原生窗每次新建、
+// 派发（丢失）的打开型事件（capture:overlay / capture:gifpreview）。原生窗每次新建、
 // Navigate 异步、React 挂载后 __captureDispatch 才注册，事件与挂载存在竞态，靠此补齐。
 type captureSnapshot struct {
-	State       string        `json:"state"`
-	EditSeq     uint64        `json:"editSeq"`
-	EditWidth   int           `json:"editWidth"`
-	EditHeight  int           `json:"editHeight"`
-	GifPreview  *CaptureResult `json:"gifPreview"`
+	State         string         `json:"state"`
+	OverlaySeq    uint64         `json:"overlaySeq"`
+	OverlayWidth  int            `json:"overlayWidth"`
+	OverlayHeight int            `json:"overlayHeight"`
+	GifPreview    *CaptureResult `json:"gifPreview"`
 }
 
 // GetCaptureSnapshot 返回原生窗前端启动时需要补发的打开型事件所需信息。
@@ -21,10 +21,10 @@ func (a *App) GetCaptureSnapshot() captureSnapshot {
 	var snap captureSnapshot
 	a.captureMu.Lock()
 	snap.State = a.captureState
-	if a.pendingShot != nil {
-		snap.EditSeq = a.pendingShot.seq
-		snap.EditWidth = a.pendingShot.width
-		snap.EditHeight = a.pendingShot.height
+	if a.pendingOverlay != nil {
+		snap.OverlaySeq = a.pendingOverlay.seq
+		snap.OverlayWidth = a.pendingOverlay.width
+		snap.OverlayHeight = a.pendingOverlay.height
 	}
 	if a.pendingGifPreview != nil && a.captureState == CaptureStateGifPreview {
 		res := a.pendingGifPreview.res
@@ -49,13 +49,13 @@ func (a *App) captureRPC(method string, args []json.RawMessage) (any, error) {
 	case "CaptureStartDrag":
 		// 无返回值的即时动作，由窗口线程就地处理（见 handleNoResult）；正常不会走这里。
 		return nil, nil
-	case "GetScreenshotEdit":
+	case "GetScreenshotOverlay":
 		seq, err := argUint64(args, 0)
 		if err != nil {
 			return nil, err
 		}
-		return a.GetScreenshotEdit(seq)
-	case "CommitScreenshotEdit":
+		return a.GetScreenshotOverlay(seq)
+	case "CommitScreenshotOverlay":
 		seq, err := argUint64(args, 0)
 		if err != nil {
 			return nil, err
@@ -68,13 +68,13 @@ func (a *App) captureRPC(method string, args []json.RawMessage) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		return a.CommitScreenshotEdit(seq, png, deliver)
-	case "CancelScreenshotEdit":
+		return a.CommitScreenshotOverlay(seq, png, deliver)
+	case "CancelScreenshotOverlay":
 		seq, err := argUint64(args, 0)
 		if err != nil {
 			return nil, err
 		}
-		return nil, a.CancelScreenshotEdit(seq)
+		return nil, a.CancelScreenshotOverlay(seq)
 	case "ResizeCaptureEditorWindow":
 		w, err := argInt(args, 0)
 		if err != nil {
@@ -99,11 +99,11 @@ func (a *App) captureRPC(method string, args []json.RawMessage) (any, error) {
 	return nil, fmt.Errorf("err.capture.rpc_unknown|未知方法 %s", method)
 }
 
-// captureWindowEvents 是需要派发到原生截图窗口前端的事件（打开编辑器/预览）。
+// captureWindowEvents 是需要派发到原生截图窗口前端的事件（打开浮层/预览）。
 // 其余事件（capture:status/done/error）仍走主窗：hub 附件 chip 依赖主窗收 capture:done，
 // 状态与错误提示也由主窗渲染。
 var captureWindowEvents = map[string]bool{
-	"capture:edit":       true,
+	"capture:overlay":    true,
 	"capture:gifpreview": true,
 }
 

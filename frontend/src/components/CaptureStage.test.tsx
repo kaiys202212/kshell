@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import { render } from '@testing-library/react';
 
-// CaptureStage 只负责装载编辑器/预览宿主并接线拖拽/语言；子宿主较重，
+// CaptureStage 只负责装载截图浮层/预览宿主并接线拖拽/语言；子宿主较重，
 // 这里 mock 掉，验证「挂载了两个宿主 + 调用了 getLanguage + 拖拽触发 RPC」。
-vi.mock('./CaptureEditorHost', () => ({ default: () => <div data-testid="editor-host" /> }));
+vi.mock('./CaptureOverlayHost', () => ({ default: () => <div data-testid="overlay-host" /> }));
 vi.mock('./CapturePreviewHost', () => ({ default: () => <div data-testid="preview-host" /> }));
 vi.mock('./ui/toaster', () => ({ Toaster: () => <div data-testid="toaster" /> }));
 
@@ -16,9 +16,9 @@ vi.mock('../lib/captureBridge', () => ({ postRpc: (...a: unknown[]) => postRpc(.
 import CaptureStage from './CaptureStage';
 
 describe('CaptureStage', () => {
-  it('挂载编辑器/预览宿主与 toast，并拉取语言', async () => {
+  it('挂载截图浮层/预览宿主与 toast，并拉取语言', async () => {
     const { findByTestId } = render(<CaptureStage />);
-    expect(await findByTestId('editor-host')).toBeTruthy();
+    expect(await findByTestId('overlay-host')).toBeTruthy();
     expect(await findByTestId('preview-host')).toBeTruthy();
     expect(await findByTestId('toaster')).toBeTruthy();
     expect(getLanguage).toHaveBeenCalled();

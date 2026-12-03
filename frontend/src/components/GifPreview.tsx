@@ -1,9 +1,9 @@
-// GifPreview：GIF 录制完成后贴合 GIF 尺寸的预览浮窗（复用 CaptureEditor 的无框浮窗外壳）。
+// GifPreview：GIF 录制完成后贴合 GIF 尺寸的预览浮窗（与截图浮层共用无框原生窗外壳）。
 // 顶栏标题 + 尺寸（拖动区），底栏三动作：关闭 / 仅复制到剪贴板 / 添加到输入框。
 // GIF 用 <img> 直接播放动画；缩放手柄与编辑器共用 WindowResizeGrips。
 import { useTranslation } from 'react-i18next';
 import { Check, Copy, X } from 'lucide-react';
-import type { CaptureDeliver } from './CaptureEditor';
+import type { CaptureDeliver } from '../lib/captureOverlay';
 import WindowResizeGrips from './WindowResizeGrips';
 
 interface GifPreviewProps {

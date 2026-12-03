@@ -12,6 +12,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -494,12 +495,25 @@ func (s *captureStage) serveResource(assets fs.FS, req *edge.ICoreWebView2WebRes
 		rel = "index.html"
 	}
 
-	data, ferr := fs.ReadFile(assets, rel)
+	var data []byte
 	status := 200
-	if ferr != nil {
-		log.Printf("截图窗口资源 404: %q (path=%q)", rel, u.Path)
-		data = []byte("not found")
-		status = 404
+	if rel == captureSnapshotResource {
+		// 截图浮层的全屏快照：按 seq 从 pending 直接返回 PNG 字节（不经 JSON-RPC
+		// base64，避免大图过 ExecuteScript）。seq 失配/已收尾时 404。
+		seq, _ := strconv.ParseUint(u.Query().Get("seq"), 10, 64)
+		data = s.app.pendingOverlayPNG(seq)
+		if data == nil {
+			data = []byte("not found")
+			status = 404
+		}
+	} else {
+		var ferr error
+		data, ferr = fs.ReadFile(assets, rel)
+		if ferr != nil {
+			log.Printf("截图窗口资源 404: %q (path=%q)", rel, u.Path)
+			data = []byte("not found")
+			status = 404
+		}
 	}
 	// 按 Wails assetserver 的已验证写法：先用「空内容占位响应」PutResponse，再取 Deferral
 	// 延迟完成，最后 PutStatusCode / 设 Content-Type / PutByteContent 填真内容。

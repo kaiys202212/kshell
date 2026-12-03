@@ -33,7 +33,7 @@ func stubHandshakeTestSeams(t *testing.T) *fakeCaptureOpener {
 	return fake
 }
 
-// 握手兜底：原生窗一直未 ready 时，关窗并把 editing 复位回 idle（不留永久隐藏的窗口）。
+// 握手兜底：原生窗一直未 ready 时，关窗并把 overlay 复位回 idle（不留永久隐藏的窗口）。
 func TestHandshakeWatchdogResetsStuckEditing(t *testing.T) {
 	a, events, mu := editTestApp(t)
 	fake := stubHandshakeTestSeams(t)
@@ -42,8 +42,8 @@ func TestHandshakeWatchdogResetsStuckEditing(t *testing.T) {
 	a.editorOverlay = false
 	a.editorShown = false
 	a.captureMu.Lock()
-	a.pendingShot = &pendingScreenshotEdit{seq: 1, width: 1, height: 1}
-	a.captureState = CaptureStateEditing
+	a.pendingOverlay = &pendingScreenshotOverlay{seq: 1, width: 1, height: 1}
+	a.captureState = CaptureStateOverlay
 	a.captureMu.Unlock()
 
 	a.failCaptureWindowHandshake()
@@ -59,7 +59,7 @@ func TestHandshakeWatchdogResetsStuckEditing(t *testing.T) {
 	}
 	a.captureMu.Lock()
 	st := a.captureState
-	pending := a.pendingShot
+	pending := a.pendingOverlay
 	a.captureMu.Unlock()
 	if st != CaptureStateIdle || pending != nil {
 		t.Fatalf("兜底后应回 idle 且清 pending：state=%q pending=%v", st, pending)

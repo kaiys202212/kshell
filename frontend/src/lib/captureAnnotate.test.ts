@@ -4,10 +4,9 @@ import {
   arrowHeadPoints,
   clampUndoIndex,
   drawShapes,
-  mosaicBlockKeys,
   normalizeRect,
   type Shape,
-} from './captureEditor';
+} from './captureAnnotate';
 
 // stubCtx 记录调用序列，模拟 CanvasRenderingContext2D 的描边/填充接口。
 function stubCtx() {
@@ -91,26 +90,8 @@ describe('appendPoint', () => {
   });
 });
 
-describe('mosaicBlockKeys', () => {
-  it('同一块内多点只保留一个键，并夹紧画布外坐标', () => {
-    const keys = mosaicBlockKeys(
-      [
-        [1, 1],
-        [3, 3],
-        [20, 1],
-        [-5, 10],
-        [100, 100],
-      ],
-      8,
-      50,
-      50,
-    );
-    expect(keys).toEqual(['0,0', '16,0']);
-  });
-});
-
 describe('drawShapes', () => {
-  it('按顺序重放矩形、文字与马赛克', () => {
+  it('按顺序重放矩形与文字', () => {
     const { ctx, calls } = stubCtx();
     const shapes: Shape[] = [
       { kind: 'rect', x0: 10, y0: 10, x1: 0, y1: 0, color: '#f00', width: 2 },
@@ -120,26 +101,6 @@ describe('drawShapes', () => {
     expect(calls.map((c) => c.op)).toEqual(['strokeRect', 'fillText']);
     expect(calls[0].args).toEqual([0, 0, 10, 10]);
     expect(calls[1].args).toEqual(['你好', 5, 6]);
-  });
-
-  it('马赛克按源像素中心色填充块', () => {
-    const { ctx, calls } = stubCtx();
-    // 4x4 源图，块大小 2：块 (0,0) 中心 (1,1) 为红色。
-    const data = new Uint8ClampedArray(4 * 4 * 4);
-    const idx = (1 * 4 + 1) * 4;
-    data[idx] = 255;
-    const source = { width: 4, height: 4, data } as unknown as ImageData;
-    drawShapes(ctx, [{ kind: 'mosaic', points: [[1, 1]], block: 2 }], source);
-    expect(calls).toHaveLength(1);
-    expect(calls[0].op).toBe('fillRect');
-    expect(calls[0].args).toEqual([0, 0, 2, 2]);
-    expect(ctx.fillStyle).toBe('rgb(255,0,0)');
-  });
-
-  it('没有源像素时跳过马赛克而不是崩溃', () => {
-    const { ctx, calls } = stubCtx();
-    drawShapes(ctx, [{ kind: 'mosaic', points: [[1, 1]], block: 2 }], null);
-    expect(calls).toHaveLength(0);
   });
 });
 

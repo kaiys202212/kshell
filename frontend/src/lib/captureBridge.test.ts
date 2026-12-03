@@ -48,7 +48,7 @@ describe('captureBridge', () => {
     installCaptureBridge();
     const w = window as unknown as { runtime?: Record<string, unknown>; go?: { desktop?: { App?: Record<string, unknown> } } };
     expect(typeof w.runtime?.EventsOn).toBe('function');
-    expect(typeof w.go?.desktop?.App?.GetScreenshotEdit).toBe('function');
+    expect(typeof w.go?.desktop?.App?.GetScreenshotOverlay).toBe('function');
     expect(typeof w.go?.desktop?.App?.CaptureStartDrag).toBe('function');
   });
 
@@ -59,15 +59,15 @@ describe('captureBridge', () => {
     const app = (window as unknown as { go: { desktop: { App: Record<string, (...a: unknown[]) => Promise<unknown>> } } })
       .go.desktop.App;
 
-    const ok = app.GetScreenshotEdit(7);
-    const okMsg = posted.find((m) => m.method === 'GetScreenshotEdit');
+    const ok = app.GetScreenshotOverlay(7);
+    const okMsg = posted.find((m) => m.method === 'GetScreenshotOverlay');
     expect(okMsg?.type).toBe('invoke');
     expect(okMsg?.args).toEqual([7]);
     captureResult(okMsg!.id!, true, { Seq: 7 });
     await expect(ok).resolves.toEqual({ Seq: 7 });
 
-    const bad = app.CommitScreenshotEdit(1, 'x', 'copy');
-    const badMsg = posted.find((m) => m.method === 'CommitScreenshotEdit');
+    const bad = app.CommitScreenshotOverlay(1, 'x', 'copy');
+    const badMsg = posted.find((m) => m.method === 'CommitScreenshotOverlay');
     captureResult(badMsg!.id!, false, 'err.capture.edit_expired');
     await expect(bad).rejects.toThrow('err.capture.edit_expired');
   });
@@ -79,11 +79,11 @@ describe('captureBridge', () => {
     const runtime = (window as unknown as { runtime: { EventsOn: (n: string, cb: (p: unknown) => void) => () => void } }).runtime;
 
     const seen: unknown[] = [];
-    const off = runtime.EventsOn('capture:edit', (p) => seen.push(p));
-    captureDispatch('capture:edit', { Seq: 3 });
+    const off = runtime.EventsOn('capture:overlay', (p) => seen.push(p));
+    captureDispatch('capture:overlay', { Seq: 3 });
     expect(seen).toEqual([{ Seq: 3 }]);
     off();
-    captureDispatch('capture:edit', { Seq: 4 });
+    captureDispatch('capture:overlay', { Seq: 4 });
     expect(seen).toEqual([{ Seq: 3 }]);
   });
 
