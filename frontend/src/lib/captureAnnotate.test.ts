@@ -2,9 +2,10 @@ import { describe, expect, it } from 'vitest';
 import {
   appendPoint,
   arrowHeadPoints,
-  clampUndoIndex,
   drawShapes,
+  hitTextShape,
   normalizeRect,
+  textShapeBounds,
   type Shape,
 } from './captureAnnotate';
 
@@ -104,11 +105,23 @@ describe('drawShapes', () => {
   });
 });
 
-describe('clampUndoIndex', () => {
-  it('夹紧到 0..total', () => {
-    expect(clampUndoIndex(-3, 5)).toBe(0);
-    expect(clampUndoIndex(9, 5)).toBe(5);
-    expect(clampUndoIndex(2.9, 5)).toBe(2);
-    expect(clampUndoIndex(Number.NaN, 5)).toBe(5);
+describe('textShapeBounds / hitTextShape', () => {
+  it('优先使用创建时测量的宽高', () => {
+    const shape = { kind: 'text' as const, x: 10, y: 20, text: '你好', color: '#fff', fontSize: 28, w: 60, h: 36 };
+    expect(textShapeBounds(shape)).toEqual({ x: 10, y: 20, w: 60, h: 36 });
+    expect(hitTextShape(shape, 10, 20)).toBe(true);
+    expect(hitTextShape(shape, 70, 56)).toBe(true);
+    expect(hitTextShape(shape, 75, 56)).toBe(false);
+  });
+
+  it('旧数据缺宽高时按字符数与字号估算，命中框不为空', () => {
+    const shape = { kind: 'text' as const, x: 0, y: 0, text: 'abcd', color: '#fff', fontSize: 20 };
+    const b = textShapeBounds(shape);
+    expect(b.w).toBeGreaterThanOrEqual(20);
+    expect(b.h).toBe(25);
+    expect(hitTextShape(shape, b.w - 1, b.h - 1)).toBe(true);
+    expect(hitTextShape(shape, b.w + 3, b.h - 1)).toBe(false);
   });
 });
+
+

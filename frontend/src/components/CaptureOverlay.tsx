@@ -24,10 +24,13 @@ import {
 import { bytesToBase64 } from '../lib/base64';
 import {
   appendPoint,
-  clampUndoIndex,
   drawShapes,
+  hitTextShape,
   normalizeRect,
+  textFont,
+  textShapeBounds,
   type Shape,
+  type TextShape,
   type ToolKind,
 } from '../lib/captureAnnotate';
 import {
@@ -70,13 +73,20 @@ interface CaptureOverlayProps {
 }
 
 interface DragState {
-  mode: 'new' | 'move' | 'resize' | 'draw';
+  mode: 'new' | 'move' | 'resize' | 'draw' | 'shape';
   startX: number;
   startY: number;
   origin: Sel | null;
   handle: HandleId | null;
   base: Sel | null;
+  /** mode='shape'：被拖动的文字下标与拖动起始形状。 */
+  index?: number;
+  shape?: TextShape;
+  moved?: boolean;
 }
+
+/** 空形状表：历史为空时复用同一引用，避免 memo 失效。 */
+const EMPTY_SHAPES: Shape[] = [];
 
 export default function CaptureOverlay({ width, height, image, onCommit, onCancel }: CaptureOverlayProps) {
   const { t } = useTranslation();
@@ -93,13 +103,38 @@ export default function CaptureOverlay({ width, height, image, onCommit, onCance
   const [tool, setTool] = useState<Tool>('select');
   const [color, setColor] = useState(COLORS[0]);
   const [lineWidth, setLineWidth] = useState(LINE_WIDTHS[1]);
-  const [shapes, setShapes] = useState<Shape[]>([]);
-  const [undoIndex, setUndoIndex] = useState(0);
-  const [textInput, setTextInput] = useState<{ x: number; y: number; value: string } | null>(null);
+  // 快照式历史：每次提交/拖动/编辑/删除都压入完整形状表，撤销重做只移动游标。
+  // 旧实现用「shapes + 前缀下标」，只能表达追加，移动/删除后撤销会丢形状。
+  const [history, setHistory] = useState<Shape[][]>([EMPTY_SHAPES]);
+  const [historyIndex, setHistoryIndex] = useState(0);
+  const [selectedShape, setSelectedShape] = useState<number | null>(null);
+  const [dragShape, setDragShape] = useState<{ index: number; shape: TextShape } | null>(null);
+  const [textInput, setTextInput] = useState<{
+    x: number;
+    y: number;
+    value: string;
+    /** 非空表示正在编辑已有文字；null 表示新增。 */
+    editIndex: number | null;
+    /** 输入会话 id：用于聚焦与防止 blur/pointerdown 重复提交。 */
+    session: number;
+  } | null>(null);
   const [committing, setCommitting] = useState(false);
   const [toolbarSize, setToolbarSize] = useState({ width: 0, height: 0 });
+  const textInputRef = useRef<HTMLInputElement>(null);
+  const textSelectAllRef = useRef(false);
+  const composingRef = useRef(false);
+  const textSeqRef = useRef(0);
+  const lastSubmittedRef = useRef(0);
+  const dragShapeRef = useRef<{ index: number; shape: TextShape } | null>(null);
+  const measureCtxRef = useRef<CanvasRenderingContext2D | null>(null);
 
-  const visibleShapes = useMemo(() => shapes.slice(0, undoIndex), [shapes, undoIndex]);
+  const shapes = history[historyIndex] ?? EMPTY_SHAPES;
+  const visibleShapes = useMemo(() => {
+    if (!dragShape) return shapes;
+    return shapes.map((s, i) => (i === dragShape.index ? dragShape.shape : s));
+  }, [shapes, dragShape]);
+  const canUndo = historyIndex > 0;
+  const canRedo = historyIndex < history.length - 1;
   // 视口 / 快照比例：指针与渲染都经它换算（x、y 可能不等比）。
   const kx = width > 0 ? view.width / width : 1;
   const ky = height > 0 ? view.height / height : 1;
@@ -161,11 +196,89 @@ export default function CaptureOverlay({ width, height, image, onCommit, onCance
     setToolbarSize((prev) => (prev.width === next.width && prev.height === next.height ? prev : next));
   }, [sel, view.width, view.height]);
 
+  // 输入框关闭后把焦点还给浮层根节点：文字提交/取消后焦点会掉到 body，
+  // 而点文字/拖文字时 pointerdown 已 preventDefault（浏览器不再自动聚焦根节点），
+  // 不补这一下 Delete/方向键等快捷键会全部失效。
+  const textOpen = textInput !== null;
   useEffect(() => {
-    rootRef.current?.focus();
-  }, []);
+    if (!textOpen) rootRef.current?.focus({ preventScroll: true });
+  }, [textOpen]);
 
   const cssSel = sel ? toCssRect(sel, bounds, view) : null;
+
+  // 输入框只在打开时聚焦：每次新开一个输入会话 session++，布局完成后显式 focus。
+  // 不能依赖 autoFocus——浏览器对触发它的同一次 mousedown 仍会执行默认聚焦，
+  // 把焦点从 input 抢到浮层根节点，随后 onBlur 直接提交空文本并卸载输入框。
+  useLayoutEffect(() => {
+    const el = textInputRef.current;
+    if (!el) return;
+    el.focus();
+    if (textSelectAllRef.current) {
+      el.select();
+    } else {
+      const end = el.value.length;
+      el.setSelectionRange(end, end);
+    }
+  }, [textInput?.session]);
+
+  // 文字宽度按真实字体测量（与 drawShape 共用 textFont），缺失 canvas 时按字符数估算。
+  const measureTextSize = useCallback((text: string, fontSize: number) => {
+    try {
+      const ctx = measureCtxRef.current ?? (measureCtxRef.current = document.createElement('canvas').getContext('2d'));
+      if (ctx) {
+        ctx.font = textFont(fontSize);
+        const width = Number(ctx.measureText(text)?.width);
+        if (Number.isFinite(width) && width > 0) {
+          return { w: Math.ceil(width) + 4, h: Math.round(fontSize * 1.25) };
+        }
+      }
+    } catch {
+      // 测试环境 / 无 canvas：走下面的估算。
+    }
+    return { w: Math.max(fontSize, Math.ceil(text.length * fontSize * 0.6)), h: Math.round(fontSize * 1.25) };
+  }, []);
+
+  // 从后往前命中文字（后画的在上层）；返回 visibleShapes 下标。
+  const hitTextAt = useCallback(
+    (x: number, y: number): number | null => {
+      for (let i = visibleShapes.length - 1; i >= 0; i--) {
+        const shape = visibleShapes[i];
+        if (shape.kind === 'text' && hitTextShape(shape, x, y)) return i;
+      }
+      return null;
+    },
+    [visibleShapes],
+  );
+
+  const pushShapes = useCallback(
+    (next: Shape[]) => {
+      setHistory((prev) => [...prev.slice(0, historyIndex + 1), next]);
+      setHistoryIndex((i) => i + 1);
+      setSelectedShape(null);
+    },
+    [historyIndex],
+  );
+
+  const chooseTool = (kind: Tool) => {
+    setTool(kind);
+    setSelectedShape(null);
+    dragShapeRef.current = null;
+    setDragShape(null);
+  };
+
+  const openTextInput = (next: { x: number; y: number; value: string; editIndex: number | null }, selectAll: boolean) => {
+    textSelectAllRef.current = selectAll;
+    textSeqRef.current += 1;
+    setTextInput({ ...next, session: textSeqRef.current });
+  };
+
+  const openTextEditor = (index: number) => {
+    const shape = visibleShapes[index];
+    if (!shape || shape.kind !== 'text') return;
+    setSelectedShape(index);
+    setColor(shape.color);
+    openTextInput({ x: shape.x, y: shape.y, value: shape.text, editIndex: index }, true);
+  };
 
   const toSnapshot = useCallback(
     (clientX: number, clientY: number) => {
@@ -191,13 +304,9 @@ export default function CaptureOverlay({ width, height, image, onCommit, onCance
 
   const commitShape = useCallback(
     (shape: Shape) => {
-      setShapes((prev) => {
-        const next = [...prev.slice(0, undoIndex), shape];
-        setUndoIndex(next.length);
-        return next;
-      });
+      pushShapes([...visibleShapes, shape]);
     },
-    [undoIndex],
+    [pushShapes, visibleShapes],
   );
 
   const finishStroke = useCallback(() => {
@@ -234,28 +343,66 @@ export default function CaptureOverlay({ width, height, image, onCommit, onCance
     const p = toSnapshot(e.clientX, e.clientY);
 
     // 文字输入聚焦时先提交再处理新点击（避免文字丢失）。
+    // 输入框自身的 pointerdown 已 stopPropagation，点输入框内部不会走到这里。
     if (textInput) submitText();
 
-    // 1) 已有选区：先判控制点，再判选区内部。
+    // 1) 已有选区：先判控制点，再判文字/选区内部。
     if (sel) {
       const tol = HANDLE_TOL / Math.max(kx, 0.0001);
       const handle = hitHandle(sel, p.x, p.y, tol);
       if (handle) {
+        setSelectedShape(null);
         e.currentTarget.setPointerCapture?.(e.pointerId);
         dragRef.current = { mode: 'resize', startX: p.x, startY: p.y, origin: sel, handle, base: sel };
         return;
       }
-      if (insideSel(sel, p.x, p.y)) {
-        if (tool === 'select') {
+      if (tool === 'text') {
+        const hit = hitTextAt(p.x, p.y);
+        if (hit !== null) {
+          // 文字工具点已有文字 = 编辑。
+          e.preventDefault();
+          openTextEditor(hit);
+          return;
+        }
+        if (insideSel(sel, p.x, p.y)) {
+          // 关键：阻止同一次点击的 mousedown 默认聚焦把焦点从刚挂载的 input
+          // 抢到浮层根节点（tabIndex=-1），否则 input 立刻 blur → 空值提交并消失。
+          e.preventDefault();
+          openTextInput({ x: p.x, y: p.y, value: '', editIndex: null }, false);
+          return;
+        }
+      }
+      if (tool === 'select') {
+        const hit = hitTextAt(p.x, p.y);
+        const hitShape = hit !== null ? visibleShapes[hit] : null;
+        if (hit !== null && hitShape?.kind === 'text') {
+          // 选择工具拖动文字标注：先选中，拖动过程只更新预览，松手才入历史。
+          e.preventDefault();
+          e.currentTarget.setPointerCapture?.(e.pointerId);
+          setSelectedShape(hit);
+          dragRef.current = {
+            mode: 'shape',
+            startX: p.x,
+            startY: p.y,
+            origin: null,
+            handle: null,
+            base: sel,
+            index: hit,
+            shape: hitShape,
+            moved: false,
+          };
+          return;
+        }
+        if (insideSel(sel, p.x, p.y)) {
+          setSelectedShape(null);
           e.currentTarget.setPointerCapture?.(e.pointerId);
           dragRef.current = { mode: 'move', startX: p.x, startY: p.y, origin: sel, handle: null, base: sel };
           return;
         }
-        if (tool === 'text') {
-          setTextInput({ x: p.x, y: p.y, value: '' });
-          return;
-        }
+      }
+      if (tool !== 'select' && tool !== 'text' && insideSel(sel, p.x, p.y)) {
         // 标注工具 + 落在选区内：开始绘制。
+        setSelectedShape(null);
         e.currentTarget.setPointerCapture?.(e.pointerId);
         dragRef.current = { mode: 'draw', startX: p.x, startY: p.y, origin: null, handle: null, base: sel };
         if (tool === 'pen') {
@@ -269,6 +416,7 @@ export default function CaptureOverlay({ width, height, image, onCommit, onCance
     }
 
     // 2) 无选区（或点击在选区外）：开始新选区。
+    setSelectedShape(null);
     e.currentTarget.setPointerCapture?.(e.pointerId);
     dragRef.current = { mode: 'new', startX: p.x, startY: p.y, origin: sel, handle: null, base: sel };
     setSel({ x: p.x, y: p.y, w: 0, h: 0 });
@@ -289,6 +437,23 @@ export default function CaptureOverlay({ width, height, image, onCommit, onCance
     }
     if (drag.mode === 'resize' && drag.base && drag.handle) {
       setSel(resizeSel(drag.base, drag.handle, p.x, p.y, bounds));
+      return;
+    }
+    if (drag.mode === 'shape' && drag.shape && drag.index !== undefined) {
+      const b = textShapeBounds(drag.shape);
+      const rawX = drag.shape.x + (p.x - drag.startX);
+      const rawY = drag.shape.y + (p.y - drag.startY);
+      // 文字要留在选区内：导出只裁剪选区，拖出去就看不见了。
+      const minX = sel?.x ?? 0;
+      const minY = sel?.y ?? 0;
+      const maxX = sel ? Math.max(minX, sel.x + sel.w - b.w) : Math.max(0, width - b.w);
+      const maxY = sel ? Math.max(minY, sel.y + sel.h - b.h) : Math.max(0, height - b.h);
+      const x = Math.min(Math.max(minX, rawX), maxX);
+      const y = Math.min(Math.max(minY, rawY), maxY);
+      if (x !== drag.shape.x || y !== drag.shape.y) drag.moved = true;
+      const next = { index: drag.index, shape: { ...drag.shape, x, y } };
+      dragShapeRef.current = next;
+      setDragShape(next);
       return;
     }
     if (drag.mode === 'draw') {
@@ -317,26 +482,69 @@ export default function CaptureOverlay({ width, height, image, onCommit, onCance
       finishStroke();
       return;
     }
+    if (drag.mode === 'shape') {
+      const preview = dragShapeRef.current;
+      dragShapeRef.current = null;
+      setDragShape(null);
+      dragRef.current = null;
+      // 只有真的移动过才入历史；单纯点一下文字只是选中。
+      if (preview && drag.moved) {
+        const base = history[historyIndex] ?? EMPTY_SHAPES;
+        pushShapes(base.map((s, i) => (i === preview.index ? preview.shape : s)));
+        setSelectedShape(preview.index);
+      }
+      return;
+    }
     dragRef.current = null;
   };
 
   const submitText = () => {
     if (!textInput) return;
+    // pointerdown 提交后 input 卸载时可能再触发一次 blur：同一会话只提交一次。
+    if (lastSubmittedRef.current === textInput.session) return;
+    lastSubmittedRef.current = textInput.session;
     const value = textInput.value.trim();
-    if (value) {
-      commitShape({ kind: 'text', x: textInput.x, y: textInput.y, text: value, color, fontSize: TEXT_FONT_SIZE });
+    const base = history[historyIndex] ?? EMPTY_SHAPES;
+    if (textInput.editIndex !== null) {
+      const original = base[textInput.editIndex];
+      const next = base.filter((_, i) => i !== textInput.editIndex);
+      if (value) {
+        const size = measureTextSize(value, TEXT_FONT_SIZE);
+        next.splice(Math.min(textInput.editIndex, next.length), 0, {
+          kind: 'text',
+          x: textInput.x,
+          y: textInput.y,
+          text: value,
+          color: original?.kind === 'text' ? original.color : color,
+          fontSize: TEXT_FONT_SIZE,
+          ...size,
+        });
+      }
+      pushShapes(next);
+    } else if (value) {
+      const size = measureTextSize(value, TEXT_FONT_SIZE);
+      pushShapes([
+        ...base,
+        { kind: 'text', x: textInput.x, y: textInput.y, text: value, color, fontSize: TEXT_FONT_SIZE, ...size },
+      ]);
     }
     setTextInput(null);
   };
 
-  const undo = () => setUndoIndex((i) => clampUndoIndex(i - 1, shapes.length));
-  const redo = () => setUndoIndex((i) => clampUndoIndex(i + 1, shapes.length));
+  const undo = () => {
+    setHistoryIndex((i) => Math.max(0, i - 1));
+    setSelectedShape(null);
+  };
+  const redo = () => {
+    setHistoryIndex((i) => Math.min(history.length - 1, i + 1));
+    setSelectedShape(null);
+  };
 
   const finish = async (deliver: CaptureDeliver) => {
     if (committing || !isUsable(sel)) return;
     setCommitting(true);
     try {
-      // 离屏合成：裁剪选区 + 重放标注（含未提交的文字），与所见一致。
+      // 离屏合成：裁剪选区 + 重放标注（含未提交/正在编辑的文字），与所见一致。
       const canvas = document.createElement('canvas');
       canvas.width = Math.round(sel.w);
       canvas.height = Math.round(sel.h);
@@ -344,19 +552,41 @@ export default function CaptureOverlay({ width, height, image, onCommit, onCance
       if (!ctx) throw new Error('err.capture.edit_invalid_image');
       ctx.drawImage(image, sel.x, sel.y, sel.w, sel.h, 0, 0, canvas.width, canvas.height);
       ctx.translate(-sel.x, -sel.y);
-      const extras: Shape[] = [];
+      let exportShapes: Shape[] = visibleShapes;
       const pendingText = textInput?.value.trim();
-      if (textInput && pendingText) {
-        extras.push({
-          kind: 'text',
-          x: textInput.x,
-          y: textInput.y,
-          text: pendingText,
-          color,
-          fontSize: TEXT_FONT_SIZE,
-        });
+      if (textInput && textInput.editIndex !== null) {
+        // 编辑中的文字：替换原形状；清空则从导出图里删掉。
+        const original = visibleShapes[textInput.editIndex];
+        const next = visibleShapes.filter((_, i) => i !== textInput.editIndex);
+        if (pendingText) {
+          const size = measureTextSize(pendingText, TEXT_FONT_SIZE);
+          next.splice(Math.min(textInput.editIndex, next.length), 0, {
+            kind: 'text',
+            x: textInput.x,
+            y: textInput.y,
+            text: pendingText,
+            color: original?.kind === 'text' ? original.color : color,
+            fontSize: TEXT_FONT_SIZE,
+            ...size,
+          });
+        }
+        exportShapes = next;
+      } else if (textInput && pendingText) {
+        const size = measureTextSize(pendingText, TEXT_FONT_SIZE);
+        exportShapes = [
+          ...visibleShapes,
+          {
+            kind: 'text',
+            x: textInput.x,
+            y: textInput.y,
+            text: pendingText,
+            color,
+            fontSize: TEXT_FONT_SIZE,
+            ...size,
+          },
+        ];
       }
-      drawShapes(ctx, extras.length > 0 ? [...visibleShapes, ...extras] : visibleShapes);
+      drawShapes(ctx, exportShapes);
       const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
       if (!blob) throw new Error('err.capture.edit_invalid_image');
       const bytes = new Uint8Array(await blob.arrayBuffer());
@@ -375,10 +605,22 @@ export default function CaptureOverlay({ width, height, image, onCommit, onCance
         setTextInput(null);
         return;
       }
+      if (selectedShape !== null) {
+        setSelectedShape(null);
+        return;
+      }
       onCancel();
       return;
     }
     if (textInput) return; // 输入框自己处理 Enter/Esc
+    if ((e.key === 'Delete' || e.key === 'Backspace') && selectedShape !== null) {
+      e.preventDefault();
+      const base = history[historyIndex] ?? EMPTY_SHAPES;
+      if (base[selectedShape]?.kind === 'text') {
+        pushShapes(base.filter((_, i) => i !== selectedShape));
+      }
+      return;
+    }
     if (e.key === 'Enter') {
       e.preventDefault();
       void finish('attach');
@@ -410,12 +652,22 @@ export default function CaptureOverlay({ width, height, image, onCommit, onCance
       }
       return;
     }
-    if (sel && !textInput) {
+    if (sel && !textInput && selectedShape === null) {
       const next = nudgeSel(sel, e.key, e.shiftKey, bounds);
       if (next) {
         e.preventDefault();
         setSel(next);
       }
+    }
+  };
+
+  const onDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (committing || textInput) return;
+    const p = toSnapshot(e.clientX, e.clientY);
+    const hit = hitTextAt(p.x, p.y);
+    if (hit !== null) {
+      e.preventDefault();
+      openTextEditor(hit);
     }
   };
 
@@ -446,6 +698,7 @@ export default function CaptureOverlay({ width, height, image, onCommit, onCance
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
       onPointerCancel={onPointerUp}
+      onDoubleClick={onDoubleClick}
       onContextMenu={(e) => {
         e.preventDefault();
         if (!committing) onCancel();
@@ -500,29 +753,62 @@ export default function CaptureOverlay({ width, height, image, onCommit, onCance
         </span>
       )}
 
+      {/* 选中文字的虚线框：拖动时跟着预览形状走。 */}
+      {selectedShape !== null &&
+        (() => {
+          const shape = visibleShapes[selectedShape];
+          if (!shape || shape.kind !== 'text') return null;
+          const b = textShapeBounds(shape);
+          return (
+            <span
+              data-testid="capture-overlay-text-frame"
+              className="pointer-events-none absolute border border-dashed border-[#22d3ee]"
+              style={{ left: b.x * kx, top: b.y * ky, width: b.w * kx, height: b.h * ky }}
+            />
+          );
+        })()}
+
       {textInput && (
         <input
+          ref={textInputRef}
           data-testid="capture-overlay-text-input"
-          autoFocus
           value={textInput.value}
           placeholder={t('ui.capture.overlay.text_placeholder')}
+          autoComplete="off"
+          spellCheck={false}
           onChange={(e) => setTextInput((prev) => (prev ? { ...prev, value: e.target.value } : prev))}
+          // 点输入框内部是移动光标/选词，不能冒泡到根节点（根节点会先提交文字）。
+          onPointerDown={(e) => e.stopPropagation()}
+          onDoubleClick={(e) => e.stopPropagation()}
+          onContextMenu={(e) => e.stopPropagation()}
+          onCompositionStart={() => {
+            composingRef.current = true;
+          }}
+          onCompositionEnd={() => {
+            composingRef.current = false;
+          }}
           onKeyDown={(e) => {
             e.stopPropagation();
-            if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+            // 中文输入法选词回车：isComposing / keyCode 229 期间交给 IME，不能提交文字。
+            const composing = composingRef.current || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229;
+            if (e.key === 'Enter') {
+              if (composing) return;
               e.preventDefault();
               submitText();
             } else if (e.key === 'Escape') {
+              if (composing) return;
               e.preventDefault();
               setTextInput(null);
             }
           }}
           onBlur={submitText}
-          className="absolute rounded border border-white/40 bg-black/50 px-1 text-white outline-none"
+          className="absolute cursor-text select-text rounded border border-white/40 bg-black/50 px-1 text-white outline-none"
           style={{
             left: textInput.x * kx,
             top: textInput.y * ky,
+            minWidth: 96,
             fontSize: Math.max(12, TEXT_FONT_SIZE * kx),
+            fontFamily: 'system-ui, -apple-system, "Segoe UI", sans-serif',
             color,
           }}
         />
@@ -535,6 +821,8 @@ export default function CaptureOverlay({ width, height, image, onCommit, onCance
           className="kshell-no-drag absolute flex flex-wrap items-center gap-1 rounded-lg border border-white/15 bg-black/70 px-2 py-1 shadow-xl"
           style={{ left: toolbarPos.x, top: toolbarPos.y }}
           onPointerDown={(e) => e.stopPropagation()}
+          // 阻止按钮抢走文字输入框的焦点：改颜色/线宽时不应触发 input 的 blur 提交。
+          onMouseDown={(e) => e.preventDefault()}
         >
           {tools.map((item) => {
             const Icon = item.icon;
@@ -547,7 +835,7 @@ export default function CaptureOverlay({ width, height, image, onCommit, onCance
                 aria-label={item.label}
                 aria-pressed={tool === item.kind}
                 disabled={committing}
-                onClick={() => setTool(item.kind)}
+                onClick={() => chooseTool(item.kind)}
                 className={cn(
                   'rounded p-1.5 text-white/80 hover:bg-white/10 hover:text-white',
                   tool === item.kind && 'bg-white/20 text-white',
@@ -592,7 +880,7 @@ export default function CaptureOverlay({ width, height, image, onCommit, onCance
             data-testid="capture-overlay-undo"
             title={`${t('ui.capture.overlay.undo')} (Ctrl+Z)`}
             aria-label={t('ui.capture.overlay.undo')}
-            disabled={undoIndex === 0}
+            disabled={!canUndo}
             onClick={undo}
             className="rounded p-1.5 text-white/80 hover:bg-white/10 hover:text-white disabled:opacity-30"
           >
@@ -603,7 +891,7 @@ export default function CaptureOverlay({ width, height, image, onCommit, onCance
             data-testid="capture-overlay-redo"
             title={`${t('ui.capture.overlay.redo')} (Ctrl+Y)`}
             aria-label={t('ui.capture.overlay.redo')}
-            disabled={undoIndex >= shapes.length}
+            disabled={!canRedo}
             onClick={redo}
             className="rounded p-1.5 text-white/80 hover:bg-white/10 hover:text-white disabled:opacity-30"
           >

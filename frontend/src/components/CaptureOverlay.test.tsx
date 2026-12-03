@@ -30,6 +30,7 @@ const ctxStub = {
   strokeRect: vi.fn(),
   fillRect: vi.fn(),
   fillText: vi.fn(),
+  measureText: vi.fn(() => ({ width: 40 })),
   save: vi.fn(),
   restore: vi.fn(),
   translate: vi.fn(),
@@ -234,6 +235,126 @@ describe('CaptureOverlay', () => {
     fireEvent.keyDown(input, { key: 'Escape' });
     await waitFor(() => expect(screen.queryByTestId('capture-overlay-text-input')).toBeNull());
     expect(onCancel).not.toHaveBeenCalled();
+  });
+
+  it('文字工具：创建输入框时阻止默认聚焦，输入框保持焦点', async () => {
+    const { root } = renderOverlay();
+    dragSelect(root, 100, 100, 400, 300);
+    await waitFor(() => expect(screen.getByTestId('capture-overlay-toolbar')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByTestId('capture-overlay-tool-text'));
+    // 返回 false = pointerdown 已 preventDefault，浏览器不会再执行 mousedown 的默认聚焦。
+    expect(fireEvent.pointerDown(root, { clientX: 150, clientY: 150, pointerId: 1 })).toBe(false);
+    const input = await screen.findByTestId('capture-overlay-text-input');
+    expect(input).toHaveFocus();
+  });
+
+  it('文字输入框：点输入框内部不提交、不关闭，可继续改文字', async () => {
+    const { root } = renderOverlay();
+    dragSelect(root, 100, 100, 400, 300);
+    await waitFor(() => expect(screen.getByTestId('capture-overlay-toolbar')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByTestId('capture-overlay-tool-text'));
+    fireEvent.pointerDown(root, { clientX: 150, clientY: 150, pointerId: 1 });
+    const input = await screen.findByTestId('capture-overlay-text-input');
+    fireEvent.change(input, { target: { value: 'abc' } });
+    fireEvent.pointerDown(input, { clientX: 160, clientY: 160, pointerId: 1 });
+
+    expect(screen.getByTestId('capture-overlay-text-input')).toHaveValue('abc');
+  });
+
+  it('文字输入框：输入法合成期间 Enter 不提交，合成结束后才提交', async () => {
+    const { root } = renderOverlay();
+    dragSelect(root, 100, 100, 400, 300);
+    await waitFor(() => expect(screen.getByTestId('capture-overlay-toolbar')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByTestId('capture-overlay-tool-text'));
+    fireEvent.pointerDown(root, { clientX: 150, clientY: 150, pointerId: 1 });
+    const input = await screen.findByTestId('capture-overlay-text-input');
+    fireEvent.change(input, { target: { value: '中文' } });
+
+    fireEvent.compositionStart(input);
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
+    expect(screen.getByTestId('capture-overlay-text-input')).toBeInTheDocument();
+    // 部分 IME/旧 Chromium 用 keyCode 229 标记合成中的按键。
+    fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 });
+    expect(screen.getByTestId('capture-overlay-text-input')).toBeInTheDocument();
+
+    fireEvent.compositionEnd(input);
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => expect(screen.queryByTestId('capture-overlay-text-input')).toBeNull());
+    expect(ctxStub.fillText).toHaveBeenCalledWith('中文', 150, 150);
+  });
+
+  it('文字标注：拖动、双击编辑、Delete 删除、撤销恢复', async () => {
+    const { root } = renderOverlay();
+    dragSelect(root, 100, 100, 400, 300);
+    await waitFor(() => expect(screen.getByTestId('capture-overlay-toolbar')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByTestId('capture-overlay-tool-text'));
+    fireEvent.pointerDown(root, { clientX: 150, clientY: 150, pointerId: 1 });
+    let input = await screen.findByTestId('capture-overlay-text-input');
+    fireEvent.change(input, { target: { value: '第一' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => expect(screen.queryByTestId('capture-overlay-text-input')).toBeNull());
+
+    // 选择工具拖动文字：150,150 -> 290,190
+    fireEvent.click(screen.getByTestId('capture-overlay-tool-select'));
+    fireEvent.pointerDown(root, { clientX: 160, clientY: 160, pointerId: 1 });
+    fireEvent.pointerMove(root, { clientX: 300, clientY: 200, pointerId: 1 });
+    fireEvent.pointerUp(root, { clientX: 300, clientY: 200, pointerId: 1 });
+    const frame = await screen.findByTestId('capture-overlay-text-frame');
+    expect(frame).toHaveStyle({ left: '290px', top: '190px' });
+
+    // 双击编辑
+    fireEvent.doubleClick(root, { clientX: 310, clientY: 210 });
+    input = await screen.findByTestId('capture-overlay-text-input');
+    expect(input).toHaveValue('第一');
+    fireEvent.change(input, { target: { value: '第二' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => expect(screen.queryByTestId('capture-overlay-text-input')).toBeNull());
+    expect(ctxStub.fillText).toHaveBeenLastCalledWith('第二', 290, 190);
+
+    // 选中后 Delete 删除
+    fireEvent.pointerDown(root, { clientX: 310, clientY: 210, pointerId: 1 });
+    fireEvent.pointerUp(root, { clientX: 310, clientY: 210, pointerId: 1 });
+    expect(screen.getByTestId('capture-overlay-text-frame')).toBeInTheDocument();
+    fireEvent.keyDown(root, { key: 'Delete' });
+    await waitFor(() => expect(screen.queryByTestId('capture-overlay-text-frame')).toBeNull());
+
+    // Ctrl+Z 撤销删除，文字回来
+    fireEvent.keyDown(root, { key: 'z', ctrlKey: true });
+    fireEvent.doubleClick(root, { clientX: 310, clientY: 210 });
+    expect(await screen.findByTestId('capture-overlay-text-input')).toHaveValue('第二');
+  });
+
+  it('连续添加多个文字：各自保留，撤销只回退最近一次', async () => {
+    const { root } = renderOverlay();
+    dragSelect(root, 100, 100, 400, 300);
+    await waitFor(() => expect(screen.getByTestId('capture-overlay-toolbar')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByTestId('capture-overlay-tool-text'));
+    for (const [x, y, text] of [
+      [150, 150, '第一'],
+      [150, 250, '第二'],
+    ] as const) {
+      fireEvent.pointerDown(root, { clientX: x, clientY: y, pointerId: 1 });
+      const input = await screen.findByTestId('capture-overlay-text-input');
+      fireEvent.change(input, { target: { value: text } });
+      fireEvent.keyDown(input, { key: 'Enter' });
+      await waitFor(() => expect(screen.queryByTestId('capture-overlay-text-input')).toBeNull());
+    }
+    expect(ctxStub.fillText).toHaveBeenCalledWith('第一', 150, 150);
+    expect(ctxStub.fillText).toHaveBeenCalledWith('第二', 150, 250);
+
+    ctxStub.fillText.mockClear();
+    fireEvent.keyDown(root, { key: 'z', ctrlKey: true });
+    // 撤销掉「第二」后重绘，只剩「第一」。
+    await waitFor(() => {
+      const calls = ctxStub.fillText.mock.calls.map((c) => c[0]);
+      expect(calls).toContain('第一');
+      expect(calls).not.toContain('第二');
+    });
   });
 
   it('画矩形后 Ctrl+Z 撤销、Ctrl+Y 重做', async () => {

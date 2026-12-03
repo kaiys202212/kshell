@@ -40,6 +40,29 @@ export interface TextShape {
   text: string;
   color: string;
   fontSize: number;
+  /** 文本包围盒宽高（快照像素）。创建时按实际字体测量，旧数据缺失时按估算回退。 */
+  w?: number;
+  h?: number;
+}
+
+/** 与 drawShape 的 font 完全一致，测量与绘制必须共用，否则命中框会偏移。 */
+export const TEXT_FONT_STACK = 'system-ui, -apple-system, "Segoe UI", sans-serif';
+
+export function textFont(fontSize: number): string {
+  return `${fontSize}px ${TEXT_FONT_STACK}`;
+}
+
+/** 文字标注的包围盒：优先用创建时测量的尺寸，缺失时按字符数估算。 */
+export function textShapeBounds(shape: TextShape): { x: number; y: number; w: number; h: number } {
+  const w = shape.w && shape.w > 0 ? shape.w : Math.max(shape.fontSize, shape.text.length * shape.fontSize * 0.6);
+  const h = shape.h && shape.h > 0 ? shape.h : Math.round(shape.fontSize * 1.25);
+  return { x: shape.x, y: shape.y, w, h };
+}
+
+/** 命中文字标注（含 pad 容差）。 */
+export function hitTextShape(shape: TextShape, x: number, y: number, pad = 2): boolean {
+  const b = textShapeBounds(shape);
+  return x >= b.x - pad && x <= b.x + b.w + pad && y >= b.y - pad && y <= b.y + b.h + pad;
 }
 
 export type Shape = RectShape | ArrowShape | PenShape | TextShape;
@@ -148,7 +171,7 @@ export function drawShape(ctx: StrokeCtx, shape: Shape): void {
     }
     case 'text': {
       if (!shape.text) return;
-      ctx.font = `${shape.fontSize}px system-ui, -apple-system, "Segoe UI", sans-serif`;
+      ctx.font = textFont(shape.fontSize);
       ctx.textBaseline = 'top';
       ctx.fillStyle = shape.color;
       ctx.fillText(shape.text, shape.x, shape.y);
@@ -160,10 +183,4 @@ export function drawShape(ctx: StrokeCtx, shape: Shape): void {
 /** 按顺序重放所有形状。 */
 export function drawShapes(ctx: StrokeCtx, shapes: Shape[]): void {
   for (const shape of shapes) drawShape(ctx, shape);
-}
-
-/** 撤销指针语义：index 表示「当前生效的形状数量」，范围 0..shapes.length。 */
-export function clampUndoIndex(index: number, total: number): number {
-  if (!Number.isFinite(index)) return total;
-  return Math.max(0, Math.min(total, Math.trunc(index)));
 }
