@@ -158,3 +158,30 @@ export function toCssRect(sel: Sel, snapshot: SelBounds, view: Size): Sel {
   const ky = snapshot.height > 0 ? view.height / snapshot.height : 1;
   return { x: sel.x * kx, y: sel.y * ky, w: sel.w * kx, h: sel.h * ky };
 }
+
+/** 渲染盒的视口矩形（CSS 像素）；只取换算需要的四个字段，便于单测与 DOMRect 直接传入。 */
+export interface ViewRect {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * CSS 视口坐标 → 快照物理像素：toCssRect 的逆运算。
+ *
+ * 必须乘「快照/视口」而不是「视口/快照」：窗口铺满虚拟屏时 CSS 尺寸会被 DPI 缩成
+ * 快照的 1/scale（150% 下 2560 物理像素只有 1707 CSS 像素），方向弄反会让选区被
+ * 二次缩小、框选位置整体偏移，且再点选区内会落到选区外而重开选区。
+ */
+export function cssToSnapshot(clientX: number, clientY: number, rect: ViewRect, snapshot: SelBounds): {
+  x: number;
+  y: number;
+} {
+  const kx = rect.width > 0 ? snapshot.width / rect.width : 1;
+  const ky = rect.height > 0 ? snapshot.height / rect.height : 1;
+  return {
+    x: Math.min(snapshot.width, Math.max(0, (clientX - rect.left) * kx)),
+    y: Math.min(snapshot.height, Math.max(0, (clientY - rect.top) * ky)),
+  };
+}

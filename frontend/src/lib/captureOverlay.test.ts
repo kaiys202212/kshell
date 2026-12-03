@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   HANDLE_IDS,
   clampSel,
+  cssToSnapshot,
   handleCenter,
   hitHandle,
   insideSel,
@@ -169,5 +170,32 @@ describe('toCssRect', () => {
       w: 3,
       h: 4,
     });
+  });
+});
+
+describe('cssToSnapshot', () => {
+  const snapshot = { width: 1920, height: 1080 };
+
+  it('按快照/视口比例换算（与 toCssRect 互逆）', () => {
+    // 视口 1280x720（相当于 150% 缩放下渲染），CSS 1px = 快照 1.5px。
+    const rect = { left: 0, top: 0, width: 1280, height: 720 };
+    expect(cssToSnapshot(100, 200, rect, snapshot)).toEqual({ x: 150, y: 300 });
+    expect(cssToSnapshot(1280, 720, rect, snapshot)).toEqual({ x: 1920, y: 1080 });
+    // 与渲染换算互逆：选区转 CSS 再转回快照应还原。
+    const sel = { x: 120, y: 240, w: 600, h: 300 };
+    const css = toCssRect(sel, snapshot, { width: 1280, height: 720 });
+    const back = cssToSnapshot(css.x, css.y, rect, snapshot);
+    expect(back).toEqual({ x: sel.x, y: sel.y });
+  });
+
+  it('扣除视口原点并夹紧到快照边界', () => {
+    const rect = { left: 40, top: 30, width: 640, height: 360 };
+    expect(cssToSnapshot(40, 30, rect, snapshot)).toEqual({ x: 0, y: 0 });
+    expect(cssToSnapshot(-100, -100, rect, snapshot)).toEqual({ x: 0, y: 0 });
+    expect(cssToSnapshot(10000, 10000, rect, snapshot)).toEqual({ x: 1920, y: 1080 });
+  });
+
+  it('视口尺寸为 0 时不除零（回退 1:1）', () => {
+    expect(cssToSnapshot(10, 20, { left: 0, top: 0, width: 0, height: 0 }, snapshot)).toEqual({ x: 10, y: 20 });
   });
 });

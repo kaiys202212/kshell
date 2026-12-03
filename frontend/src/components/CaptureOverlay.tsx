@@ -35,6 +35,7 @@ import {
 } from '../lib/captureAnnotate';
 import {
   HANDLE_IDS,
+  cssToSnapshot,
   handleCenter,
   hitHandle,
   insideSel,
@@ -282,15 +283,23 @@ export default function CaptureOverlay({ width, height, image, onCommit, onCance
 
   const toSnapshot = useCallback(
     (clientX: number, clientY: number) => {
-      const box = rootRef.current?.getBoundingClientRect();
-      const left = box?.left ?? 0;
-      const top = box?.top ?? 0;
-      return {
-        x: Math.min(width, Math.max(0, (clientX - left) * kx)),
-        y: Math.min(height, Math.max(0, (clientY - top) * ky)),
-      };
+      // 每次指针事件都现场测量渲染盒：窗口预热后被移入屏幕、DPI/视口变化后，
+      // 挂载期测得的 view 可能已过期，用它换算会让选区错位。
+      // 底图 canvas 与浮层根节点同尺寸（inset-0 + h-full/w-full），优先用 canvas。
+      const box = (baseRef.current ?? rootRef.current)?.getBoundingClientRect();
+      return cssToSnapshot(
+        clientX,
+        clientY,
+        {
+          left: box?.left ?? 0,
+          top: box?.top ?? 0,
+          width: box?.width || view.width || width,
+          height: box?.height || view.height || height,
+        },
+        bounds,
+      );
     },
-    [kx, ky, width, height],
+    [bounds, width, height, view.width, view.height],
   );
 
   const paintDraft = useCallback(() => {

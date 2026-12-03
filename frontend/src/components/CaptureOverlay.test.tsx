@@ -407,3 +407,71 @@ describe('CaptureOverlay', () => {
     expect(screen.getByTestId('capture-overlay-size')).toHaveTextContent('300 × 200');
   });
 });
+
+// 缩放视口（等价 200% DPI 下的 WebView2）：快照 1000x800 物理像素铺进 500x400 CSS 视口。
+// 指针换算必须「CSS × (快照/视口)」，而不是反向相乘；否则圈画尺寸缩小、选区框与拖拽轨迹错位，
+// 且再点选区内会因坐标落到选区外而重开选区（真机 125%/150% 缩放下复现）。
+describe('CaptureOverlay 缩放视口坐标换算', () => {
+  function mockScaledViewport() {
+    const box = {
+      left: 0,
+      top: 0,
+      width: 500,
+      height: 400,
+      right: 500,
+      bottom: 400,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    } as DOMRect;
+    const root = screen.getByTestId('capture-overlay');
+    for (const el of [root, ...Array.from(root.querySelectorAll('canvas'))]) {
+      vi.spyOn(el, 'getBoundingClientRect').mockReturnValue(box);
+      Object.defineProperty(el, 'clientWidth', { configurable: true, value: 500 });
+      Object.defineProperty(el, 'clientHeight', { configurable: true, value: 400 });
+    }
+    return root;
+  }
+
+  function renderScaled() {
+    render(<CaptureOverlay width={1000} height={800} image={{} as CanvasImageSource} onCommit={vi.fn()} onCancel={vi.fn()} />);
+    return mockScaledViewport();
+  }
+
+  function frameRect() {
+    const frame = screen.getByTestId('capture-overlay-sel-frame');
+    return {
+      x: Number(frame.getAttribute('x')),
+      y: Number(frame.getAttribute('y')),
+      w: Number(frame.getAttribute('width')),
+      h: Number(frame.getAttribute('height')),
+    };
+  }
+
+  it('选区尺寸与选区框都按快照比例还原（CSS 200px = 快照 400px）', async () => {
+    const root = renderScaled();
+    dragSelect(root, 50, 50, 250, 200);
+    // 快照坐标：x/y=100、尺寸 400x300；渲染回 CSS 应正好是拖拽轨迹 50,50 → 250,200。
+    await waitFor(() => expect(screen.getByTestId('capture-overlay-size')).toHaveTextContent('400 × 300'));
+    expect(frameRect()).toEqual({ x: 50, y: 50, w: 200, h: 150 });
+  });
+
+  it('选好标注工具后在可视选区内拖拽应标注，而不是重开选区', async () => {
+    const root = renderScaled();
+    dragSelect(root, 50, 50, 250, 200);
+    await waitFor(() => expect(screen.getByTestId('capture-overlay-toolbar')).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId('capture-overlay-tool-rect'));
+
+    // 从选区框中心起笔——用户视角明确落在已圈画的区域内。
+    const f = frameRect();
+    const x0 = f.x + f.w / 2;
+    const y0 = f.y + f.h / 2;
+    fireEvent.pointerDown(root, { clientX: x0, clientY: y0, pointerId: 1 });
+    fireEvent.pointerMove(root, { clientX: x0 + 30, clientY: y0 + 20, pointerId: 1 });
+    fireEvent.pointerUp(root, { clientX: x0 + 30, clientY: y0 + 20, pointerId: 1 });
+
+    // 选区未被重置，且矩形标注已入历史（可撤销）。
+    expect(screen.getByTestId('capture-overlay-size')).toHaveTextContent('400 × 300');
+    expect(screen.getByTestId('capture-overlay-undo')).not.toBeDisabled();
+  });
+});
