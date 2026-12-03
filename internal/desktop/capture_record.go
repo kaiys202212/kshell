@@ -520,15 +520,15 @@ func (a *App) startGifRecording(ctx context.Context, cfg config.CaptureConfig, r
 	}
 	ts := captureNow()
 	rec := &gifRecording{
-		cfg:           cfg,
-		region:        region,
-		started:       ts,
-		limit:         time.Duration(cfg.GIF.MaxSeconds) * time.Second,
-		stopCh:        make(chan struct{}),
-		done:          make(chan struct{}),
-		outPath:            filepath.Join(dir, "rec-"+ts.Format("20060102-150405.000")+".gif"),
-		restoreWindow:      restore,
-		restoreVisible:     restoreVisible,
+		cfg:            cfg,
+		region:         region,
+		started:        ts,
+		limit:          time.Duration(cfg.GIF.MaxSeconds) * time.Second,
+		stopCh:         make(chan struct{}),
+		done:           make(chan struct{}),
+		outPath:        filepath.Join(dir, "rec-"+ts.Format("20060102-150405.000")+".gif"),
+		restoreWindow:  restore,
+		restoreVisible: restoreVisible,
 	}
 	rec.partPath = rec.outPath + ".part"
 
@@ -569,6 +569,7 @@ func (a *App) startGifRecording(ctx context.Context, cfg config.CaptureConfig, r
 		Rect:      barRect,
 		StartedAt: rec.started,
 		Limit:     rec.limit,
+		Scale:     scale,
 		OnStop:    func() { _ = a.StopGifRecording() },
 	}); berr == nil {
 		rec.bar = bar

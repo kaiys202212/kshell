@@ -43,3 +43,22 @@ func borderStrips(outer Rect, thickness int) [4]Rect {
 		{X: x + w - thickness, Y: y + thickness, W: thickness, H: h - 2*thickness},
 	}
 }
+
+// borderLayers 把录制边框拆成「衬底 + 强调」两层环带：
+//   - base 覆盖 region 外扩 thickness 的整圈（深色衬底，保证浅色壁纸上也清晰）；
+//   - accent 是紧贴 region 外沿的细线（约 1/4 厚度，最少 1px），与截图选区同色。
+//
+// 四边布局与 borderStrips 一致，环带全部位于 region 之外，不会进抓取帧。
+// 选区为空、厚度非法或厚度超过选区一半导致无法切分时返回零值。
+func borderLayers(region Rect, thickness int) (base, accent [4]Rect) {
+	if region.Empty() || thickness < 1 {
+		return [4]Rect{}, [4]Rect{}
+	}
+	accentThickness := thickness / 4
+	if accentThickness < 1 {
+		accentThickness = 1
+	}
+	base = borderStrips(borderRect(region, thickness), thickness)
+	accent = borderStrips(borderRect(region, accentThickness), accentThickness)
+	return base, accent
+}

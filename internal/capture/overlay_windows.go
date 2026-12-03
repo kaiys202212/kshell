@@ -27,35 +27,51 @@ const (
 	wsExLayered    = 0x00080000
 	wsExNoactivate = 0x08000000
 
-	lwaAlpha      = 0x2
-	swShow        = 5
-	hwndTopmost   = ^uintptr(0) // (HWND)-1：置顶序位
-	swpNoSize     = 0x0001
-	swpNoMove     = 0x0002
-	swpNoActivate = 0x0010
-	swpShowWindow = 0x0040
-	idcArrow      = 32512
-	idcHand       = 32649
-	blackBrushIdx = 4
-	transparentBk = 1
-	dtCenter      = 0x1
-	dtVCenter     = 0x4
-	dtSingleLine  = 0x20
+	lwaAlpha       = 0x2
+	swShow         = 5
+	hwndTopmost    = ^uintptr(0) // (HWND)-1：置顶序位
+	swpNoSize      = 0x0001
+	swpNoMove      = 0x0002
+	swpNoActivate  = 0x0010
+	swpShowWindow  = 0x0040
+	idcArrow       = 32512
+	idcHand        = 32649
+	blackBrushIdx  = 4
+	nullPenIdx     = 8
+	transparentBk  = 1
+	dtCenter       = 0x1
+	dtVCenter      = 0x4
+	dtSingleLine   = 0x20
+	dtCalcRect     = 0x400
+	psSolid        = 0
+	charsetDefault = 1
+	// 深色背景下用灰度抗锯齿：ClearType 的亚像素彩边在深底/截图里很明显。
+	antialiasedQuality = 4
+	fwMedium           = 500
+	fwSemibold         = 600
 
-	wmDestroy         = 0x0002
-	wmClose           = 0x0010
-	wmPaint           = 0x000F
-	wmEraseBkgnd      = 0x0014
-	wmTimer           = 0x0113
-	wmKeyDown         = 0x0100
-	wmMouseMove       = 0x0200
-	wmLButtonDown     = 0x0201
-	wmLButtonUp       = 0x0202
-	wmRButtonUp       = 0x0205
-	wmDisplayChange   = 0x007E
-	vkEscape          = 0x1B
-	stopBarTimerID = 1
-	overlayHintPad = 6
+	// 停止条配色（COLORREF = B<<16|G<<8|R），与截图浮层同一套深色语言。
+	stopBarBgColor    = 0x00221B17 // #171b22
+	stopBarEdgeColor  = 0x0050413A // #3a4150
+	stopBarSepColor   = 0x0039302B // #2b3039
+	stopBarTextColor  = 0x00F9F5F1 // #f1f5f9
+	stopBarMutedColor = 0x00A1938B // #8b93a1
+	stopBarDotColor   = 0x004444EF // #ef4444
+
+	wmDestroy       = 0x0002
+	wmClose         = 0x0010
+	wmPaint         = 0x000F
+	wmEraseBkgnd    = 0x0014
+	wmTimer         = 0x0113
+	wmKeyDown       = 0x0100
+	wmMouseMove     = 0x0200
+	wmLButtonDown   = 0x0201
+	wmLButtonUp     = 0x0202
+	wmRButtonUp     = 0x0205
+	wmDisplayChange = 0x007E
+	vkEscape        = 0x1B
+	stopBarTimerID  = 1
+	overlayHintPad  = 6
 )
 
 var postWindowClose = func(hwnd uintptr) {
@@ -81,28 +97,28 @@ var (
 )
 
 var (
-	procCreateWindowExW2         = modUser32.NewProc("CreateWindowExW")
-	procDefWindowProcW2          = modUser32.NewProc("DefWindowProcW")
-	procRegisterClassExW2        = modUser32.NewProc("RegisterClassExW")
-	procDestroyWindow2           = modUser32.NewProc("DestroyWindow")
-	procShowWindow2              = modUser32.NewProc("ShowWindow")
-	procSetWindowPos2            = modUser32.NewProc("SetWindowPos")
-	procSetForegroundWindow2     = modUser32.NewProc("SetForegroundWindow")
-	procSetFocus2                = modUser32.NewProc("SetFocus")
-	procTranslateMessage2        = modUser32.NewProc("TranslateMessage")
-	procDispatchMessageW2        = modUser32.NewProc("DispatchMessageW")
-	procPostQuitMessage2         = modUser32.NewProc("PostQuitMessage")
-	procPostMessageW2            = modUser32.NewProc("PostMessageW")
-	procLoadCursorW2             = modUser32.NewProc("LoadCursorW")
-	procSetCapture2              = modUser32.NewProc("SetCapture")
-	procReleaseCapture2          = modUser32.NewProc("ReleaseCapture")
-	procInvalidateRect2          = modUser32.NewProc("InvalidateRect")
-	procSetTimer2                = modUser32.NewProc("SetTimer")
-	procKillTimer2               = modUser32.NewProc("KillTimer")
-	procSetLayeredWindowAttrs    = modUser32.NewProc("SetLayeredWindowAttributes")
-	procBeginPaint2              = modUser32.NewProc("BeginPaint")
-	procEndPaint2                = modUser32.NewProc("EndPaint")
-	procDrawTextW2               = modUser32.NewProc("DrawTextW")
+	procCreateWindowExW2      = modUser32.NewProc("CreateWindowExW")
+	procDefWindowProcW2       = modUser32.NewProc("DefWindowProcW")
+	procRegisterClassExW2     = modUser32.NewProc("RegisterClassExW")
+	procDestroyWindow2        = modUser32.NewProc("DestroyWindow")
+	procShowWindow2           = modUser32.NewProc("ShowWindow")
+	procSetWindowPos2         = modUser32.NewProc("SetWindowPos")
+	procSetForegroundWindow2  = modUser32.NewProc("SetForegroundWindow")
+	procSetFocus2             = modUser32.NewProc("SetFocus")
+	procTranslateMessage2     = modUser32.NewProc("TranslateMessage")
+	procDispatchMessageW2     = modUser32.NewProc("DispatchMessageW")
+	procPostQuitMessage2      = modUser32.NewProc("PostQuitMessage")
+	procPostMessageW2         = modUser32.NewProc("PostMessageW")
+	procLoadCursorW2          = modUser32.NewProc("LoadCursorW")
+	procSetCapture2           = modUser32.NewProc("SetCapture")
+	procReleaseCapture2       = modUser32.NewProc("ReleaseCapture")
+	procInvalidateRect2       = modUser32.NewProc("InvalidateRect")
+	procSetTimer2             = modUser32.NewProc("SetTimer")
+	procKillTimer2            = modUser32.NewProc("KillTimer")
+	procSetLayeredWindowAttrs = modUser32.NewProc("SetLayeredWindowAttributes")
+	procBeginPaint2           = modUser32.NewProc("BeginPaint")
+	procEndPaint2             = modUser32.NewProc("EndPaint")
+	procDrawTextW2            = modUser32.NewProc("DrawTextW")
 	// FillRect/FrameRect 由 user32 导出（gdi32 无此符号，取错 DLL 会在首次绘制时 panic）。
 	procFillRect2         = modUser32.NewProc("FillRect")
 	procFrameRect2        = modUser32.NewProc("FrameRect")
@@ -111,6 +127,11 @@ var (
 	procSetBkMode2        = modGdi32.NewProc("SetBkMode")
 	procSetTextColor2     = modGdi32.NewProc("SetTextColor")
 	procDeleteObject2     = modGdi32.NewProc("DeleteObject")
+	procSelectObject2     = modGdi32.NewProc("SelectObject")
+	procCreateFontW       = modGdi32.NewProc("CreateFontW")
+	procCreatePen2        = modGdi32.NewProc("CreatePen")
+	procEllipse2          = modGdi32.NewProc("Ellipse")
+	procRoundRect2        = modGdi32.NewProc("RoundRect")
 )
 
 type paintStruct2 struct {
@@ -452,6 +473,7 @@ type stopBar struct {
 	rect      Rect
 	started   time.Time
 	limit     time.Duration
+	scale     float64
 	onStop    func()
 	closed    chan struct{}
 }
@@ -461,10 +483,18 @@ func NewStopBar(opts StopBarOptions) (StopBar, error) {
 	if opts.Rect.Empty() {
 		return nil, fmt.Errorf("%w|停止条位置为空", ErrInvalidRegion)
 	}
+	scale := opts.Scale
+	if scale <= 0 {
+		scale = float64(opts.Rect.H) / stopBarDesignH
+	}
+	if scale <= 0 {
+		scale = 1
+	}
 	bar := &stopBar{
 		rect:    opts.Rect,
 		started: opts.StartedAt,
 		limit:   opts.Limit,
+		scale:   scale,
 		onStop:  opts.OnStop,
 		closed:  make(chan struct{}),
 	}
@@ -609,28 +639,138 @@ func (b *stopBar) paint(hwnd uintptr) {
 		return
 	}
 	defer procEndPaint2.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
+	b.draw(hdc)
+}
 
+// draw 把停止条绘制到给定 HDC（窗口绘制与离屏视觉验证共用）。
+func (b *stopBar) draw(hdc uintptr) {
+	lay := layoutStopBar(b.rect.W, b.rect.H)
+	if lay.Full.Empty() {
+		return
+	}
+	scale := float64(b.rect.H) / stopBarDesignH
+	if b.scale > 0 {
+		scale = b.scale
+	}
+	n := func(v float64) int { return int(v*scale + 0.5) }
+	penW := n(1)
+	if penW < 1 {
+		penW = 1
+	}
+
+	// 1) 先整窗铺颜色键：圆角之外的像素保持透明，避免出现深色直角底。
 	full := rect32{Left: 0, Top: 0, Right: int32(b.rect.W), Bottom: int32(b.rect.H)}
-	// #1e2430 → COLORREF = B<<16|G<<8|R（红绿蓝字节序相反）
-	brush, _, _ := procCreateSolidBrush2.Call(0x0030241e)
-	procFillRect2.Call(hdc, uintptr(unsafe.Pointer(&full)), brush)
-	procDeleteObject2.Call(brush)
-	// 1px 亮边：深底上勾一圈浅灰，提升与各种壁纸的对比度。
-	edge := rect32{Left: 0, Top: 0, Right: int32(b.rect.W), Bottom: int32(b.rect.H)}
-	edgeBrush, _, _ := procCreateSolidBrush2.Call(0x00b8b8b8)
-	procFrameRect2.Call(hdc, uintptr(unsafe.Pointer(&edge)), edgeBrush)
-	procDeleteObject2.Call(edgeBrush)
+	keyBrush, _, _ := procCreateSolidBrush2.Call(borderKeyColor)
+	procFillRect2.Call(hdc, uintptr(unsafe.Pointer(&full)), keyBrush)
+	procDeleteObject2.Call(keyBrush)
 
+	// 2) 圆角胶囊底：深色填充 + 1px 描边（对齐截图工具条的 bg-black/70 + white/15）。
+	bgBrush, _, _ := procCreateSolidBrush2.Call(stopBarBgColor)
+	edgePen, _, _ := procCreatePen2.Call(psSolid, uintptr(penW), stopBarEdgeColor)
+	oldBrush, _, _ := procSelectObject2.Call(hdc, bgBrush)
+	oldPen, _, _ := procSelectObject2.Call(hdc, edgePen)
+	procRoundRect2.Call(hdc,
+		0, 0, uintptr(int32(b.rect.W-1)), uintptr(int32(b.rect.H-1)),
+		uintptr(int32(lay.Radius*2)), uintptr(int32(lay.Radius*2)))
+	procSelectObject2.Call(hdc, oldPen)
+	procSelectObject2.Call(hdc, oldBrush)
+	procDeleteObject2.Call(edgePen)
+	procDeleteObject2.Call(bgBrush)
+
+	// 3) 红色停止圆点（用绘制代替「■」字符，跨字体/DPI 都稳定）。
+	dotBrush, _, _ := procCreateSolidBrush2.Call(stopBarDotColor)
+	nullPen, _, _ := procGetStockObject2.Call(nullPenIdx)
+	oldBrush, _, _ = procSelectObject2.Call(hdc, dotBrush)
+	oldPen, _, _ = procSelectObject2.Call(hdc, nullPen)
+	procEllipse2.Call(hdc,
+		uintptr(int32(lay.Dot.X)), uintptr(int32(lay.Dot.Y)),
+		uintptr(int32(lay.Dot.X+lay.Dot.W)), uintptr(int32(lay.Dot.Y+lay.Dot.H)))
+	procSelectObject2.Call(hdc, oldPen)
+	procSelectObject2.Call(hdc, oldBrush)
+	procDeleteObject2.Call(dotBrush)
+
+	// 4) 竖分隔线：按钮区与计时器区分离。
+	sepRect := rect32{
+		Left:   int32(lay.Divider.X),
+		Top:    int32(lay.Divider.Y),
+		Right:  int32(lay.Divider.X + lay.Divider.W),
+		Bottom: int32(lay.Divider.Y + lay.Divider.H),
+	}
+	sepBrush, _, _ := procCreateSolidBrush2.Call(stopBarSepColor)
+	procFillRect2.Call(hdc, uintptr(unsafe.Pointer(&sepRect)), sepBrush)
+	procDeleteObject2.Call(sepBrush)
+
+	// 5) 文本：雅黑「停止」+ Consolas 计时器；计时器分「当前时间 / 上限」两色。
+	procSetBkMode2.Call(hdc, transparentBk)
 	elapsed := time.Since(b.started)
 	if elapsed < 0 {
 		elapsed = 0
 	}
-	label := fmt.Sprintf("■  停止 · %s / %s", clockText(elapsed), clockText(b.limit))
-	txt, _ := windows.UTF16PtrFromString(label)
-	procSetBkMode2.Call(hdc, transparentBk)
-	procSetTextColor2.Call(hdc, 0x00FFFFFF)
-	procDrawTextW2.Call(hdc, uintptr(unsafe.Pointer(txt)), ^uintptr(0),
-		uintptr(unsafe.Pointer(&full)), dtCenter|dtVCenter|dtSingleLine)
+
+	labelFont := createStopBarFont(n(13), fwMedium, "Microsoft YaHei UI")
+	if labelFont != 0 {
+		oldFont, _, _ := procSelectObject2.Call(hdc, labelFont)
+		labelRect := rect32{
+			Left: int32(lay.Label.X), Top: int32(lay.Label.Y),
+			Right: int32(lay.Label.X + lay.Label.W), Bottom: int32(lay.Label.Y + lay.Label.H),
+		}
+		label, _ := windows.UTF16PtrFromString("停止")
+		procSetTextColor2.Call(hdc, stopBarTextColor)
+		procDrawTextW2.Call(hdc, uintptr(unsafe.Pointer(label)), ^uintptr(0),
+			uintptr(unsafe.Pointer(&labelRect)), dtCenter|dtVCenter|dtSingleLine)
+		procSelectObject2.Call(hdc, oldFont)
+		procDeleteObject2.Call(labelFont)
+	}
+
+	timerFont := createStopBarFont(n(13), fwSemibold, "Consolas")
+	if timerFont != 0 {
+		oldFont, _, _ := procSelectObject2.Call(hdc, timerFont)
+		timerRect := rect32{
+			Left: int32(lay.Timer.X), Top: int32(lay.Timer.Y),
+			Right: int32(lay.Timer.X + lay.Timer.W), Bottom: int32(lay.Timer.Y + lay.Timer.H),
+		}
+		// 先量「当前时间」的宽度（DT_CALCRECT 不绘制），再分段画两种颜色。
+		measure := timerRect
+		cur := clockText(elapsed)
+		curTxt, _ := windows.UTF16PtrFromString(cur)
+		procDrawTextW2.Call(hdc, uintptr(unsafe.Pointer(curTxt)), ^uintptr(0),
+			uintptr(unsafe.Pointer(&measure)), dtCalcRect|dtSingleLine)
+		curW := measure.Right - measure.Left
+
+		procSetTextColor2.Call(hdc, stopBarTextColor)
+		procDrawTextW2.Call(hdc, uintptr(unsafe.Pointer(curTxt)), ^uintptr(0),
+			uintptr(unsafe.Pointer(&timerRect)), dtVCenter|dtSingleLine)
+
+		suffix := " / " + clockText(b.limit)
+		suffixTxt, _ := windows.UTF16PtrFromString(suffix)
+		suffixRect := rect32{
+			Left:   timerRect.Left + curW,
+			Top:    timerRect.Top,
+			Right:  timerRect.Right,
+			Bottom: timerRect.Bottom,
+		}
+		procSetTextColor2.Call(hdc, stopBarMutedColor)
+		procDrawTextW2.Call(hdc, uintptr(unsafe.Pointer(suffixTxt)), ^uintptr(0),
+			uintptr(unsafe.Pointer(&suffixRect)), dtVCenter|dtSingleLine)
+		procSelectObject2.Call(hdc, oldFont)
+		procDeleteObject2.Call(timerFont)
+	}
+}
+
+// createStopBarFont 按像素高度创建字体；失败返回 0（调用方跳过该段文字）。
+// nHeight 传负值表示字符高度而非单元格高度，避免不同字体行高差异导致文字偏上。
+func createStopBarFont(height int, weight uintptr, face string) uintptr {
+	if height < 1 {
+		height = 1
+	}
+	facePtr, _ := windows.UTF16PtrFromString(face)
+	font, _, _ := procCreateFontW.Call(
+		uintptr(int32(-height)), 0, 0, 0,
+		weight, 0, 0, 0,
+		charsetDefault, 0, 0, antialiasedQuality, 0,
+		uintptr(unsafe.Pointer(facePtr)),
+	)
+	return font
 }
 
 // clockText 把时长格式化为 mm:ss。

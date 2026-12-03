@@ -14,21 +14,25 @@ import (
 
 // 录制期间常驻边框：单窗口 + 颜色键透明，只画选区外沿的四条环带。
 // 环带全部位于选区之外（抓取矩形不含边框），因此不会进入抓取帧，无需掩码兜底。
+// 视觉与截图选区一致：内圈青色细线（accent）+ 外侧近黑衬底（base），
+// 浅色/深色壁纸上都能看清边界。
 // 注意：不要设置 WDA_EXCLUDEFROMCAPTURE——那会把边框从抓屏/串流端整体隐藏，
 // 用户在远程桌面/投屏/游戏串流下录制时就看不到这圈边界。
 
 const (
-	lwaColorKey     = 0x1
-	borderClass     = "KShellCaptureBorder"
-	borderColor     = 0x002020E0 // COLORREF(0x00BBGGRR)：红色描边
-	borderKeyColor  = 0x00010101 // 颜色键（近黑罕见色，画到即透明）
-	wsExTransparent = 0x00000020 // 鼠标穿透：边框只做视觉提示，不吞选区外侧点击
+	lwaColorKey       = 0x1
+	borderClass       = "KShellCaptureBorder"
+	borderBaseColor   = 0x00181310 // COLORREF(0x00BBGGRR) #101318：深色衬底
+	borderAccentColor = 0x00EED322 // #22d3ee：与截图选区一致的青色细线
+	borderKeyColor    = 0x00010101 // 颜色键（近黑罕见色，画到即透明）
+	wsExTransparent   = 0x00000020 // 鼠标穿透：边框只做视觉提示，不吞选区外侧点击
 )
 
 var procUpdateWindow = modUser32.NewProc("UpdateWindow")
 
 type regionBorder struct {
 	mu        sync.Mutex
+	region    Rect
 	outer     Rect
 	thickness int
 	hwnd      uintptr
@@ -46,6 +50,7 @@ func NewRegionBorder(opts RegionBorderOptions) (RegionBorder, error) {
 		thickness = 1
 	}
 	b := &regionBorder{
+		region:    opts.Region,
 		outer:     borderRect(opts.Region, thickness),
 		thickness: thickness,
 		closed:    make(chan struct{}),
@@ -188,8 +193,20 @@ func (b *regionBorder) paint(hwnd uintptr) {
 	procFillRect2.Call(hdc, uintptr(unsafe.Pointer(&full)), keyBrush)
 	procDeleteObject2.Call(keyBrush)
 
-	brush, _, _ := procCreateSolidBrush2.Call(borderColor)
-	for _, s := range borderStrips(b.outer, b.thickness) {
+	// 两层环带：先画深色衬底覆盖全厚度，再画青色细线覆盖最内圈（紧贴选区）。
+	base, accent := borderLayers(b.region, b.thickness)
+	b.fillStrips(hdc, base, borderBaseColor)
+	b.fillStrips(hdc, accent, borderAccentColor)
+}
+
+// fillStrips 把一组屏幕坐标环带平移到窗口坐标后填色。
+func (b *regionBorder) fillStrips(hdc uintptr, strips [4]Rect, color uintptr) {
+	brush, _, _ := procCreateSolidBrush2.Call(color)
+	defer procDeleteObject2.Call(brush)
+	for _, s := range strips {
+		if s.Empty() {
+			continue
+		}
 		r := rect32{
 			Left:   int32(s.X - b.outer.X),
 			Top:    int32(s.Y - b.outer.Y),
@@ -198,5 +215,4 @@ func (b *regionBorder) paint(hwnd uintptr) {
 		}
 		procFillRect2.Call(hdc, uintptr(unsafe.Pointer(&r)), brush)
 	}
-	procDeleteObject2.Call(brush)
 }

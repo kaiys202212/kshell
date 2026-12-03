@@ -60,3 +60,67 @@ func rectsIntersect(a, b Rect) bool {
 	}
 	return a.X < b.X+b.W && b.X < a.X+a.W && a.Y < b.Y+b.H && b.Y < a.Y+a.H
 }
+
+// 双层描边：外层深色衬底覆盖整个环带，内层强调色紧贴选区，视觉与截图选区一致。
+func TestBorderLayers(t *testing.T) {
+	cases := []struct {
+		name      string
+		region    Rect
+		thickness int
+		accent    int
+	}{
+		{"100%", Rect{X: 100, Y: 50, W: 300, H: 200}, 4, 1},
+		{"150%", Rect{X: -1920, Y: -200, W: 800, H: 600}, 6, 1},
+		{"200%", Rect{X: 0, Y: 0, W: 640, H: 480}, 8, 2},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			base, accent := borderLayers(tc.region, tc.thickness)
+			baseOuter := borderRect(tc.region, tc.thickness)
+			baseArea := 0
+			for i, s := range base {
+				if s.Empty() {
+					t.Fatalf("base strip %d 为空", i)
+				}
+				if rectsIntersect(s, tc.region) {
+					t.Fatalf("base strip %d=%+v 侵入选区", i, s)
+				}
+				baseArea += s.W * s.H
+			}
+			if want := baseOuter.W*baseOuter.H - tc.region.W*tc.region.H; baseArea != want {
+				t.Fatalf("base 环带面积=%d, want %d", baseArea, want)
+			}
+
+			accentOuter := borderRect(tc.region, tc.accent)
+			accentArea := 0
+			for i, s := range accent {
+				if s.Empty() {
+					t.Fatalf("accent strip %d 为空（期望厚度 %d）", i, tc.accent)
+				}
+				if rectsIntersect(s, tc.region) {
+					t.Fatalf("accent strip %d=%+v 侵入选区", i, s)
+				}
+				// 强调色必须落在衬底环带内部（不越出外沿）。
+				if s.X < baseOuter.X || s.Y < baseOuter.Y ||
+					s.X+s.W > baseOuter.X+baseOuter.W || s.Y+s.H > baseOuter.Y+baseOuter.H {
+					t.Fatalf("accent strip %d=%+v 越出 base 外沿 %+v", i, s, baseOuter)
+				}
+				accentArea += s.W * s.H
+			}
+			if want := accentOuter.W*accentOuter.H - tc.region.W*tc.region.H; accentArea != want {
+				t.Fatalf("accent 环带面积=%d, want %d", accentArea, want)
+			}
+		})
+	}
+}
+
+func TestBorderLayersDegenerate(t *testing.T) {
+	base, accent := borderLayers(Rect{}, 4)
+	if base != [4]Rect{} || accent != [4]Rect{} {
+		t.Fatalf("空选区应为零值：base=%+v accent=%+v", base, accent)
+	}
+	base, accent = borderLayers(Rect{X: 0, Y: 0, W: 10, H: 10}, 0)
+	if base != [4]Rect{} || accent != [4]Rect{} {
+		t.Fatalf("厚度 0 应为零值：base=%+v accent=%+v", base, accent)
+	}
+}
