@@ -367,21 +367,41 @@ func TestScreenshotHotkeyInEditingStartsNewSelection(t *testing.T) {
 	waitState(t, a, CaptureStateIdle, 2*time.Second)
 }
 
+// ensureMainWindowVisible 只负责让主窗可见，不得改变原尺寸/最大化状态：
+// SC_RESTORE（windowUnminimise）对最大化窗口会解除最大化，只有真的最小化才调用。
 func TestEnsureMainWindowVisibleShowsAndUnminimises(t *testing.T) {
-	a, _, _ := editTestApp(t)
-	a.ctx = context.Background()
-	var shows, unmin int
-	origShow, origUnmin := windowShow, windowUnminimise
-	windowShow = func(context.Context) { shows++ }
-	windowUnminimise = func(context.Context) { unmin++ }
-	t.Cleanup(func() { windowShow, windowUnminimise = origShow, origUnmin })
-	a.setWindowHidden(true)
-
-	a.ensureMainWindowVisible()
-	if shows != 1 || unmin != 1 {
-		t.Fatalf("show=%d unminimise=%d, want 1/1", shows, unmin)
+	cases := []struct {
+		name      string
+		minimised bool
+		wantShows int
+		wantUnmin int
+	}{
+		{name: "maximised_not_minimised", minimised: false, wantShows: 1, wantUnmin: 0},
+		{name: "minimised", minimised: true, wantShows: 0, wantUnmin: 1},
 	}
-	if a.windowHidden {
-		t.Fatal("应同步清除 windowHidden 标记")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a, _, _ := editTestApp(t)
+			a.ctx = context.Background()
+			var shows, unmin int
+			origShow, origUnmin := windowShow, windowUnminimise
+			origMin := windowIsMinimised
+			windowShow = func(context.Context) { shows++ }
+			windowUnminimise = func(context.Context) { unmin++ }
+			windowIsMinimised = func(context.Context) bool { return tc.minimised }
+			t.Cleanup(func() {
+				windowShow, windowUnminimise = origShow, origUnmin
+				windowIsMinimised = origMin
+			})
+			a.setWindowHidden(true)
+
+			a.ensureMainWindowVisible()
+			if shows != tc.wantShows || unmin != tc.wantUnmin {
+				t.Fatalf("show=%d unminimise=%d, want %d/%d", shows, unmin, tc.wantShows, tc.wantUnmin)
+			}
+			if a.windowHidden {
+				t.Fatal("应同步清除 windowHidden 标记")
+			}
+		})
 	}
 }

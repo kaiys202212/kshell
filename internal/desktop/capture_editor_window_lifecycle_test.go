@@ -12,13 +12,13 @@ import (
 // fakeCaptureOpener 是 captureOpener 的测试替身：记录 Show/Resize/Close 次数与几何，
 // 并持有 Rect。打开/显示均成功（失败回退另有专门用例）。
 type fakeCaptureOpener struct {
-	opened    int
-	showed    int
-	resized   []editorRect
-	closed    int
-	rect      editorRect
-	openOK    bool
-	showOK    bool
+	opened     int
+	showed     int
+	resized    []editorRect
+	closed     int
+	rect       editorRect
+	openOK     bool
+	showOK     bool
 	dispatched []string
 }
 
@@ -27,7 +27,7 @@ func (f *fakeCaptureOpener) Open(_ *App, spec captureStageSpec) bool {
 	f.rect = spec.Rect
 	return f.openOK
 }
-func (f *fakeCaptureOpener) Show() bool              { f.showed++; return f.showOK }
+func (f *fakeCaptureOpener) Show() bool { f.showed++; return f.showOK }
 func (f *fakeCaptureOpener) Resize(w, h int, _ float64) bool {
 	f.resized = append(f.resized, editorRect{W: w, H: h})
 	return true
@@ -48,11 +48,16 @@ func stubEditorSeams(t *testing.T) *fakeCaptureOpener {
 	origMonitors := captureSystem
 	origHide, origShow := windowHide, windowShow
 	origUnmin := windowUnminimise
+	origMin := windowIsMinimised
 	fake := &fakeCaptureOpener{openOK: true, showOK: true}
 	origOpener := captureNative
 	captureNative = fake
 	editorPlacementsLoad = func() map[string]imgPoint { return nil }
 	editorPlacementsSave = func(map[string]imgPoint) error { return nil }
+	// 显示路径按「是否最小化」分流（SC_RESTORE 会解除最大化），默认非最小化；
+	// 用例若要验证最小化分支自行覆盖本桩。真实 runtime.WindowIsMinimised 在测试
+	// ctx（context.Background）下会 panic，必须打桩。
+	windowIsMinimised = func(context.Context) bool { return false }
 	t.Cleanup(func() {
 		captureNative = origOpener
 		editorPlacementsLoad = origLoad
@@ -60,6 +65,7 @@ func stubEditorSeams(t *testing.T) *fakeCaptureOpener {
 		captureSystem = origMonitors
 		windowHide, windowShow = origHide, origShow
 		windowUnminimise = origUnmin
+		windowIsMinimised = origMin
 	})
 	return fake
 }
@@ -184,6 +190,9 @@ func TestExitAttachShowsMainWindow(t *testing.T) {
 	var shown int
 	windowShow = func(context.Context) { shown++ }
 	windowUnminimise = func(context.Context) {}
+	origMin := windowIsMinimised
+	windowIsMinimised = func(context.Context) bool { return false }
+	t.Cleanup(func() { windowIsMinimised = origMin })
 	a.setWindowHidden(true)
 
 	a.enterCaptureEditorWindow(captureWindowSnapshot{}, 300, 200, capture.Rect{X: 0, Y: 0, W: 100, H: 100})
@@ -196,6 +205,60 @@ func TestExitAttachShowsMainWindow(t *testing.T) {
 	}
 	if a.windowHidden {
 		t.Fatal("attach 显示后 windowHidden 应为 false")
+	}
+}
+
+// attach 收尾必须保持主窗原尺寸/最大化状态：windowUnminimise 走 SC_RESTORE，
+// 对最大化窗口会解除最大化（对齐 toggleMainWindow / activateFromBubble 的分流）。
+// 未最小化时只 windowShow 前置，不得连调 unminimise。
+func TestExitAttachDoesNotUnminimiseMaximisedWindow(t *testing.T) {
+	a, _, _ := editTestApp(t)
+	a.ctx = context.Background()
+	fake := stubEditorSeams(t)
+	captureSystem = singleMonitor
+	var shown, unmin int
+	windowShow = func(context.Context) { shown++ }
+	windowUnminimise = func(context.Context) { unmin++ }
+	origMin := windowIsMinimised
+	windowIsMinimised = func(context.Context) bool { return false } // 最大化：非最小化
+	t.Cleanup(func() { windowIsMinimised = origMin })
+
+	a.enterCaptureEditorWindow(captureWindowSnapshot{}, 300, 200, capture.Rect{X: 0, Y: 0, W: 100, H: 100})
+	a.exitCaptureEditorWindowAfterDeliver(DeliverAttach)
+	if unmin != 0 {
+		t.Fatalf("主窗未最小化时不得 SC_RESTORE（会解除最大化）: unminimise=%d", unmin)
+	}
+	if shown != 1 {
+		t.Fatalf("attach 应前置主窗: show=%d", shown)
+	}
+	if fake.closed != 1 {
+		t.Fatalf("attach 应关闭原生窗: %d", fake.closed)
+	}
+}
+
+// 主窗确实最小化时 attach 需要 SC_RESTORE 还原（等价任务栏点击，保留最大化状态）。
+func TestExitAttachRestoresMinimisedWindow(t *testing.T) {
+	a, _, _ := editTestApp(t)
+	a.ctx = context.Background()
+	fake := stubEditorSeams(t)
+	captureSystem = singleMonitor
+	var shown, unmin int
+	windowShow = func(context.Context) { shown++ }
+	windowUnminimise = func(context.Context) { unmin++ }
+	origMin := windowIsMinimised
+	windowIsMinimised = func(context.Context) bool { return true }
+	t.Cleanup(func() { windowIsMinimised = origMin })
+
+	a.enterCaptureEditorWindow(captureWindowSnapshot{}, 300, 200, capture.Rect{X: 0, Y: 0, W: 100, H: 100})
+	a.exitCaptureEditorWindowAfterDeliver(DeliverAttach)
+	if unmin != 1 {
+		t.Fatalf("主窗最小化时应 SC_RESTORE 还原: unminimise=%d", unmin)
+	}
+	if shown != 0 {
+		t.Fatalf("最小化路径不应再连调 windowShow: show=%d", shown)
+	}
+	if fake.closed != 1 {
+		t.Fatalf("attach 应关闭原生窗: %d", fake.closed)
 	}
 }
 
@@ -243,6 +306,9 @@ func TestEnterFallsBackToOverlay(t *testing.T) {
 	var shown int
 	windowShow = func(context.Context) { shown++ }
 	windowUnminimise = func(context.Context) {}
+	origMin := windowIsMinimised
+	windowIsMinimised = func(context.Context) bool { return false }
+	t.Cleanup(func() { windowIsMinimised = origMin })
 	a.setWindowHidden(true)
 
 	ok := a.enterCaptureEditorWindow(captureWindowSnapshot{}, 300, 200, capture.Rect{X: 0, Y: 0, W: 100, H: 100})

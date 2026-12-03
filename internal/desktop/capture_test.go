@@ -88,13 +88,14 @@ func captureTestApp(t *testing.T, dir string) (*App, *[]string, *sync.Mutex) {
 	t.Helper()
 	var mu sync.Mutex
 	var events []string
-	// 抓取链路会调 windowShow/windowUnminimise；测试进程没有真实 Wails ctx，
-	// 必须默认注入 no-op，避免 runtime 报「invalid context」干扰用例。
-	origShow, origUnmin := windowShow, windowUnminimise
+	// 抓取链路会调 windowShow/windowUnminimise/windowIsMinimised；测试进程没有
+	// 真实 Wails ctx，必须默认注入 no-op，避免 runtime 报「invalid context」干扰用例。
+	origShow, origUnmin, origMin := windowShow, windowUnminimise, windowIsMinimised
 	windowShow = func(context.Context) {}
 	windowUnminimise = func(context.Context) {}
+	windowIsMinimised = func(context.Context) bool { return false }
 	t.Cleanup(func() {
-		windowShow, windowUnminimise = origShow, origUnmin
+		windowShow, windowUnminimise, windowIsMinimised = origShow, origUnmin, origMin
 	})
 	a := NewAppWith(Options{
 		Config: config.Config{Capture: config.CaptureConfig{

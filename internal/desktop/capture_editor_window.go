@@ -466,8 +466,14 @@ func (a *App) exitCaptureEditorWindowWithVisibility(forceShow bool) {
 		captureNative.Close()
 	}
 	if ctx != nil && forceShow {
-		windowShow(ctx)
-		windowUnminimise(ctx)
+		// 显示路径按窗口状态分流（对齐 toggleMainWindow / activateFromBubble）：
+		// 最小化走 SC_RESTORE 还原（等价任务栏点击，保留最大化状态）；其余只前置。
+		// 二者不可连调——SC_RESTORE 对最大化窗口会解除最大化，attach 后窗体尺寸就变小了。
+		if windowIsMinimised(ctx) {
+			windowUnminimise(ctx)
+		} else {
+			windowShow(ctx)
+		}
 		a.setWindowHidden(false)
 	}
 	log.Printf("原生截图窗口已退出：强制显示主窗=%v", forceShow)

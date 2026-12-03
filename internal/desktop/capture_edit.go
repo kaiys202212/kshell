@@ -71,6 +71,8 @@ func (a *App) GetScreenshotEdit(seq uint64) (ScreenshotEditView, error) {
 
 // ensureMainWindowVisible 在发布 editing 前确保主窗可见：截图时主窗可能被
 // HideWindow 隐藏或已最小化，编辑器渲染在主窗内，窗口不可见等于什么都没发生。
+// 只改可见性不改尺寸：最小化才走 SC_RESTORE（保留最大化状态），否则只前置——
+// 无条件 unminimise 会把最大化窗口还原成普通大小。
 func (a *App) ensureMainWindowVisible() {
 	a.mu.Lock()
 	ctx := a.ctx
@@ -78,8 +80,11 @@ func (a *App) ensureMainWindowVisible() {
 	if ctx == nil {
 		return
 	}
-	windowShow(ctx)
-	windowUnminimise(ctx)
+	if windowIsMinimised(ctx) {
+		windowUnminimise(ctx)
+	} else {
+		windowShow(ctx)
+	}
 	a.setWindowHidden(false)
 }
 
