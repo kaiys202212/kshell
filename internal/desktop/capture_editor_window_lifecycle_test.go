@@ -288,6 +288,8 @@ func TestExitPersistsPlacement(t *testing.T) {
 	editorPlacementsLoad = func() map[string]imgPoint { return map[string]imgPoint{} }
 
 	a.editorWindow = &captureWindowSnapshot{}
+	// 真实流程里只有 ready 后窗口才会显示；位置记忆只对显示过的窗口生效。
+	a.editorShown = true
 	a.exitCaptureEditorWindow()
 
 	got := saved[monitorSignature(capture.Rect{X: 0, Y: 0, W: 1920, H: 1080})]

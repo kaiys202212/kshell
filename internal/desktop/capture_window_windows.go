@@ -38,6 +38,9 @@ import (
 //   - 前端资源经 WebResourceRequestedCallback 从嵌入 FS 内存供；无需起 HTTP 服务。
 //   - 前端 ↔ Go：前端 chrome.webview.postMessage 发 {type:'invoke',id,method,args}；
 //     Go 经 window.__captureResult / window.__captureDispatch 回送（在窗口线程 Eval）。
+//   - 冷启动预热：窗口创建后先以「可见但不激活」状态停在虚拟屏外，WebView2 在可见
+//     窗口上完成加载与首帧合成；ready 后再 SetWindowPos 移入目标矩形。避免长时间
+//     闲置后首次显示只有一张空白合成表面（用户看到整块不透明页，操作后才重绘）。
 
 const (
 	captureStageClassName = "KShellCaptureStage"
@@ -56,11 +59,19 @@ const (
 
 	wmApp            = 0x8000
 	wmCaptureRunJobs = wmApp + 1 // 投递到窗口线程执行的作业队列（Show/Resize/Eval/Dispatch）
-	swShow           = 5         // SW_SHOW
+	swShowNoActivate = 8         // SW_SHOWNOACTIVATE
+	swHide           = 0         // SW_HIDE
 	swpNoMove        = 0x0002
 	swpNoZOrder      = 0x0004
+	swpShowWindow    = 0x0040
 	wmNCLButtonDown  = 0x00A1
 	htCaption        = 2
+
+	// GetSystemMetrics 索引：虚拟屏并集（含负坐标多屏）。
+	smXVirtualScreen  = 76
+	smYVirtualScreen  = 77
+	smCxVirtualScreen = 78
+	smCyVirtualScreen = 79
 )
 
 var (
@@ -88,6 +99,7 @@ type captureStage struct {
 	mu        sync.Mutex
 	hwnd      windows.HWND
 	tid       uint32
+	rect      editorRect // 目标矩形（显示时从屏外预热位置移到这里）
 	chromium  *edge.Chromium
 	destroyed bool
 
@@ -185,9 +197,18 @@ func (o *nativeCaptureOpener) Show() bool {
 	return st.post(func() {
 		st.mu.Lock()
 		hwnd := st.hwnd
+		target := st.rect
 		c := st.chromium
 		st.mu.Unlock()
-		procShowWindow.Call(uintptr(hwnd), swShow)
+		// 从屏幕外预热位置移到目标位置。窗口自创建起就是可见状态（见 run），
+		// WebView2 已在上面连续产帧；移入屏幕时呈现的是已渲染好的表面，不再经历
+		// 「隐藏 → 可见」的首次冷合成（长闲置后首帧可能只有空白表面）。
+		if target.W > 0 && target.H > 0 {
+			procSetWindowPos.Call(uintptr(hwnd), ^uintptr(0), // HWND_TOPMOST
+				uintptr(int32(target.X)), uintptr(int32(target.Y)),
+				uintptr(int32(target.W)), uintptr(int32(target.H)),
+				swpShowWindow|swpNoactivate)
+		}
 		procSetForegroundWin.Call(uintptr(hwnd))
 		if c != nil {
 			if ctl := c.GetController(); ctl != nil {
@@ -262,7 +283,12 @@ func (s *captureStage) run(spec captureStageSpec) {
 		log.Printf("截图窗口 CoInitializeEx: %v", err)
 	}
 
-	hwnd := createCaptureStageWindow(spec.Rect)
+	target := spec.Rect
+	// 预热位置：整窗停在虚拟屏左侧之外。窗口从创建起就保持可见（不激活），
+	// 让 WebView2 在「可见窗口」上完成加载/解码/合成；ready 后再由 Show 移入目标位置。
+	virt := virtualScreenRect()
+	off := offscreenStageRect(target, virt)
+	hwnd := createCaptureStageWindow(off)
 	if hwnd == 0 {
 		log.Printf("截图窗口 CreateWindowExW 失败")
 		close(s.ready)
@@ -270,8 +296,19 @@ func (s *captureStage) run(spec captureStageSpec) {
 	}
 	s.mu.Lock()
 	s.hwnd = hwnd
+	s.rect = target
 	s.mu.Unlock()
 	gCaptureStage.Store(s)
+	log.Printf("截图窗口预热：目标=%+v 屏外=%+v", target, off)
+	procShowWindow.Call(uintptr(hwnd), swShowNoActivate)
+	// 防御：个别窗口管理器/远程会话会把越界坐标夹回虚拟屏内。一旦预热窗可能落到
+	// 屏内，立即隐藏，回退到「ready 再移入显示」的旧行为，绝不让用户看到空窗。
+	var wr winRect
+	procGetWindowRect.Call(uintptr(hwnd), uintptr(unsafe.Pointer(&wr)))
+	if virt.W > 0 && int(wr.Right) > virt.X && int(wr.Left) < virt.X+virt.W {
+		procShowWindow.Call(uintptr(hwnd), swHide)
+		log.Printf("截图窗口预热位置被系统夹回屏内，改为隐藏待就绪: rect=%+v", wr)
+	}
 
 	c := edge.NewChromium()
 	// 独立 user-data 目录：与主窗 WebView2 隔离，避免环境争用。
@@ -313,6 +350,9 @@ func (s *captureStage) run(spec captureStageSpec) {
 	// 在 Embed 返回后立刻同线程置可见 + 设置一次 bounds。
 	if ctl := c.GetController(); ctl != nil {
 		_ = ctl.PutIsVisible(true)
+		// 预热期窗口在屏幕外，用户看不见；把 WebView 默认背景设为浮层同款深色，
+		// 万一移入瞬间还有一帧未上屏，也不会出现刺眼的白色块。
+		c.SetBackgroundColour(0x10, 0x13, 0x18, 255)
 	}
 	resizeCaptureViewport(c, spec.Rect.W, spec.Rect.H, spec.Scale)
 	c.Navigate(captureStageURL)
@@ -605,6 +645,15 @@ func resizeCaptureViewport(c *edge.Chromium, w, h int, scale float64) {
 		}
 	}
 	_ = ctl.PutBounds(edge.Rect{Left: 0, Top: 0, Right: int32(w), Bottom: int32(h)})
+}
+
+// virtualScreenRect 返回所有显示器并集（物理像素，含负坐标多屏）。
+func virtualScreenRect() editorRect {
+	x, _, _ := procGetSystemMetrics.Call(smXVirtualScreen)
+	y, _, _ := procGetSystemMetrics.Call(smYVirtualScreen)
+	w, _, _ := procGetSystemMetrics.Call(smCxVirtualScreen)
+	h, _, _ := procGetSystemMetrics.Call(smCyVirtualScreen)
+	return editorRect{X: int(int32(x)), Y: int(int32(y)), W: int(int32(w)), H: int(int32(h))}
 }
 
 // createCaptureStageWindow 创建隐藏的置顶无框窗口（WS_POPUP，无 WS_VISIBLE）。

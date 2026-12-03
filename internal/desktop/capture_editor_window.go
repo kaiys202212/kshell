@@ -40,10 +40,28 @@ const (
 	captureEditorMinLogicalH = 480
 )
 
+// offscreenStageRect 返回原生窗「预热期」使用的屏幕外矩形：与目标同尺寸、垂直贴
+// 虚拟屏顶部、整窗落在虚拟屏左侧之外。窗口先以可见状态停在这里，让 WebView2 在
+// 可见窗口上完成加载与首帧合成；ready 后再移到目标矩形，避免冷启动首次显示只有
+// 一张空白合成表面（用户看到整块不透明页面，直到操作才重绘）。
+func offscreenStageRect(target, virt editorRect) editorRect {
+	if target.W <= 0 || target.H <= 0 {
+		return target
+	}
+	gap := 200
+	x := virt.X - target.W - gap
+	if virt.W <= 0 || virt.H <= 0 {
+		// 拿不到虚拟屏（极少见）：退到固定的远负坐标，保证整窗在屏幕外。
+		x = -target.W - 10000
+	}
+	return editorRect{X: x, Y: virt.Y, W: target.W, H: target.H}
+}
+
 // captureOpener 是「原生独立截图窗口」的平台接缝：Windows 注入真实实现，其它平台为 nil
-//（截图本身 Windows-only）。所有方法都必须线程安全、不阻塞调用方：
+// （截图本身 Windows-only）。所有方法都必须线程安全、不阻塞调用方：
 //   - Open 在独立消息循环线程上创建窗口 + 内嵌 WebView2，阻塞到 WebView2 就绪后返回是否成功；
-//   - Show 让已定位的窗口显示（前端渲染完成后调用）；
+//     窗口在 Open 期间停在虚拟屏外的预热位置（可见但不激活）持续渲染；
+//   - Show 把预热窗移入目标矩形并激活（前端渲染完成后调用）；
 //   - Resize 按物理像素调整窗口/视口（grip 拖拽）；
 //   - Rect 返回当前窗口物理矩形（记录位置记忆用）；
 //   - Close 关闭窗口并结束其消息循环。
@@ -77,7 +95,7 @@ type captureStageSpec struct {
 
 // captureReadyTimeout 是「原生窗已创建但前端迟迟不调 CaptureEditorReady」的兜底时限。
 // 正常情况下前端挂载后几百毫秒内就会调 ready 显示窗口；超过该时限说明握手链路异常
-//（页面资源没加载、脚本报错等），此时绝不能让窗口永久隐藏并占着 editing/gifpreview
+// （页面资源没加载、脚本报错等），此时绝不能让窗口永久隐藏并占着 editing/gifpreview
 // 状态机——主动收尾回 idle 并保留主窗现状（主窗全程未被动过，不涉及把主窗拉出）。
 // 声明为 var 便于测试用短时限验证。
 var captureReadyTimeout = 10 * time.Second
@@ -328,7 +346,7 @@ func (a *App) enterCaptureEditorWindow(snap captureWindowSnapshot, imgW, imgH in
 	a.editorOverlay = false
 	a.editorShown = false
 	a.mu.Unlock()
-	log.Printf("原生截图窗口已创建（隐藏待就绪）：显示器=%s 目标=%+v 图片=%dx%d", monitorSignature(mon.Bounds), r, imgW, imgH)
+	log.Printf("原生截图窗口已创建（屏外预热待就绪）：显示器=%s 目标=%+v 图片=%dx%d", monitorSignature(mon.Bounds), r, imgW, imgH)
 	// 启动显示握手兜底：超时未 ready 则关窗并复位状态，杜绝「永久隐藏+占用状态机」死局。
 	captureWinTokenMu.Lock()
 	captureWinToken++
@@ -369,7 +387,7 @@ func (a *App) enterCaptureOverlayWindow(snap captureWindowSnapshot, virt capture
 	a.editorOverlay = false
 	a.editorShown = false
 	a.mu.Unlock()
-	log.Printf("截图浮层已创建（隐藏待就绪）：虚拟屏=%s", monitorSignature(virt))
+	log.Printf("截图浮层已创建（屏外预热待就绪）：虚拟屏=%s", monitorSignature(virt))
 	// 与编辑器小窗共用显示握手兜底：超时未 ready 则关窗并复位状态。
 	captureWinTokenMu.Lock()
 	captureWinToken++
@@ -468,6 +486,7 @@ func (a *App) exitCaptureEditorWindowAfterDeliver(deliver string) {
 //   - 原生路径：记录位置 → 关闭原生窗口；主窗全程未被截图流程改动，只有 forceShow（attach）
 //     才把主窗带回前台。copy/关闭保持主窗现状（若为抓取隐藏则继续隐藏）。
 //   - overlay 回退：按 forceShow / 快照恢复主窗显隐。
+//
 // 未进入浮窗时直接返回。
 func (a *App) exitCaptureEditorWindowWithVisibility(forceShow bool) {
 	a.editorWinMu.Lock()
@@ -476,6 +495,7 @@ func (a *App) exitCaptureEditorWindowWithVisibility(forceShow bool) {
 	a.mu.Lock()
 	snap := a.editorWindow
 	overlay := a.editorOverlay
+	wasShown := a.editorShown
 	a.editorShown = false
 	ctx := a.ctx
 	a.mu.Unlock()
@@ -505,8 +525,10 @@ func (a *App) exitCaptureEditorWindowWithVisibility(forceShow bool) {
 
 	// 原生路径：普通预览窗记录当前位置（按窗口所在显示器分桶）→ 关闭窗口。
 	// 全屏截图浮层不记忆位置（每次都覆盖整个虚拟屏）。主窗不受影响。
+	// 只有真正显示过的窗口才记录：预热窗在 ready 前还停在屏幕外，把屏外坐标写进
+	// 位置记忆会让下一次预览定位到看不见的地方。
 	if captureNative != nil {
-		if !snap.overlay {
+		if !snap.overlay && wasShown {
 			if r, ok := captureNative.Rect(); ok {
 				a.recordEditorPlacement(r)
 			}
