@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.1.36 (2026-12-04)
+
+- Screenshots now work like WeChat's full-screen snip: pressing the hotkey grabs a full-screen snapshot and lays it over the screen, so you drag the region directly; after selecting you can keep annotating with rectangles, arrows, pen and text, with colors, line width, dragging to adjust, undo/redo and double-click editing. No temp files are created while annotating — the image is composited in the background only when you click Copy, Add to input or Save, and the overlay closes as soon as it is done.
+- Screenshots and recording no longer borrow the main window: the overlay, image editor and GIF preview all run in their own topmost frameless windows, so the main window never moves, resizes or flickers; preview windows now warm up off-screen before showing, fixing the blank first frame on cold start.
+- More accurate selection under display scaling: fixed the circled region not matching the final image at 125% / 150% scaling, and picking an annotation tool then dragging inside the selection starting a new selection instead.
+- Capture entries are gathered into Settings: the region-screenshot hotkey (Alt+A), the tray menu entry and the recording switch are managed in one place and take effect immediately.
+- More complete GIF recording: while recording, a full border and a floating stop bar (with timer) are shown outside the selection, the stop bar is clamped into the display's work area and placed correctly on multi-monitor and negative-coordinate setups; once finished it opens a preview where you choose Copy or Add to input.
+- Model-list requests now work across platforms: Gemini, Anthropic (paginated) and OpenAI-compatible endpoints all parse correctly, so newly added custom platforms no longer come back empty.
+- More configurable layout: the two side panels can be swapped left/right, widths are stored per panel name, and project tabs at the top can be reordered by dragging.
+- Smarter terminal tabs: a new terminal is named after its first command, can be renamed by double-clicking, and the hover hint explains how.
+- Default tool and model are now a single source of truth: new sessions, AgentHub dispatches and WeChat new-session all use "⚙ Defaults", falling back to the first installed ACP tool only when the default is unavailable — no more picking by session count.
+- More durable ACP sessions: empty turns are closed out and retried with backoff; connections left over from a cancel or otherwise gone stale are dropped and rebuilt on the next send, so messages are no longer fed to a broken connection and the timeline no longer freezes. codebuddy sessions restored from history reuse the model they last used.
+- Fixed the Git tab going blank after its selected worktree is removed, falling back to the main workspace; syncing tool PATH entries now runs a guard check and rejects over-long values, so the Windows environment block can no longer be blown up.
+
 ## v0.1.35 (2026-11-22)
 
 - More reliable ACP sessions: process exit no longer depends on stdout EOF, so a session can no longer get stuck waiting; turns that are cancelled or receive no response are closed out on timeout instead of staying "running" forever.
