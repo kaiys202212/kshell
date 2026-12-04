@@ -3,8 +3,9 @@
 // 因为 Home/End 的语义就是「到 min/max」，与 aria-valuemin/valuemax 保持一致。
 //
 // 扁平化视觉：4px 竖向细条，默认透明，hover / 拖动中走主色块；无阴影、无抓取圆点。
-// variant='prominent' 用于中心区 agent/文件两大块之间：命中区加宽到 8px，始终显示 1px
-// 分隔线（bg-divider，比 --border 约高一档对比度），hover/拖动/键盘焦点时线变主色，但不加粗。
+// variant='prominent' 用于中心区 agent/文件两大块之间：命中区加宽到 9px（奇数宽让 1px 线
+// 落在整数像素，避免抗锯齿摊成 2px 淡线），始终显示 1px 分隔线（bg-divider，比 --border
+// 高一档对比度），hover/拖动/键盘焦点时线变主色，但不加粗。
 // 拖动期间给 body 加 col-resize 光标并禁用选中（离开手柄后事件由 pointer capture 兜住）。
 import { useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent, PointerEvent as ReactPointerEvent } from 'react';
@@ -130,7 +131,7 @@ export default function ResizeHandle({
       data-variant={variant}
       className={cn(
         'h-full shrink-0 cursor-col-resize touch-none bg-transparent outline-none transition-colors',
-        prominent ? 'group relative w-2' : 'w-1',
+        prominent ? 'group relative w-[9px]' : 'w-1',
         // 默认样式整体变主色；prominent 只让中间 1px 线变色，避免看起来变粗
         !prominent && 'hover:bg-primary focus-visible:bg-primary',
         !prominent && dragging && 'bg-primary',

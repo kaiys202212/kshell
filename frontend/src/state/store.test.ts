@@ -14,6 +14,7 @@ beforeEach(() => {
     terminals: [],
     layout: { session: 288, files: 300, center: 480 },
     sidebarSide: 'sessions-left',
+    layoutMode: 'split',
     terminalTitles: {},
     terminalBusy: {},
     agentNotices: [],
@@ -199,7 +200,7 @@ describe('store', () => {
     expect(parsed.state.layout.center).toBe(480);
   });
 
-  it('layoutMode 默认 split，setLayoutMode 切换并持久化', () => {
+  it('layoutMode 可在 split/tabs 间切换并持久化', () => {
     expect(useAppStore.getState().layoutMode).toBe('split');
     useAppStore.getState().setLayoutMode('tabs');
     expect(useAppStore.getState().layoutMode).toBe('tabs');
@@ -207,6 +208,24 @@ describe('store', () => {
       state: { layoutMode: string };
     };
     expect(parsed.state.layoutMode).toBe('tabs');
+  });
+
+  it('无存档时 layoutMode 初始化为 split', async () => {
+    localStorage.clear();
+    vi.resetModules();
+    const fresh = await import('./store');
+    expect(fresh.useAppStore.getState().layoutMode).toBe('split');
+  });
+
+  it('persist 旧存档缺 layoutMode 时回落 split', async () => {
+    localStorage.clear();
+    localStorage.setItem(
+      'kshell-tabs',
+      JSON.stringify({ state: { openTabs: [] }, version: 0 }),
+    );
+    vi.resetModules();
+    const fresh = await import('./store');
+    expect(fresh.useAppStore.getState().layoutMode).toBe('split');
   });
 
   it('persist 恢复已保存的 tabs 偏好（不被默认 split 覆盖）', async () => {

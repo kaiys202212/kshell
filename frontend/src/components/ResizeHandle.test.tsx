@@ -155,11 +155,11 @@ describe('ResizeHandle', () => {
     expect(handle.className).toContain('w-1');
   });
 
-  it('prominent：常显 1px 分隔线，命中区 8px，不加粗', () => {
+  it('prominent：常显 1px 分隔线，命中区 9px（奇数宽保证线落整数像素），不加粗', () => {
     const { handle } = setup({ variant: 'prominent' });
     expect(handle).toHaveAttribute('data-variant', 'prominent');
-    // 命中区 8px 与 1px 视觉线分离
-    expect(handle.className).toContain('w-2');
+    // 命中区与 1px 视觉线分离
+    expect(handle.className).toContain('w-[9px]');
     const line = handle.querySelector('[data-divider-line]')!;
     expect(line).not.toBeNull();
     expect(line.className).toContain('w-px');

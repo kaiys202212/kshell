@@ -48,15 +48,13 @@ export default function CaptureSettings() {
   // 录制细节（GIF 参数）默认收起；展开态写 localStorage，用户下次进入沿用。
   const [detailsOpen, setDetailsOpen] = useState(loadDetailsOpen);
   const toggleDetails = () => {
-    setDetailsOpen((open) => {
-      const next = !open;
-      try {
-        localStorage.setItem(DETAILS_STORAGE_KEY, next ? '1' : '0');
-      } catch {
-        // 存储不可用时只影响持久化，当前会话内仍可展开/收起
-      }
-      return next;
-    });
+    const next = !detailsOpen;
+    setDetailsOpen(next);
+    try {
+      localStorage.setItem(DETAILS_STORAGE_KEY, next ? '1' : '0');
+    } catch {
+      // 存储不可用时只影响持久化，当前会话内仍可展开/收起
+    }
   };
 
   useEffect(() => {
@@ -283,6 +281,7 @@ export default function CaptureSettings() {
         type="button"
         className="mt-3 flex w-full items-center gap-1.5 text-sm text-muted-foreground transition-colors hover:text-foreground"
         aria-expanded={detailsOpen}
+        aria-controls={detailsOpen ? 'capture-recording-details' : undefined}
         onClick={toggleDetails}
       >
         <ChevronRight
@@ -293,7 +292,7 @@ export default function CaptureSettings() {
       </button>
 
       {detailsOpen && (
-        <>
+        <div id="capture-recording-details">
           <div className="mt-2 grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
             <label className="flex flex-col gap-1">
               <span>{t('ui.settings.capture.fps')}</span>
@@ -351,7 +350,7 @@ export default function CaptureSettings() {
             />
             {t('ui.settings.capture.loop')}
           </label>
-        </>
+        </div>
       )}
 
       <p className="mt-3 text-xs text-muted-foreground">{t('ui.settings.capture.hotkey_hint')}</p>

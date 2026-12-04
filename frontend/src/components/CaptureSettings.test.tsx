@@ -94,6 +94,22 @@ describe('CaptureSettings', () => {
     expect(screen.getByDisplayValue('8')).toBeInTheDocument();
   });
 
+  it('收起录制细节后保存仍提交草稿中的 GIF 参数', async () => {
+    render(<CaptureSettings />);
+    const toggle = await screen.findByRole('button', {
+      name: tt('ui.settings.capture.recording_details'),
+    });
+    fireEvent.click(toggle);
+    const fps = await screen.findByDisplayValue('8');
+    fireEvent.change(fps, { target: { value: '10' } });
+    fireEvent.click(toggle); // 收起不丢草稿
+    expect(screen.queryByDisplayValue('10')).toBeNull();
+
+    fireEvent.click(screen.getByText(tt('ui.settings.capture.save')));
+    await waitFor(() => expect(api.setCaptureSettings).toHaveBeenCalledTimes(1));
+    expect(api.setCaptureSettings.mock.calls[0][0].GIF.FPS).toBe(10);
+  });
+
   it('保存时提交完整表单（含 GIF 参数）', async () => {
     render(<CaptureSettings />);
     fireEvent.click(

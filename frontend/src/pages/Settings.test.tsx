@@ -884,7 +884,7 @@ describe('Settings', () => {
     expect(screen.getByRole('button', { name: tt('ui.settings.close_behavior.exit') })).toHaveAttribute('aria-pressed', 'true');
   });
 
-  it('中心区布局默认多页签，切到左右分割写回 store 的 layoutMode', async () => {
+  it('中心区布局按 store 状态高亮，切换左右分割写回 layoutMode', async () => {
     useAppStore.setState({ layoutMode: 'tabs', toasts: [] });
     render(<Settings />);
 

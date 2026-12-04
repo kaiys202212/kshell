@@ -47,8 +47,8 @@
   --card: #ffffff;        --card-foreground: #1c2a27;
   --muted: #e6ecea;       --muted-foreground: #5a6b66;
   --border: #d7e0dd;      --input: #c9d5d1;
-  /* 常显 1px 分隔线：比 --border 略深（约 2:1），克制但一眼可见 */
-  --divider: #a8bbb5;
+  /* 常显 1px 分隔线：比 --border 明显深一档（约 2:1），克制但一眼可见 */
+  --divider: #9fb3ad;
   --primary: #0d9488;     --primary-hover: #0f766e;  --primary-foreground: #ffffff;
   --secondary: #e6ecea;   --secondary-foreground: #1c2a27;
   --accent: #ccfbf1;      --accent-foreground: #0f766e;

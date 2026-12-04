@@ -110,7 +110,7 @@ export interface LayoutSizes {
   session: number;
   /** 文件/Git/SSH/终端面板 */
   files: number;
-  // 中心区左右分割模式下左半区（agent）宽度；多页签模式不使用
+  // 中心区分割模式下 agent 区宽度（换边后可能位于左或右）；多页签模式不使用
   center: number;
 }
 export const LAYOUT_CENTER_MIN = 260;
@@ -329,7 +329,7 @@ export function clampLayout(v: number): number {
   return Math.min(LAYOUT_MAX, Math.max(LAYOUT_MIN, Math.round(v)));
 }
 
-// 分割模式左半区宽度的同构收敛
+// agent 区宽度的同构收敛（分割模式；换边后仍在左或右）
 export function clampCenter(v: number): number {
   if (!Number.isFinite(v)) return LAYOUT_CENTER_MIN;
   return Math.min(LAYOUT_CENTER_MAX, Math.max(LAYOUT_CENTER_MIN, Math.round(v)));
