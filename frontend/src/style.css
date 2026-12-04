@@ -12,6 +12,7 @@
   --color-muted: var(--muted);
   --color-muted-foreground: var(--muted-foreground);
   --color-border: var(--border);
+  --color-divider: var(--divider);
   --color-input: var(--input);
   --color-primary: var(--primary);
   --color-primary-foreground: var(--primary-foreground);
@@ -46,6 +47,8 @@
   --card: #ffffff;        --card-foreground: #1c2a27;
   --muted: #e6ecea;       --muted-foreground: #5a6b66;
   --border: #d7e0dd;      --input: #c9d5d1;
+  /* 常显 1px 分隔线：比 --border 略深（约 2:1），克制但一眼可见 */
+  --divider: #a8bbb5;
   --primary: #0d9488;     --primary-hover: #0f766e;  --primary-foreground: #ffffff;
   --secondary: #e6ecea;   --secondary-foreground: #1c2a27;
   --accent: #ccfbf1;      --accent-foreground: #0f766e;
@@ -67,6 +70,8 @@
   --card: #131b18;        --card-foreground: #dce8e4;
   --muted: #1c2622;       --muted-foreground: #8ba39c;
   --border: #2a3733;      --input: #2a3733;
+  /* 深色下同样略高于 --border 的可见度，避免分割线被背景吃掉 */
+  --divider: #46564f;
   --primary: #2dd4bf;     --primary-hover: #5eead4;  --primary-foreground: #04201c;
   --secondary: #1c2622;   --secondary-foreground: #dce8e4;
   --accent: #0e2521;      --accent-foreground: #5eead4;

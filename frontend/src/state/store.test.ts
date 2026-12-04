@@ -199,14 +199,25 @@ describe('store', () => {
     expect(parsed.state.layout.center).toBe(480);
   });
 
-  it('layoutMode 默认 tabs，setLayoutMode 切换并持久化', () => {
-    expect(useAppStore.getState().layoutMode).toBe('tabs');
-    useAppStore.getState().setLayoutMode('split');
+  it('layoutMode 默认 split，setLayoutMode 切换并持久化', () => {
     expect(useAppStore.getState().layoutMode).toBe('split');
+    useAppStore.getState().setLayoutMode('tabs');
+    expect(useAppStore.getState().layoutMode).toBe('tabs');
     const parsed = JSON.parse(localStorage.getItem('kshell-tabs')!) as {
       state: { layoutMode: string };
     };
-    expect(parsed.state.layoutMode).toBe('split');
+    expect(parsed.state.layoutMode).toBe('tabs');
+  });
+
+  it('persist 恢复已保存的 tabs 偏好（不被默认 split 覆盖）', async () => {
+    localStorage.clear();
+    localStorage.setItem(
+      'kshell-tabs',
+      JSON.stringify({ state: { layoutMode: 'tabs' }, version: 0 }),
+    );
+    vi.resetModules();
+    const fresh = await import('./store');
+    expect(fresh.useAppStore.getState().layoutMode).toBe('tabs');
   });
 
   it('persist 恢复旧存档：left/right 迁移为 session/files，center 缺省补默认', async () => {

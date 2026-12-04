@@ -600,7 +600,7 @@
         "title": "Center area layout",
         "tabs": "Tabbed",
         "split": "Split",
-        "desc": "Split divides the center area: agent sessions on the left, files and terminals on the right. Applies globally; also togglable via the button on the tab bar."
+        "desc": "Split divides the center area: agent sessions on the left and files/terminals on the right by default; swapping sides mirrors both together. Applies globally; also togglable via the button on the tab bar."
       },
       "close_behavior": {
         "title": "Close behavior",
@@ -790,7 +790,8 @@
         "privacy": "Captures are stored locally and never uploaded; avoid capturing sensitive content",
         "hotkey_clear": "Clear",
         "hotkey_recording": "Press a combo…",
-        "output_dir_pick": "Choose"
+        "output_dir_pick": "Choose",
+        "recording_details": "Recording details"
       }
     },
     "home": {

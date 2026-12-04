@@ -3,6 +3,8 @@
 // 因为 Home/End 的语义就是「到 min/max」，与 aria-valuemin/valuemax 保持一致。
 //
 // 扁平化视觉：4px 竖向细条，默认透明，hover / 拖动中走主色块；无阴影、无抓取圆点。
+// variant='prominent' 用于中心区 agent/文件两大块之间：命中区加宽到 8px，始终显示 1px
+// 分隔线（bg-divider，比 --border 约高一档对比度），hover/拖动/键盘焦点时线变主色，但不加粗。
 // 拖动期间给 body 加 col-resize 光标并禁用选中（离开手柄后事件由 pointer capture 兜住）。
 import { useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent, PointerEvent as ReactPointerEvent } from 'react';
@@ -20,6 +22,7 @@ interface Props {
   min?: number; // 默认 200
   max?: number; // 默认 560
   defaultWidth?: number; // 双击恢复的目标宽度；缺省则双击无效果
+  variant?: 'default' | 'prominent'; // prominent=常显 1px 分隔线 + 更宽命中区（不加粗）
 }
 
 // 一次拖动会话：pointerId 用于忽略其它指针，prev* 用于结束后精确还原 body 原样式
@@ -39,9 +42,11 @@ export default function ResizeHandle({
   min = LAYOUT_MIN,
   max = LAYOUT_MAX,
   defaultWidth,
+  variant = 'default',
 }: Props) {
   const [dragging, setDragging] = useState(false);
   const dragRef = useRef<DragSession | null>(null);
+  const prominent = variant === 'prominent';
 
   // 还原成进入拖动前的值（不假设 body 原本为空）
   const restoreBodyStyle = (session: DragSession) => {
@@ -122,10 +127,13 @@ export default function ResizeHandle({
       aria-valuemin={min}
       aria-valuemax={max}
       tabIndex={0}
+      data-variant={variant}
       className={cn(
-        'h-full w-1 shrink-0 cursor-col-resize touch-none bg-transparent outline-none transition-colors',
-        'hover:bg-primary focus-visible:bg-primary',
-        dragging && 'bg-primary',
+        'h-full shrink-0 cursor-col-resize touch-none bg-transparent outline-none transition-colors',
+        prominent ? 'group relative w-2' : 'w-1',
+        // 默认样式整体变主色；prominent 只让中间 1px 线变色，避免看起来变粗
+        !prominent && 'hover:bg-primary focus-visible:bg-primary',
+        !prominent && dragging && 'bg-primary',
       )}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
@@ -135,6 +143,17 @@ export default function ResizeHandle({
         if (defaultWidth !== undefined) onResize(defaultWidth);
       }}
       onKeyDown={handleKeyDown}
-    />
+    >
+      {prominent && (
+        <span
+          data-divider-line
+          aria-hidden="true"
+          className={cn(
+            'pointer-events-none absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-divider transition-colors',
+            dragging ? 'bg-primary' : 'group-hover:bg-primary group-focus-visible:bg-primary',
+          )}
+        />
+      )}
+    </div>
   );
 }

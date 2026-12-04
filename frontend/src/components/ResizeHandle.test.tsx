@@ -147,4 +147,33 @@ describe('ResizeHandle', () => {
     fireEvent.doubleClick(handle);
     expect(onResize).not.toHaveBeenCalled();
   });
+
+  it('默认样式不渲染常显分隔线（保持原三栏观感）', () => {
+    const { handle } = setup();
+    expect(handle).toHaveAttribute('data-variant', 'default');
+    expect(handle.querySelector('[data-divider-line]')).toBeNull();
+    expect(handle.className).toContain('w-1');
+  });
+
+  it('prominent：常显 1px 分隔线，命中区 8px，不加粗', () => {
+    const { handle } = setup({ variant: 'prominent' });
+    expect(handle).toHaveAttribute('data-variant', 'prominent');
+    // 命中区 8px 与 1px 视觉线分离
+    expect(handle.className).toContain('w-2');
+    const line = handle.querySelector('[data-divider-line]')!;
+    expect(line).not.toBeNull();
+    expect(line.className).toContain('w-px');
+    expect(line.className).toContain('bg-divider');
+  });
+
+  it('prominent：拖动时 1px 线变主色（仍为 1px，靠颜色提示而非加粗）', () => {
+    const { handle } = setup({ variant: 'prominent' });
+    const line = handle.querySelector('[data-divider-line]')!;
+    expect(line.className).toContain('bg-divider');
+
+    fireEvent.pointerDown(handle, { pointerId: 1, button: 0, clientX: 100 });
+    expect(line.className).toContain('bg-primary');
+    expect(line.className).not.toContain('bg-divider');
+    expect(line.className).toContain('w-px');
+  });
 });

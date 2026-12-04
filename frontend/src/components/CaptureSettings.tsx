@@ -2,14 +2,27 @@
 // Supported=false 时整块不渲染（非 Windows 构建不注入入口，见设计 13.1）。
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { ChevronRight } from 'lucide-react';
 import * as api from '../lib/api';
 import type { CaptureSettingsView, HotkeyStatusView } from '../lib/api';
 import { backendError, translateBackend } from '../lib/errors';
+import { cn } from '../lib/cn';
 import { Button } from './ui/button';
 import HotkeyInput from './HotkeyInput';
 
 // 空串=恢复默认：交给后端归一化会报非法，这里显式补默认值，用户「清除」即可复位。
 const withDefault = (v: string, def: string) => (v.trim() === '' ? def : v);
+
+// 「录制细节」默认收起，只把用户主动展开的选择记在本地（跨会话保留）。
+const DETAILS_STORAGE_KEY = 'kshell-capture-details-open';
+
+function loadDetailsOpen(): boolean {
+  try {
+    return localStorage.getItem(DETAILS_STORAGE_KEY) === '1';
+  } catch {
+    return false; // 隐私模式等禁用存储时退回默认收起
+  }
+}
 
 function hotkeyBadge(t: (k: string) => string, st: HotkeyStatusView | undefined) {
   if (!st) return null;
@@ -32,6 +45,19 @@ export default function CaptureSettings() {
   const [message, setMessage] = useState('');
   // 连续快速改键时只认最新一次提交的响应，避免前一次迟到的整表提交/回读回滚后一次。
   const applySeq = useRef(0);
+  // 录制细节（GIF 参数）默认收起；展开态写 localStorage，用户下次进入沿用。
+  const [detailsOpen, setDetailsOpen] = useState(loadDetailsOpen);
+  const toggleDetails = () => {
+    setDetailsOpen((open) => {
+      const next = !open;
+      try {
+        localStorage.setItem(DETAILS_STORAGE_KEY, next ? '1' : '0');
+      } catch {
+        // 存储不可用时只影响持久化，当前会话内仍可展开/收起
+      }
+      return next;
+    });
+  };
 
   useEffect(() => {
     let alive = true;
@@ -253,63 +279,80 @@ export default function CaptureSettings() {
         </label>
       </div>
 
-      <div className="mt-3 grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
-        <label className="flex flex-col gap-1">
-          <span>{t('ui.settings.capture.fps')}</span>
-          <input
-            type="number"
-            min={5}
-            max={15}
-            value={draft.GIF.FPS}
-            onChange={(e) => update({ GIF: { ...draft.GIF, FPS: Number(e.currentTarget.value) } })}
-            className="rounded border border-border bg-background px-2 py-1"
-          />
-        </label>
-        <label className="flex flex-col gap-1">
-          <span>{t('ui.settings.capture.max_seconds')}</span>
-          <input
-            type="number"
-            min={3}
-            max={60}
-            value={draft.GIF.MaxSeconds}
-            onChange={(e) => update({ GIF: { ...draft.GIF, MaxSeconds: Number(e.currentTarget.value) } })}
-            className="rounded border border-border bg-background px-2 py-1"
-          />
-        </label>
-        <label className="flex flex-col gap-1">
-          <span>{t('ui.settings.capture.max_width')}</span>
-          <input
-            type="number"
-            min={320}
-            max={3840}
-            step={80}
-            value={draft.GIF.MaxWidth}
-            onChange={(e) => update({ GIF: { ...draft.GIF, MaxWidth: Number(e.currentTarget.value) } })}
-            className="rounded border border-border bg-background px-2 py-1"
-          />
-        </label>
-        <label className="flex flex-col gap-1">
-          <span>{t('ui.settings.capture.colors')}</span>
-          <select
-            value={draft.GIF.Colors}
-            onChange={(e) => update({ GIF: { ...draft.GIF, Colors: Number(e.currentTarget.value) } })}
-            className="rounded border border-border bg-card px-2 py-1"
-          >
-            <option value={16}>16</option>
-            <option value={64}>64</option>
-            <option value={256}>256</option>
-          </select>
-        </label>
-      </div>
-
-      <label className="mt-3 flex items-center gap-2 text-sm">
-        <input
-          type="checkbox"
-          checked={draft.GIF.Loop}
-          onChange={(e) => update({ GIF: { ...draft.GIF, Loop: e.currentTarget.checked } })}
+      <button
+        type="button"
+        className="mt-3 flex w-full items-center gap-1.5 text-sm text-muted-foreground transition-colors hover:text-foreground"
+        aria-expanded={detailsOpen}
+        onClick={toggleDetails}
+      >
+        <ChevronRight
+          className={cn('h-3.5 w-3.5 transition-transform', detailsOpen && 'rotate-90')}
+          aria-hidden="true"
         />
-        {t('ui.settings.capture.loop')}
-      </label>
+        {t('ui.settings.capture.recording_details')}
+      </button>
+
+      {detailsOpen && (
+        <>
+          <div className="mt-2 grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
+            <label className="flex flex-col gap-1">
+              <span>{t('ui.settings.capture.fps')}</span>
+              <input
+                type="number"
+                min={5}
+                max={15}
+                value={draft.GIF.FPS}
+                onChange={(e) => update({ GIF: { ...draft.GIF, FPS: Number(e.currentTarget.value) } })}
+                className="rounded border border-border bg-background px-2 py-1"
+              />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span>{t('ui.settings.capture.max_seconds')}</span>
+              <input
+                type="number"
+                min={3}
+                max={60}
+                value={draft.GIF.MaxSeconds}
+                onChange={(e) => update({ GIF: { ...draft.GIF, MaxSeconds: Number(e.currentTarget.value) } })}
+                className="rounded border border-border bg-background px-2 py-1"
+              />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span>{t('ui.settings.capture.max_width')}</span>
+              <input
+                type="number"
+                min={320}
+                max={3840}
+                step={80}
+                value={draft.GIF.MaxWidth}
+                onChange={(e) => update({ GIF: { ...draft.GIF, MaxWidth: Number(e.currentTarget.value) } })}
+                className="rounded border border-border bg-background px-2 py-1"
+              />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span>{t('ui.settings.capture.colors')}</span>
+              <select
+                value={draft.GIF.Colors}
+                onChange={(e) => update({ GIF: { ...draft.GIF, Colors: Number(e.currentTarget.value) } })}
+                className="rounded border border-border bg-card px-2 py-1"
+              >
+                <option value={16}>16</option>
+                <option value={64}>64</option>
+                <option value={256}>256</option>
+              </select>
+            </label>
+          </div>
+
+          <label className="mt-3 flex items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={draft.GIF.Loop}
+              onChange={(e) => update({ GIF: { ...draft.GIF, Loop: e.currentTarget.checked } })}
+            />
+            {t('ui.settings.capture.loop')}
+          </label>
+        </>
+      )}
 
       <p className="mt-3 text-xs text-muted-foreground">{t('ui.settings.capture.hotkey_hint')}</p>
       <p className="mt-1 text-xs text-muted-foreground">{t('ui.settings.capture.conflict_alt_a')}</p>

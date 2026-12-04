@@ -128,7 +128,18 @@ vi.mock('../components/SessionList', () => ({
   ),
 }));
 vi.mock('../components/NewSessionMenu', () => ({ default: () => <div /> }));
-vi.mock('../components/ResizeHandle', () => ({ default: () => <div /> }));
+vi.mock('../components/ResizeHandle', () => ({
+  // 暴露 side/variant 供布局断言；真实拖动方向由 ResizeHandle.test.tsx 覆盖
+  default: (props: { side: 'left' | 'right'; label: string; variant?: string; width: number }) => (
+    <div
+      role="separator"
+      aria-label={props.label}
+      data-side={props.side}
+      data-variant={props.variant ?? 'default'}
+      data-width={props.width}
+    />
+  ),
+}));
 
 const term: TerminalInfo = {
   ID: 't1',
@@ -490,6 +501,45 @@ describe('WorkspaceTabView 分割模式', () => {
     expect(labels(rightTabs)).toContain(tt('ui.workspace.files_tab'));
     expect(labels(rightTabs)).not.toContain(tt('ui.workspace.session_preview'));
     expect(labels(rightTabs)).not.toContain('修登录页');
+  });
+
+  it('换边后 split 中心区镜像：文件条在前、会话条在后', () => {
+    useAppStore.setState({ layoutMode: 'split', sidebarSide: 'files-left' });
+    render(<WorkspaceTabView tab={{ id: 'D:\\proj-a', name: 'proj-a' }} visible />);
+    const lists = screen.getAllByRole('tablist', { name: ARIA() });
+    const labels = (el: Element) =>
+      [...el.querySelectorAll('[role="tab"]')].map((t) => t.getAttribute('aria-label') || t.textContent);
+    // 换边后文件/终端区在左，agent 会话区在右，整块布局形成左右镜像
+    expect(labels(lists[0]!)).toContain(tt('ui.workspace.files_tab'));
+    expect(labels(lists[0]!)).not.toContain(tt('ui.workspace.session_preview'));
+    expect(labels(lists[1]!)[0]).toMatch(tt('ui.workspace.session_preview'));
+  });
+
+  it('换边只移动中心区 DOM，不重建 agent 内容（终端缓冲不丢）', () => {
+    useAppStore.setState({ layoutMode: 'split', sidebarSide: 'sessions-left' });
+    render(<WorkspaceTabView tab={{ id: 'D:\\proj-a', name: 'proj-a' }} visible />);
+    const before = screen.getByTestId('terminal-t1');
+    act(() => {
+      useAppStore.getState().toggleSidebarSide();
+    });
+    // keyed 子元素换位只移动节点；若重建，TerminalView 内的 xterm 缓冲会丢
+    expect(screen.getByTestId('terminal-t1')).toBe(before);
+  });
+
+  it('split 分隔条使用 prominent 样式（1px 线由 ResizeHandle 自身渲染）', () => {
+    useAppStore.setState({ layoutMode: 'split' });
+    render(<WorkspaceTabView tab={{ id: 'D:\\proj-a', name: 'proj-a' }} visible />);
+    const handle = screen.getByRole('separator', { name: tt('ui.workspace.split_resize') });
+    expect(handle).toHaveAttribute('data-variant', 'prominent');
+  });
+
+  it('换边后 split 分隔条方向跟随 agent 区：agent 在右时用 right 手柄', () => {
+    useAppStore.setState({ layoutMode: 'split', sidebarSide: 'files-left' });
+    render(<WorkspaceTabView tab={{ id: 'D:\\proj-a', name: 'proj-a' }} visible />);
+    const handle = screen.getByRole('separator', { name: tt('ui.workspace.split_resize') });
+    expect(handle).toHaveAttribute('data-side', 'right');
+    // 宽度记忆仍按 agent 区：换边不改变 layout.center 的取值
+    expect(handle).toHaveAttribute('data-width', '480');
   });
 
   it('split 模式：点左条会话页签激活终端，再点右条文件页签不改变左半', () => {

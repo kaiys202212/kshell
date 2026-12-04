@@ -120,7 +120,7 @@ export const LAYOUT_DEFAULT: LayoutSizes = { session: 340, files: 360, center: L
 export const LAYOUT_MIN = 200;
 export const LAYOUT_MAX = 720;
 
-// 中心区布局模式：tabs=单区多页签（现状），split=左右分割（左 agent / 右文件+终端）
+// 中心区布局模式：tabs=单区多页签，split=左右分割（默认；左 agent / 右文件+终端，换边后镜像）
 export type LayoutMode = 'tabs' | 'split';
 
 // 两侧面板位置：默认会话在左、文件在右（现状）；files-left 把文件面板整体挪到最左。
@@ -788,7 +788,7 @@ export const useAppStore = create<AppState>()(
           sidebarSide: s.sidebarSide === 'sessions-left' ? 'files-left' : 'sessions-left',
         })),
 
-      layoutMode: 'tabs',
+      layoutMode: 'split',
       setLayoutMode: (layoutMode) => set({ layoutMode }),
 
       newSessionTool: '',
@@ -884,6 +884,8 @@ export const useAppStore = create<AppState>()(
             center: clampCenter(pl.center ?? LAYOUT_DEFAULT.center),
           },
           sidebarSide: p.sidebarSide === 'files-left' ? 'files-left' : DEFAULT_SIDEBAR_SIDE,
+          // 首次启动/无偏好时用 split；已保存 tabs 的用户继续尊重其选择
+          layoutMode: p.layoutMode === 'tabs' ? 'tabs' : 'split',
           openTabs: deduped.tabs,
           activeTabId: deduped.activeTabId,
         };

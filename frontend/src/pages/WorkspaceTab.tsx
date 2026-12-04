@@ -1,8 +1,8 @@
 // 工作区页签：三栏布局（左右两栏宽度可拖动）。
 //   左栏：会话列表
 //   中栏：布局模式可配（store.layoutMode，全局持久化）：
-//     tabs  — 单区多页签：左钉「会话预览」+ 可关 agent/chat；右钉「文件」「终端」（默认）
-//     split — 左右分割：左半 agent（预览+会话页签），右半「文件」「终端」，中间可拖
+//     split — 左右分割：默认左半 agent（预览+会话页签），右半「文件」「终端」，中间可拖；换边时镜像（默认）
+//     tabs  — 单区多页签：左钉「会话预览」+ 可关 agent/chat；右钉「文件」「终端」
 //   右栏：文件树 | Git | SSH | Terminal（运行中的 shell/ssh）
 // 终端页签一旦打开就常挂载（非激活用 hidden），xterm 缓冲与焦点不丢；
 // 工作区页签本身也由 App 常挂载，因此只有关闭页签才会真正结束终端进程。
@@ -602,6 +602,9 @@ export default function WorkspaceTabView({ tab, visible }: { tab: WorkspaceTab; 
   // 两侧面板位置可配：默认会话在左、文件在右。两个 aside 用固定 key + 条件表达式
   // 参与同一个 keyed 列表；换位时 React 只移动 DOM 节点，不重建 FileTree/终端。
   const sessionFirst = sidebarSide === 'sessions-left';
+  // 换边时中心区一并镜像：会话在左 → agent 在左；文件面板在左 → 文件/终端区在左。
+  // 由 sidebarSide 派生（不额外持久化），保证一次换边完成整块左右镜像，不会只换一半。
+  const agentFirst = sessionFirst;
 
   const sessionAside = (
     <aside
@@ -729,6 +732,79 @@ export default function WorkspaceTabView({ tab, visible }: { tab: WorkspaceTab; 
     </aside>
   );
 
+  // 中心区两块内容：agent（会话预览 + 会话页签）与文件/终端。split 下两者可左右镜像，
+  // 宽度记忆随区域走（agent 固定 layout.center，文件区吃满剩余空间）。
+  const agentSection = (
+    <section
+      key="agent"
+      className="flex min-w-0 flex-col"
+      style={{ width: layout.center }}
+      aria-label={tr('ui.workspace.left_pane_aria')}
+    >
+      <CenterSessionTabs
+        variant="agent"
+        items={centerSessionItems}
+        order={sessionTabOrder}
+        centerTab={leftTab}
+        previewTabId={SESSION_TAB}
+        filesTabId={FILES_TAB}
+        terminalsTabId={TERMINALS_TAB}
+        toolTermCount={toolTerms.length}
+        layoutMode={layoutMode}
+        onLayoutToggle={toggleLayout}
+        onSelect={selectCenterTab}
+        onClose={(id) => {
+          if (terms.some((t) => t.ID === id)) handleCloseTerminal(id);
+          else handleCloseChat(id);
+        }}
+        onReorder={(next) => {
+          setSavedTabOrder(next);
+          saveCenterTabOrder(tab.id, next);
+        }}
+        onFileDropTerminal={(id, path, exited) => {
+          if (!exited) void writeTerminal(id, encodeTerminalInput(quotePathForShell(path)));
+        }}
+        onFileDropChat={(id, path) => {
+          appendChatInput(id, quotePathForShell(path));
+        }}
+        onRename={setTerminalTitle}
+      />
+      <div className="min-h-0 flex-1 overflow-hidden">
+        {sessionPreviewPane}
+        {termPanes}
+        {chatPanes}
+      </div>
+    </section>
+  );
+
+  const filesSection = (
+    <section
+      key="files-center"
+      className="flex min-w-0 flex-1 flex-col"
+      aria-label={tr('ui.workspace.right_pane_aria')}
+    >
+      <CenterSessionTabs
+        variant="tool"
+        items={[]}
+        order={[]}
+        centerTab={rightTab}
+        previewTabId={SESSION_TAB}
+        filesTabId={FILES_TAB}
+        terminalsTabId={TERMINALS_TAB}
+        toolTermCount={toolTerms.length}
+        onSelect={selectCenterTab}
+        onClose={() => {}}
+        onReorder={() => {}}
+        onFileDropTerminal={() => {}}
+        onFileDropChat={() => {}}
+      />
+      <div className="min-h-0 flex-1 overflow-hidden">
+        {filesPane}
+        {toolsPane}
+      </div>
+    </section>
+  );
+
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       {/* 未登录降级提示条：文案带「去登录」，点击打开登录弹窗（弹窗内嵌官方登录终端） */}
@@ -805,82 +881,22 @@ export default function WorkspaceTabView({ tab, visible }: { tab: WorkspaceTab; 
         </main>
       ) : (
         <main key="main" className="flex min-w-0 flex-1">
-          {/* 左半：agent（会话预览 + 会话页签） */}
-          <section
-            className="flex min-w-0 flex-col"
-            style={{ width: layout.center }}
-            aria-label={tr('ui.workspace.left_pane_aria')}
-          >
-            <CenterSessionTabs
-              variant="agent"
-              items={centerSessionItems}
-              order={sessionTabOrder}
-              centerTab={leftTab}
-              previewTabId={SESSION_TAB}
-              filesTabId={FILES_TAB}
-              terminalsTabId={TERMINALS_TAB}
-              toolTermCount={toolTerms.length}
-              layoutMode={layoutMode}
-              onLayoutToggle={toggleLayout}
-              onSelect={selectCenterTab}
-              onClose={(id) => {
-                if (terms.some((t) => t.ID === id)) handleCloseTerminal(id);
-                else handleCloseChat(id);
-              }}
-              onReorder={(next) => {
-                setSavedTabOrder(next);
-                saveCenterTabOrder(tab.id, next);
-              }}
-              onFileDropTerminal={(id, path, exited) => {
-                if (!exited) void writeTerminal(id, encodeTerminalInput(quotePathForShell(path)));
-              }}
-              onFileDropChat={(id, path) => {
-                appendChatInput(id, quotePathForShell(path));
-              }}
-              onRename={setTerminalTitle}
-            />
-            <div className="min-h-0 flex-1 overflow-hidden">
-              {sessionPreviewPane}
-              {termPanes}
-              {chatPanes}
-            </div>
-          </section>
+          {/* 左右两块按 agentFirst 排序：换边时 agent 与文件区整体镜像 */}
+          {agentFirst ? agentSection : filesSection}
 
           <ResizeHandle
-            side="left"
+            key="split-handle"
+            side={agentFirst ? 'left' : 'right'}
             width={layout.center}
             onResize={(w) => setLayout({ center: w })}
             defaultWidth={LAYOUT_CENTER_DEFAULT}
             min={LAYOUT_CENTER_MIN}
             max={LAYOUT_CENTER_MAX}
             label={tr('ui.workspace.split_resize')}
+            variant="prominent"
           />
 
-          {/* 右半：文件 + 终端 */}
-          <section
-            className="flex min-w-0 flex-1 flex-col"
-            aria-label={tr('ui.workspace.right_pane_aria')}
-          >
-            <CenterSessionTabs
-              variant="tool"
-              items={[]}
-              order={[]}
-              centerTab={rightTab}
-              previewTabId={SESSION_TAB}
-              filesTabId={FILES_TAB}
-              terminalsTabId={TERMINALS_TAB}
-              toolTermCount={toolTerms.length}
-              onSelect={selectCenterTab}
-              onClose={() => {}}
-              onReorder={() => {}}
-              onFileDropTerminal={() => {}}
-              onFileDropChat={() => {}}
-            />
-            <div className="min-h-0 flex-1 overflow-hidden">
-              {filesPane}
-              {toolsPane}
-            </div>
-          </section>
+          {agentFirst ? filesSection : agentSection}
         </main>
       )}
 

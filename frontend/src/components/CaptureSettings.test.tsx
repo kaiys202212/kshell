@@ -49,6 +49,7 @@ function view(over: Partial<CaptureSettingsView> = {}): CaptureSettingsView {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  localStorage.clear();
   api.onCaptureStatus.mockReturnValue(() => {});
   api.onCaptureError.mockReturnValue(() => {});
   api.setCaptureSettings.mockResolvedValue(undefined);
@@ -71,8 +72,33 @@ describe('CaptureSettings', () => {
     expect(screen.getByText(tt('ui.settings.capture.hotkey_in_use'))).toBeInTheDocument();
   });
 
+  it('录制细节默认折叠，点击后展开并持久化展开状态', async () => {
+    render(<CaptureSettings />);
+    const toggle = await screen.findByRole('button', {
+      name: tt('ui.settings.capture.recording_details'),
+    });
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByDisplayValue('8')).toBeNull();
+
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByDisplayValue('8')).toBeInTheDocument();
+    expect(localStorage.getItem('kshell-capture-details-open')).toBe('1');
+
+    cleanup();
+    render(<CaptureSettings />);
+    // 再次进入设置页沿用上次的展开状态
+    expect(
+      await screen.findByRole('button', { name: tt('ui.settings.capture.recording_details') }),
+    ).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByDisplayValue('8')).toBeInTheDocument();
+  });
+
   it('保存时提交完整表单（含 GIF 参数）', async () => {
     render(<CaptureSettings />);
+    fireEvent.click(
+      await screen.findByRole('button', { name: tt('ui.settings.capture.recording_details') }),
+    );
     const fps = await screen.findByDisplayValue('8');
     fireEvent.change(fps, { target: { value: '10' } });
     fireEvent.click(screen.getByText(tt('ui.settings.capture.save')));
