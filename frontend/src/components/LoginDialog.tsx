@@ -15,7 +15,7 @@ import { WebLinksAddon } from '@xterm/addon-web-links';
 import { Terminal } from '@xterm/xterm';
 import { checkToolAuth, openLoginTerminal, resizeTerminal, scanSessions, writeTerminal } from '../lib/api';
 import type { TerminalInfo } from '../lib/api';
-import { terminalTheme } from '../lib/appearance';
+import { terminalMinimumContrast, terminalTheme } from '../lib/appearance';
 import { encodeTerminalInput } from '../lib/base64';
 import { handleHref } from '../lib/openHref';
 import { backendError } from '../lib/errors';
@@ -91,6 +91,7 @@ export default function LoginDialog({ toolID, toolName, onClose }: Props) {
       fontSize: useAppStore.getState().appearance.fontSize ?? 13,
       scrollback: 5000,
       theme: terminalTheme(resolved),
+      minimumContrastRatio: terminalMinimumContrast(resolved),
     });
     const fitAddon = new FitAddon();
     instance.loadAddon(fitAddon);

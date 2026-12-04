@@ -1,4 +1,6 @@
 // 颜色模式相关的前端工具：类型与 xterm 主题映射。
+import type { ITheme } from '@xterm/xterm';
+
 export type AppearanceMode = 'system' | 'light' | 'dark';
 export type ResolvedTheme = 'light' | 'dark';
 
@@ -43,15 +45,72 @@ function cssVar(name: string): string | null {
   }
 }
 
+// 浅色终端 ANSI 盘：xterm 默认盘按深底设计，white/bright 在白底只有 1.2~1.6:1。
+// 这里按 WCAG AA 重新取色（对白底全部 ≥4.5:1）；bright 组故意更深——
+// 浅底下 "bright" 反而更淡，且 drawBoldTextInBrightColors 会把加粗文字映射到 bright。
+const LIGHT_ANSI_COLORS: ITheme = {
+  black: '#1f2937',
+  red: '#b42318',
+  green: '#1a7f37',
+  yellow: '#8a5a00',
+  blue: '#0b5cad',
+  magenta: '#8b2f8f',
+  cyan: '#0e7490',
+  white: '#3f4a47',
+  brightBlack: '#52605c',
+  brightRed: '#a11d15',
+  brightGreen: '#15702f',
+  brightYellow: '#7a5200',
+  brightBlue: '#0a4f95',
+  brightMagenta: '#7a267e',
+  brightCyan: '#0b6377',
+  brightWhite: '#2f3a37',
+};
+
+// 光标/选区/滚动条：xterm 默认值是白色或白色半透明，白底上不可见，浅色必须显式覆盖。
+const LIGHT_TERMINAL_EXTRA: ITheme = {
+  cursor: '#0f766e',
+  cursorAccent: '#ffffff',
+  selectionBackground: 'rgba(13, 148, 136, 0.28)',
+  selectionInactiveBackground: 'rgba(13, 148, 136, 0.14)',
+  scrollbarSliderBackground: 'rgba(28, 42, 39, 0.22)',
+  scrollbarSliderHoverBackground: 'rgba(28, 42, 39, 0.35)',
+  scrollbarSliderActiveBackground: 'rgba(28, 42, 39, 0.45)',
+};
+
+// 浅色最低对比度：兜底 256/truecolor 输出；深色保持 xterm 默认 1。
+export function terminalMinimumContrast(theme: ResolvedTheme): number {
+  return theme === 'light' ? 4.5 : 1;
+}
+
 // terminalTheme 按解析后的明暗返回 xterm 配色：优先读 style.css token（改 token 自动同步），读不到用回退常量。
+// 浅色返回完整主题（ANSI 16 色 + 光标/选区），深色只覆盖 bg/fg、沿用 xterm 默认深色盘。
 export function terminalTheme(
   theme: ResolvedTheme,
   resolve: (name: string) => string | null = cssVar,
-) {
-  const bg = resolve('--card');
-  const fg = resolve('--foreground');
-  if (bg && fg) return { background: bg, foreground: fg };
-  return theme === 'dark'
-    ? { background: '#131b18', foreground: '#dce8e4' }
-    : { background: '#ffffff', foreground: '#1c2a27' };
+): ITheme {
+  const tokenBg = resolve('--card');
+  const tokenFg = resolve('--foreground');
+
+  if (tokenBg && tokenFg) {
+    if (theme === 'light') {
+      return {
+        background: tokenBg,
+        foreground: tokenFg,
+        ...LIGHT_ANSI_COLORS,
+        ...LIGHT_TERMINAL_EXTRA,
+      };
+    }
+    return { background: tokenBg, foreground: tokenFg };
+  }
+
+  if (theme === 'light') {
+    return {
+      background: '#ffffff',
+      foreground: '#1c2a27',
+      ...LIGHT_ANSI_COLORS,
+      ...LIGHT_TERMINAL_EXTRA,
+    };
+  }
+  return { background: '#131b18', foreground: '#dce8e4' };
 }

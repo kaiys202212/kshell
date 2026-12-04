@@ -457,11 +457,18 @@ describe('TerminalView', () => {
     useAppStore.getState().setAppearance({ mode: 'dark', resolved: 'dark', fontSize: 13 });
     const dark = render(<TerminalView term={TERM} active />);
     expect(term(0).options.theme).toEqual({ background: '#131b18', foreground: '#dce8e4' });
+    expect(term(0).options.minimumContrastRatio).toBe(1);
     dark.unmount();
 
     useAppStore.getState().setAppearance({ mode: 'light', resolved: 'light', fontSize: 13 });
     const light = render(<TerminalView term={TERM} active />);
-    expect(term(1).options.theme).toEqual({ background: '#ffffff', foreground: '#1c2a27' });
+    expect(term(1).options.theme).toMatchObject({
+      background: '#ffffff',
+      foreground: '#1c2a27',
+      white: '#3f4a47',
+      brightBlack: '#52605c',
+    });
+    expect(term(1).options.minimumContrastRatio).toBe(4.5);
     light.unmount();
   });
 
@@ -469,11 +476,17 @@ describe('TerminalView', () => {
     useAppStore.getState().setAppearance({ mode: 'dark', resolved: 'dark', fontSize: 13 });
     render(<TerminalView term={TERM} active />);
     expect(term(0).options.theme).toEqual({ background: '#131b18', foreground: '#dce8e4' });
+    expect(term(0).options.minimumContrastRatio).toBe(1);
 
     act(() => {
       useAppStore.getState().setAppearance({ mode: 'light', resolved: 'light', fontSize: 13 });
     });
-    expect(term(0).options.theme).toEqual({ background: '#ffffff', foreground: '#1c2a27' });
+    expect(term(0).options.theme).toMatchObject({
+      background: '#ffffff',
+      foreground: '#1c2a27',
+      white: '#3f4a47',
+    });
+    expect(term(0).options.minimumContrastRatio).toBe(4.5);
   });
 
   // jsdom 没有 DataTransfer：用合成对象模拟 dataTransfer，types/getData 按需给值

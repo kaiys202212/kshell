@@ -11,7 +11,7 @@ import { WebLinksAddon } from '@xterm/addon-web-links';
 import { Terminal } from '@xterm/xterm';
 import type { TerminalInfo } from '../lib/api';
 import { readClipboardPaste, resizeTerminal, scrollbackTerminal, writeTerminal } from '../lib/api';
-import { terminalTheme } from '../lib/appearance';
+import { terminalMinimumContrast, terminalTheme } from '../lib/appearance';
 import { base64ToBytes, encodeTerminalInput } from '../lib/base64';
 import { composeTerminalPaste, isCopyKey, isPasteKey } from '../lib/clipboardPaste';
 import { DRAG_MIME, pickTerminalDropPath, quotePathForShell } from '../lib/dragPath';
@@ -76,6 +76,8 @@ export default function TerminalView({ term, active }: Props) {
       // live 区恒在缓冲底部，阅读位置稳定、滚到底必见输入行（xterm 6.0 新选项，实测有效）。
       scrollOnEraseInDisplay: true,
       theme: terminalTheme(resolved),
+      // 浅色下兜底 256/truecolor 输出：按 WCAG AA 拉高对比度；深色保持默认 1。
+      minimumContrastRatio: terminalMinimumContrast(resolved),
     });
     const fitAddon = new FitAddon();
     instance.loadAddon(fitAddon);
@@ -418,10 +420,11 @@ export default function TerminalView({ term, active }: Props) {
     return () => cancelAnimationFrame(raf);
   }, [active, termId]);
 
-  // 明暗变化时热更新已存在终端实例的配色
+  // 明暗变化时热更新已存在终端实例的配色与对比度兜底
   useEffect(() => {
     if (termRef.current) {
       termRef.current.options.theme = terminalTheme(resolved);
+      termRef.current.options.minimumContrastRatio = terminalMinimumContrast(resolved);
     }
   }, [resolved]);
 
