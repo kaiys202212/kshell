@@ -48,6 +48,8 @@ function cssVar(name: string): string | null {
 // 浅色终端 ANSI 盘：xterm 默认盘按深底设计，white/bright 在白底只有 1.2~1.6:1。
 // 这里按 WCAG AA 重新取色（对白底全部 ≥4.5:1）；bright 组故意更深——
 // 浅底下 "bright" 反而更淡，且 drawBoldTextInBrightColors 会把加粗文字映射到 bright。
+// white/brightWhite 调深以修复 37/97 前景；代价是极少数拿 47/107 当背景色的界面会变深，
+// 主流 TUI 的高亮行走反色 7m（交换 fg/bg），不受影响。
 const LIGHT_ANSI_COLORS: ITheme = {
   black: '#1f2937',
   red: '#b42318',

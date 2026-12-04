@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { applyUiFontSize, clampUiFontSize, terminalTheme } from './appearance';
 
@@ -37,6 +39,14 @@ function contrastOnWhite(hex: string): number {
   return 1.05 / (l + 0.05);
 }
 
+// 与 style.css 的浅色 token 做一次真实路径校验：盘按白底取色，
+// 若将来 --card 改成非白，这里会失败并提醒重新评估对比度。
+function lightToken(name: string): string | null {
+  const css = readFileSync(resolve(process.cwd(), 'src/style.css'), 'utf8');
+  const block = css.match(/\[data-theme="light"\]\s*\{([\s\S]*?)\}/)?.[1] ?? '';
+  return block.match(new RegExp(`${name}:\\s*(#[0-9a-f]{6})`, 'i'))?.[1] ?? null;
+}
+
 const LIGHT_ANSI_KEYS = [
   'black',
   'red',
@@ -74,6 +84,19 @@ describe('terminalTheme', () => {
     const theme = terminalTheme('light') as Record<string, string>;
     for (const key of ['foreground', ...LIGHT_ANSI_KEYS]) {
       expect(contrastOnWhite(theme[key]), `${key} 对比度不足`).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  it('真实 style.css token 下（--card 白底）浅色盘仍达到 AA', () => {
+    const card = lightToken('--card');
+    const fg = lightToken('--foreground');
+    expect(card, 'style.css 缺少浅色 --card').toBeTruthy();
+    expect(fg, 'style.css 缺少浅色 --foreground').toBeTruthy();
+
+    const theme = terminalTheme('light', (name) => (name === '--card' ? card : name === '--foreground' ? fg : null)) as Record<string, string>;
+    expect(theme).toMatchObject({ background: card, foreground: fg });
+    for (const key of ['foreground', ...LIGHT_ANSI_KEYS]) {
+      expect(contrastOnWhite(theme[key]), `${key} 在真实 token 背景下对比度不足`).toBeGreaterThanOrEqual(4.5);
     }
   });
 
