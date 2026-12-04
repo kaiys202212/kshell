@@ -2,21 +2,12 @@
 // 始终启用语法折叠；空白字符高亮由 showWhitespace 控制（Compartment 热切换）。
 import { useEffect, useRef } from 'react';
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
-import { css } from '@codemirror/lang-css';
-import { go } from '@codemirror/lang-go';
-import { html } from '@codemirror/lang-html';
-import { javascript } from '@codemirror/lang-javascript';
-import { json } from '@codemirror/lang-json';
-import { markdown } from '@codemirror/lang-markdown';
-import { defaultHighlightStyle, StreamLanguage, foldGutter, foldKeymap, syntaxHighlighting } from '@codemirror/language';
-import { powerShell } from '@codemirror/legacy-modes/mode/powershell';
-import { shell } from '@codemirror/legacy-modes/mode/shell';
-import { python } from '@codemirror/lang-python';
+import { defaultHighlightStyle, foldGutter, foldKeymap, syntaxHighlighting } from '@codemirror/language';
 import { search, searchKeymap } from '@codemirror/search';
 import { Compartment, EditorState, type Extension } from '@codemirror/state';
 import { oneDark } from '@codemirror/theme-one-dark';
 import { EditorView, highlightWhitespace, keymap, lineNumbers } from '@codemirror/view';
-import { codeLanguage } from '../lib/fileKind';
+import { codeLanguage, languageExtensionsFor } from '../lib/codeLanguages';
 
 export interface CodeEditorProps {
   value: string;
@@ -41,35 +32,6 @@ export function buildWhitespaceFoldExtensions(showWhitespace: boolean): Extensio
     exts.push(highlightWhitespace());
   }
   return exts;
-}
-
-function languageExtensions(path: string): Extension[] {
-  switch (codeLanguage(path)) {
-    case 'javascript':
-      return [javascript()];
-    case 'typescript':
-      return [javascript({ typescript: true })];
-    case 'tsx':
-      return [javascript({ typescript: true, jsx: true })];
-    case 'json':
-      return [json()];
-    case 'markdown':
-      return [markdown()];
-    case 'html':
-      return [html()];
-    case 'css':
-      return [css()];
-    case 'python':
-      return [python()];
-    case 'go':
-      return [go()];
-    case 'shell':
-      return [StreamLanguage.define(shell)];
-    case 'powershell':
-      return [StreamLanguage.define(powerShell)];
-    default:
-      return [];
-  }
 }
 
 export default function CodeEditor({
@@ -105,7 +67,7 @@ export default function CodeEditor({
         '&': { height: '100%' },
         '.cm-scroller': { overflow: 'auto' },
       }),
-      ...languageExtensions(path),
+      ...languageExtensionsFor(codeLanguage(path)),
       EditorView.updateListener.of((update) => {
         if (update.docChanged) {
           onChangeRef.current?.(update.state.doc.toString());

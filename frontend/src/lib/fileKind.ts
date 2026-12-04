@@ -1,4 +1,4 @@
-// 按路径扩展名推断预览种类与 CodeMirror 语言 id。
+// 按路径扩展名推断预览种类（编辑器的语言注册见 codeLanguages.ts）。
 
 export type PreviewKind = 'text' | 'markdown' | 'image' | 'pdf' | 'binary';
 
@@ -53,9 +53,6 @@ const TEXT_EXT = new Set([
 
 const SPECIAL_TEXT_BASENAMES = new Set(['dockerfile', 'makefile', 'cmakelists.txt']);
 
-const SHELL_EXT = new Set(['sh', 'bash', 'zsh', 'ksh', 'fish', 'bat', 'cmd']);
-const POWERSHELL_EXT = new Set(['ps1', 'psm1', 'psd1']);
-
 function pathBasename(path: string): string {
   const normalized = path.replace(/\\/g, '/');
   const parts = normalized.split('/');
@@ -97,35 +94,3 @@ export function previewKind(path: string): PreviewKind {
   return 'text';
 }
 
-const LANG_BY_EXT: Record<string, string> = {
-  ts: 'typescript',
-  tsx: 'tsx',
-  js: 'javascript',
-  jsx: 'javascript',
-  json: 'json',
-  go: 'go',
-  py: 'python',
-  html: 'html',
-  css: 'css',
-  scss: 'css',
-  less: 'css',
-  md: 'markdown',
-  markdown: 'markdown',
-  mdx: 'markdown',
-  yaml: 'yaml',
-  yml: 'yaml',
-  toml: 'toml',
-  dockerfile: 'shell',
-};
-
-export function codeLanguage(path: string): string {
-  if (pathBasename(path).toLowerCase() === 'dockerfile') return 'shell';
-  if (pathBasename(path).toLowerCase() === 'makefile') return 'shell';
-
-  const ext = fileExtension(path);
-  if (LANG_BY_EXT[ext]) return LANG_BY_EXT[ext];
-  if (POWERSHELL_EXT.has(ext)) return 'powershell';
-  if (SHELL_EXT.has(ext)) return 'shell';
-  if (MARKDOWN_EXT.has(ext)) return 'markdown';
-  return 'plaintext';
-}

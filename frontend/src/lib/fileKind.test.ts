@@ -1,6 +1,6 @@
-// 文件预览类型与 CM6 语言映射测试。
+// 文件预览类型测试（CM6 语言映射见 codeLanguages.test.ts）。
 import { describe, expect, it } from 'vitest';
-import { codeLanguage, isEditableKind, previewKind } from './fileKind';
+import { isEditableKind, previewKind } from './fileKind';
 
 describe('previewKind', () => {
   it.each([
@@ -24,35 +24,5 @@ describe('isEditableKind', () => {
     expect(isEditableKind('image')).toBe(false);
     expect(isEditableKind('pdf')).toBe(false);
     expect(isEditableKind('binary')).toBe(false);
-  });
-});
-
-describe('codeLanguage', () => {
-  it('TypeScript 源文件', () => {
-    expect(codeLanguage('a.ts')).toBe('typescript');
-  });
-
-  it('Markdown 文件', () => {
-    expect(codeLanguage('README.md')).toBe('markdown');
-  });
-
-  it('未知扩展名默认为 plaintext', () => {
-    expect(codeLanguage('foo.unknown')).toBe('plaintext');
-  });
-
-  it.each([
-    ['build.ps1', 'powershell'],
-    ['Mod.psm1', 'powershell'],
-    ['Data.psd1', 'powershell'],
-    ['setup.sh', 'shell'],
-    ['run.bash', 'shell'],
-    ['rc.zsh', 'shell'],
-    ['x.ksh', 'shell'],
-    ['conf.fish', 'shell'],
-    ['run.bat', 'shell'],
-    ['run.cmd', 'shell'],
-    ['Makefile', 'shell'],
-  ])('%s → %s', (path, lang) => {
-    expect(codeLanguage(path)).toBe(lang);
   });
 });

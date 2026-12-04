@@ -26,13 +26,12 @@ function previewText(data: FilePreview): string {
   return stripLinePrefix(data.Lines ?? []);
 }
 
-/** CodeEditor 主题：优先 appearance.resolved，其次 html.dark class。 */
-function resolveEditorTheme(resolved: 'light' | 'dark'): 'light' | 'dark' {
+/** CodeEditor 主题：优先 appearance.resolved，其次 html[data-theme]（应用只设 data-theme，不设 .dark 类）。 */
+export function resolveEditorTheme(resolved: string | undefined): 'light' | 'dark' {
   if (resolved === 'light' || resolved === 'dark') return resolved;
-  if (typeof document !== 'undefined' && document.documentElement.classList.contains('dark')) {
-    return 'dark';
-  }
-  return 'light';
+  const themed =
+    typeof document !== 'undefined' ? document.documentElement.dataset.theme : undefined;
+  return themed === 'dark' ? 'dark' : 'light';
 }
 
 type MdViewMode = 'preview' | 'source';

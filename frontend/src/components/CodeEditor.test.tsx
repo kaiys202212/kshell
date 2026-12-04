@@ -103,6 +103,42 @@ describe('CodeEditor', () => {
   });
 });
 
+describe('CodeEditor 语法着色覆盖', () => {
+  it.each([
+    ['Main.java', 'public class Main { int x = 1; }'],
+    ['config.yaml', 'key: value\nlist:\n  - a\n'],
+    ['Cargo.toml', '[section]\nkey = "value"\n'],
+    ['main.rs', 'fn main() { let x = 1; }'],
+    ['index.php', '<?php echo "hi"; ?>'],
+    ['schema.sql', 'SELECT * FROM t WHERE id = 1;'],
+    ['pom.xml', '<a b="c">text</a>'],
+    ['Program.cs', 'public class A { int x = 1; }'],
+    ['app.rb', 'def greet(name)\n  "hi #{name}"\nend'],
+    ['init.lua', 'local x = 1\nfunction f() return x end'],
+    ['Main.kt', 'fun main() { val x = 1 }'],
+    ['CMakeLists.txt', 'project(foo)\nadd_executable(a main.c)'],
+    ['.env', 'KEY=value\n# comment\n'],
+    ['Dockerfile', 'FROM alpine\nRUN echo hi\n'],
+  ])('%s 渲染后产生高亮 span', (path, value) => {
+    render(<CodeEditor value={value} path={path} readOnly theme="light" />);
+    const content = screen.getByTestId('code-editor').querySelector('.cm-content');
+    expect(content).toBeTruthy();
+    expect(content!.querySelector('span[class]')).toBeTruthy();
+  });
+
+  it('Java 在深浅主题下都有高亮 span', () => {
+    for (const theme of ['light', 'dark'] as const) {
+      const { unmount } = render(
+        <CodeEditor value="public class Main { int x = 1; }" path="Main.java" readOnly theme={theme} />,
+      );
+      const content = screen.getByTestId('code-editor').querySelector('.cm-content');
+      expect(content, theme).toBeTruthy();
+      expect(content!.querySelector('span[class]'), theme).toBeTruthy();
+      unmount();
+    }
+  });
+});
+
 describe('buildThemeExtensions', () => {
   it('暗色挂 oneDark，亮色挂默认语法高亮', () => {
     expect(buildThemeExtensions('dark')[0]).toBe(oneDark);

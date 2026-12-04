@@ -317,3 +317,14 @@ describe('Preview', () => {
     expect(mocks.saveFile).not.toHaveBeenCalled();
   });
 });
+
+describe('resolveEditorTheme', () => {
+  it('resolved 异常时按 html data-theme 回退', async () => {
+    const { resolveEditorTheme } = await import('./Preview');
+    document.documentElement.dataset.theme = 'dark';
+    expect(resolveEditorTheme(undefined)).toBe('dark');
+    document.documentElement.dataset.theme = 'light';
+    expect(resolveEditorTheme('unexpected')).toBe('light');
+    delete document.documentElement.dataset.theme;
+  });
+});
