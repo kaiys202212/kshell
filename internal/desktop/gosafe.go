@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"fmt"
 	"log"
 	"runtime/debug"
 )
@@ -21,6 +22,18 @@ func goSafe(name string, fn func()) {
 func safeCall(name string, fn func()) {
 	defer recoverLog(name)
 	fn()
+}
+
+// callSafe 是带返回值的 safeCall：panic 转成 error 就地返回。
+// IPC 这类「必须回包」的调用点用它——panic 既不能带走进程，也不能让前端永远等不到结果。
+func callSafe(name string, fn func() (any, error)) (value any, err error) {
+	defer func() {
+		if v := recover(); v != nil {
+			err = fmt.Errorf("%s panic: %v", name, v)
+			log.Printf("goroutine panic 已拦截 name=%s panic=%v\n%s", name, v, debug.Stack())
+		}
+	}()
+	return fn()
 }
 
 // recoverLog 供 defer 使用：把 panic 连同栈写进 desktop.log。

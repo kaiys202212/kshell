@@ -65,8 +65,10 @@ func showAgentToast(title, body string) error {
 // toastWorker 独占一条 OS 线程消费队列：RoInitialize 的 apartment 与线程绑定，
 // 固定线程才能保证每次 WinRT 调用都在同一个已初始化的 apartment 上。
 func toastWorker() {
+	// 故意常驻、不 UnlockOSThread：worker 随进程退出，线程随之释放；
+	// 写一个永不执行的 defer 反而误导读者。
 	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
+	defer log.Printf("toast worker 已退出：后续通知将全部超时（queue 仍可入队）")
 	for job := range toastJobs {
 		job.reply <- pushToastSafely(job.title, job.body)
 	}

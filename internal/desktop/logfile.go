@@ -17,6 +17,13 @@ import (
 
 var desktopLogOnce sync.Once
 
+// EnableEarlyDiagnostics 在 main 最早处（PrepareLaunch / Wails 初始化之前）建立
+// 日志与崩溃落盘。windowsgui 下 stderr 直接丢弃，晚一步就意味着单实例锁、
+// 升级清场、WebView2 创建这些阶段的崩溃只剩「进程莫名消失」。可重复调用（Once）。
+func EnableEarlyDiagnostics() {
+	setupDesktopLog()
+}
+
 // setupDesktopLog 把标准库 log 重定向到 ~/.kshell/logs/desktop.log。
 // 简单轮转：启动时超过 2MB 改名为 desktop.log.old（仅保留一代）。
 func setupDesktopLog() {

@@ -643,6 +643,12 @@ func (a *App) StartTray() {
 		trayCaptureEnabled = func() bool { return a.snapshot().Config.Capture.Enabled }
 	}
 	goSafe("tray", func() {
+		defer func() {
+			if v := recover(); v != nil {
+				a.markTrayDead()
+				panic(v)
+			}
+		}()
 		runTrayFn(icon,
 			func() {
 				a.setWindowHidden(false)
@@ -653,6 +659,16 @@ func (a *App) StartTray() {
 	})
 	// 黑匣子：监视托盘消息循环，死亡瞬间 dump goroutine 栈（tray_watchdog_windows.go）
 	startTrayWatchdog()
+}
+
+// markTrayDead 在托盘消息循环被 panic 打断后复位 trayActive：
+// 否则窗口关闭仍按「隐藏到托盘」处理，但通知区已无图标——进程既召回不了也退不掉。
+// 复位后 BeforeClose 的 !trayActive 分支会放行退出，用户至少还能关掉窗口。
+func (a *App) markTrayDead() {
+	a.mu.Lock()
+	a.trayActive = false
+	a.mu.Unlock()
+	logExit("托盘消息循环 panic 退出，已复位 trayActive")
 }
 
 // runTrayFn 是 runTray 的包级变量抽象：测试注入用，避免单测真启动托盘消息循环。
@@ -962,29 +978,34 @@ func (a *App) runScan() {
 		res.Workspaces = a.presentWorkspaces(discovery.ApplyProjects(raw, o.Projects, nil))
 	}
 
-	a.mu.Lock()
-	// 上轮扫描已存在的会话 ID：只有「本轮新发现」的会话才可能对应运行中的新建终端/聊天
-	// （新建动作发生在上轮扫描之后），否则工作区里任意旧会话都会被误绑。
-	// 在锁内读取 a.result：runScan 是唯一写者，但读也必须持锁避免与其它 goroutine 竞争。
 	prevIDs := make(map[string]bool)
-	if a.result != nil {
-		for _, s := range a.result.Sessions {
-			prevIDs[s.ID] = true
+	var savedTools []discovery.Tool
+	// 用闭包 + defer 解锁：锁内一旦 panic，a.mu 不能被永久占住，
+	// 否则 scanPanicGuard 里的 finishScan 会自锁死（整个 App 随之冻死）。
+	func() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		// 上轮扫描已存在的会话 ID：只有「本轮新发现」的会话才可能对应运行中的新建终端/聊天
+		// （新建动作发生在上轮扫描之后），否则工作区里任意旧会话都会被误绑。
+		// 在锁内读取 a.result：runScan 是唯一写者，但读也必须持锁避免与其它 goroutine 竞争。
+		if a.result != nil {
+			for _, s := range a.result.Sessions {
+				prevIDs[s.ID] = true
+			}
 		}
-	}
-	if a.keepInstallTools {
-		// 安装/卸载在本轮扫描开始之后写过 DetectAll 结果。开头的 DetectAllCached
-		// 是旧快照，覆盖回去会让设置页在 scan:done 后仍看到安装前的按钮。
-		a.keepInstallTools = false
-	}
-	if err == nil {
-		a.result = res
-		a.rawWorkspaces = raw
-		a.scanned = true
-	}
-	a.wakeScanWaitersLocked()
-	savedTools := append([]discovery.Tool(nil), a.tools...)
-	a.mu.Unlock()
+		if a.keepInstallTools {
+			// 安装/卸载在本轮扫描开始之后写过 DetectAll 结果。开头的 DetectAllCached
+			// 是旧快照，覆盖回去会让设置页在 scan:done 后仍看到安装前的按钮。
+			a.keepInstallTools = false
+		}
+		if err == nil {
+			a.result = res
+			a.rawWorkspaces = raw
+			a.scanned = true
+		}
+		a.wakeScanWaitersLocked()
+		savedTools = append([]discovery.Tool(nil), a.tools...)
+	}()
 
 	// 落盘快照（锁外写文件）；失败只影响下次启动的秒开体验，不影响本次结果。
 	// 工具表用锁内保留的那份，避免把已丢弃的旧探测结果写进快照。

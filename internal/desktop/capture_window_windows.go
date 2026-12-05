@@ -168,7 +168,17 @@ func (o *nativeCaptureOpener) Open(app *App, spec captureStageSpec) bool {
 	o.stage = st
 	o.mu.Unlock()
 
-	goSafe("capture-stage", func() { st.run(spec) })
+	goSafe("capture-stage", func() {
+		defer func() {
+			if v := recover(); v != nil {
+				// run 的 defer 已关 done；这里补一次 close，避免 panic 落在 ready 之后
+				// 留下一个有 WebView2、无消息泵的原生窗（就绪看门狗此时已失效）。
+				st.close()
+				panic(v)
+			}
+		}()
+		st.run(spec)
+	})
 	// 有界等待就绪：正常几百毫秒内 Embed 完成；若 WebView2 环境创建失败，Embed 的内部
 	// 消息泵可能拿不到 inited 而无限阻塞（主窗同样依赖 WebView2，实际极少发生），
 	// 这里超时后主动关窗并回退 overlay，避免整个截图流程挂死。
@@ -472,10 +482,14 @@ func (s *captureStage) onMessage(message string) {
 		s.handleNoResult(env.Method, env.Args)
 		return
 	}
-	go func() {
-		value, err := s.app.captureRPC(env.Method, env.Args)
+	goSafe("capture-rpc", func() {
+		// callSafe：captureRPC 是「截图完成」区间的主体（解码/落盘/剪贴板/emit），
+		// panic 不能带走进程，也必须回包让前端退出等待态。
+		value, err := callSafe("capture-rpc", func() (any, error) {
+			return s.app.captureRPC(env.Method, env.Args)
+		})
 		s.complete(env.ID, value, err)
-	}()
+	})
 }
 
 // truncateForLog 截断过长字符串，避免把大 base64 灌进日志。

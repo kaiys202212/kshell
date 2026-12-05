@@ -175,6 +175,9 @@ func main() {
 		}
 		return
 	}
+	// 日志与崩溃落盘必须早于 PrepareLaunch / Wails 初始化就位：
+	// windowsgui 下 stderr 不可见，晚一步这些阶段的崩溃就只剩「进程消失」。
+	desktop.EnableEarlyDiagnostics()
 	// 升级拉起时在单实例锁之前清场（兼容旧版替换脚本只 Start-Process 的路径）。
 	_ = desktop.PrepareLaunch(os.Args)
 	if err := RunDesktop(assets, startHiddenFromArgs(os.Args)); err != nil {

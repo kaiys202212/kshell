@@ -106,7 +106,9 @@ func prepareLaunchWith(d launchPrepDeps, args []string) error {
 	if d.writeSignal != nil && d.signalPath != "" {
 		_ = d.writeSignal(d.signalPath)
 	}
-	log.Printf("升级清场: 已请求旧实例退出 peers=%v", peers)
+	// 升级清场属于「退出审计」事件，但这里只记事件不 dump 栈：
+	// 发起者是新进程，旧实例的调用栈对它没有意义。grep「退出审计」即可归因到本路径。
+	log.Printf("退出审计: 升级清场 已请求旧实例退出 peers=%v", peers)
 
 	grace := d.graceWait
 	if grace <= 0 {
@@ -141,7 +143,7 @@ func prepareLaunchWith(d launchPrepDeps, args []string) error {
 		return nil
 	}
 	if d.killPIDs != nil {
-		log.Printf("升级清场: 等待 %s 仍未退出，强杀 peers=%v", grace, peers)
+		log.Printf("退出审计: 升级清场 等待 %s 仍未退出，强杀 peers=%v", grace, peers)
 		_ = d.killPIDs(peers)
 	}
 	if d.postKillWait > 0 {

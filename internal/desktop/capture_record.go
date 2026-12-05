@@ -791,8 +791,8 @@ const captureOverlayCloseTimeout = 500 * time.Millisecond
 func closeOverlayBounded(name string, closeFn func()) {
 	done := make(chan struct{})
 	goSafe("overlay-close", func() {
+		defer close(done) // closeFn panic 时也要放行，别让调用方白等超时
 		closeFn()
-		close(done)
 	})
 	select {
 	case <-done:
