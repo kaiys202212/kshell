@@ -284,7 +284,7 @@ func dispatchHotkey(id uintptr) {
 	if fn == nil {
 		return
 	}
-	go fn()
+	goSafe("hotkey-action", fn)
 }
 
 // modifiers 把 Combo 映射成 Win32 MOD_* 位（不含 MOD_NOREPEAT）。

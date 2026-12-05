@@ -40,6 +40,7 @@ func (a *App) watchExitSignal(path string, interval time.Duration) {
 		a.mu.Lock()
 		ctx := a.ctx
 		a.mu.Unlock()
+		logExit("exit.signal 命中 path=" + path)
 		a.quitApp(ctx)
 		return
 	}

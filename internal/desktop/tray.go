@@ -90,7 +90,7 @@ var trayDispatch = func(fn func()) {
 	if fn == nil {
 		return
 	}
-	go fn()
+	goSafe("tray-action", fn)
 }
 
 // runTray 启动托盘消息循环（阻塞，调用方需放 goroutine）：

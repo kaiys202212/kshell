@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -57,6 +58,7 @@ var forceExit = func() { os.Exit(0) }
 var scheduleForceExit = func(delay time.Duration) {
 	go func() {
 		time.Sleep(delay)
+		logExit(fmt.Sprintf("forceExit 兜底触发（等待 %.0fs 仍未退出）", delay.Seconds()))
 		forceExit()
 	}()
 }
@@ -341,22 +343,24 @@ func (a *App) Startup(ctx context.Context) {
 	// 退出信号文件：启动时先消费一次残留（旧版本写入但没人监听、或应用
 	// 退出瞬间外部脚本又写入的孤儿文件），否则新实例一启动就误判退出信号。
 	if p := a.snapshot().SignalPath; p != "" {
-		checkExitSignal(p)
-		go a.watchExitSignal(p, exitSignalInterval)
+		if checkExitSignal(p) {
+			logExit("启动时消费残留 exit.signal path=" + p)
+		}
+		goSafe("watch-exit-signal", func() { a.watchExitSignal(p, exitSignalInterval) })
 	}
 
 	a.loadSnapshot() // 先端出上次结果（秒开），真实扫描随后覆盖
-	go a.runScan()
-	go a.reapLoop()
-	go a.scheduleUpdateCheck()
-	go a.ensureDesktopShortcutOnStartup()
-	go a.ensureCliSync() // 释放最小 agent CLI（幂等；dev 构建无内嵌则跳过）
+	goSafe("scan-startup", a.runScan)
+	goSafe("reap-loop", a.reapLoop)
+	goSafe("update-check", a.scheduleUpdateCheck)
+	goSafe("desktop-shortcut", a.ensureDesktopShortcutOnStartup)
+	goSafe("cli-sync", a.ensureCliSync) // 释放最小 agent CLI（幂等；dev 构建无内嵌则跳过）
 
 	// agent 通知：先清掉超龄残留（收件箱文件 + opencode 插件临时目录），再起收件箱
 	// 轮询（随进程存活，无需取消）
 	agenthook.CleanupInbox(notifyInboxMaxAge)
 	cleanupOpenCodeTempDirs()
-	go a.dispatchNotifyLoop()
+	goSafe("notify-loop", a.dispatchNotifyLoop)
 
 	a.emitAppearance()
 	a.restartAppearanceWatcher()
@@ -364,7 +368,7 @@ func (a *App) Startup(ctx context.Context) {
 	// 屏幕抓取：先装配热键意图与状态钩子，再启动热键线程（否则首轮无截图键）。
 	a.startCapture()
 	// 系统热键：独立 goroutine 跑 Win32 消息循环，随进程存活。
-	go startHotkey(a)
+	goSafe("hotkey", func() { startHotkey(a) })
 	a.startWeixin() // 微信桥：凭据已配置即启动长轮询，否则等前端扫码绑定
 
 	// 开机自启动：把注册表与 config.Autostart 对齐（release 才生效；失败仅记日志）。
@@ -638,15 +642,33 @@ func (a *App) StartTray() {
 		trayGifFn = a.onGifHotkey
 		trayCaptureEnabled = func() bool { return a.snapshot().Config.Capture.Enabled }
 	}
-	go runTrayFn(icon,
-		func() {
-			a.setWindowHidden(false)
-			runtime.WindowShow(ctx)
-		},
-		func() { a.quitApp(ctx) },
-	)
+	goSafe("tray", func() {
+		defer func() {
+			if v := recover(); v != nil {
+				a.markTrayDead()
+				panic(v)
+			}
+		}()
+		runTrayFn(icon,
+			func() {
+				a.setWindowHidden(false)
+				runtime.WindowShow(ctx)
+			},
+			func() { a.quitApp(ctx) },
+		)
+	})
 	// 黑匣子：监视托盘消息循环，死亡瞬间 dump goroutine 栈（tray_watchdog_windows.go）
 	startTrayWatchdog()
+}
+
+// markTrayDead 在托盘消息循环被 panic 打断后复位 trayActive：
+// 否则窗口关闭仍按「隐藏到托盘」处理，但通知区已无图标——进程既召回不了也退不掉。
+// 复位后 BeforeClose 的 !trayActive 分支会放行退出，用户至少还能关掉窗口。
+func (a *App) markTrayDead() {
+	a.mu.Lock()
+	a.trayActive = false
+	a.mu.Unlock()
+	logExit("托盘消息循环 panic 退出，已复位 trayActive")
 }
 
 // runTrayFn 是 runTray 的包级变量抽象：测试注入用，避免单测真启动托盘消息循环。
@@ -668,6 +690,7 @@ var quitRuntime = runtime.Quit
 // quitting 标记保证那次调用放行，否则「退出」会被拦截成隐藏窗口、进程永远退不出去。
 // scheduleForceExit 兜底：OnShutdown 若卡在关 ConPTY/聊天，托盘图标已消但进程不退。
 func (a *App) quitApp(ctx context.Context) {
+	logExit("quitApp 请求退出")
 	a.mu.Lock()
 	a.quitting = true
 	a.mu.Unlock()
@@ -681,6 +704,7 @@ func (a *App) quitApp(ctx context.Context) {
 // 在主 goroutine 改写，goroutine 内不再读它可避免 -race 误报。
 func (a *App) Shutdown(ctx context.Context) {
 	_ = ctx // 退出清理无取消语义：尽量收干净，但不能无限阻塞进程退出
+	log.Printf("退出审计: Shutdown 开始")
 	stopHotkey()
 	a.abortCaptureOnShutdown()
 	quitTrayLoop()
@@ -692,7 +716,9 @@ func (a *App) Shutdown(ctx context.Context) {
 	}()
 	select {
 	case <-done:
+		log.Printf("退出审计: Shutdown 结束（清理完成）")
 	case <-time.After(shutdownCleanupTimeout):
+		logExit(fmt.Sprintf("Shutdown 清理超时（%.0fs），强制返回", shutdownCleanupTimeout.Seconds()))
 	}
 }
 
@@ -745,9 +771,11 @@ func (a *App) BeforeClose(ctx context.Context) bool {
 	a.mu.Unlock()
 
 	if quitting {
+		logExit("BeforeClose 放行（quitting）")
 		return false
 	}
 	if behavior == config.CloseBehaviorExit || !trayActive {
+		logExit(fmt.Sprintf("BeforeClose 放行（behavior=%s trayActive=%v）", behavior, trayActive))
 		return false
 	}
 	windowHide(ctx)
@@ -918,7 +946,7 @@ func (a *App) ScanSessions() (*discovery.Result, error) {
 	a.mu.Unlock()
 
 	if started {
-		go a.runScan()
+		goSafe("scan", a.runScan)
 	}
 	return res, nil
 }
@@ -927,6 +955,7 @@ func (a *App) ScanSessions() (*discovery.Result, error) {
 // 失败时保留上一次成功结果，避免一次瞬时失败让已知会话/工作区全面失联。
 // 若扫描期间又有 ScanSessions 请求（pendingScan），本轮结束后立即再扫一轮。
 func (a *App) runScan() {
+	defer a.scanPanicGuard()
 	o := a.snapshot()
 	if !o.ready() {
 		a.finishScan(false)
@@ -949,29 +978,34 @@ func (a *App) runScan() {
 		res.Workspaces = a.presentWorkspaces(discovery.ApplyProjects(raw, o.Projects, nil))
 	}
 
-	a.mu.Lock()
-	// 上轮扫描已存在的会话 ID：只有「本轮新发现」的会话才可能对应运行中的新建终端/聊天
-	// （新建动作发生在上轮扫描之后），否则工作区里任意旧会话都会被误绑。
-	// 在锁内读取 a.result：runScan 是唯一写者，但读也必须持锁避免与其它 goroutine 竞争。
 	prevIDs := make(map[string]bool)
-	if a.result != nil {
-		for _, s := range a.result.Sessions {
-			prevIDs[s.ID] = true
+	var savedTools []discovery.Tool
+	// 用闭包 + defer 解锁：锁内一旦 panic，a.mu 不能被永久占住，
+	// 否则 scanPanicGuard 里的 finishScan 会自锁死（整个 App 随之冻死）。
+	func() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		// 上轮扫描已存在的会话 ID：只有「本轮新发现」的会话才可能对应运行中的新建终端/聊天
+		// （新建动作发生在上轮扫描之后），否则工作区里任意旧会话都会被误绑。
+		// 在锁内读取 a.result：runScan 是唯一写者，但读也必须持锁避免与其它 goroutine 竞争。
+		if a.result != nil {
+			for _, s := range a.result.Sessions {
+				prevIDs[s.ID] = true
+			}
 		}
-	}
-	if a.keepInstallTools {
-		// 安装/卸载在本轮扫描开始之后写过 DetectAll 结果。开头的 DetectAllCached
-		// 是旧快照，覆盖回去会让设置页在 scan:done 后仍看到安装前的按钮。
-		a.keepInstallTools = false
-	}
-	if err == nil {
-		a.result = res
-		a.rawWorkspaces = raw
-		a.scanned = true
-	}
-	a.wakeScanWaitersLocked()
-	savedTools := append([]discovery.Tool(nil), a.tools...)
-	a.mu.Unlock()
+		if a.keepInstallTools {
+			// 安装/卸载在本轮扫描开始之后写过 DetectAll 结果。开头的 DetectAllCached
+			// 是旧快照，覆盖回去会让设置页在 scan:done 后仍看到安装前的按钮。
+			a.keepInstallTools = false
+		}
+		if err == nil {
+			a.result = res
+			a.rawWorkspaces = raw
+			a.scanned = true
+		}
+		a.wakeScanWaitersLocked()
+		savedTools = append([]discovery.Tool(nil), a.tools...)
+	}()
 
 	// 落盘快照（锁外写文件）；失败只影响下次启动的秒开体验，不影响本次结果。
 	// 工具表用锁内保留的那份，避免把已丢弃的旧探测结果写进快照。
@@ -1003,7 +1037,7 @@ func (a *App) runScan() {
 	followUp := a.finishScan(true)
 	a.Emit("scan:done", ev)
 	if followUp {
-		go a.runScan()
+		goSafe("scan", a.runScan)
 	}
 }
 
@@ -1023,6 +1057,18 @@ func (a *App) publishDetectedTools(tools []discovery.Tool) {
 	a.maybeAutoRepair(current)
 	// 首轮探测完成后同步一次：重启即可把 ActiveModel/平台列表写入 Claude settings。
 	a.agentModelsSyncOnce.Do(func() { a.syncAgentModels() })
+}
+
+// scanPanicGuard 由 runScan 在开头 defer：扫描 panic 被 goSafe 拦下后，必须先把
+// 「扫描中」状态收尾并通知前端，否则页面永远转圈；然后把 panic 原样抛回给 goSafe 记录栈。
+func (a *App) scanPanicGuard() {
+	v := recover()
+	if v == nil {
+		return
+	}
+	a.finishScan(false)
+	a.Emit("scan:done", map[string]any{"failed": 0, "error": fmt.Sprintf("scan panic: %v", v)})
+	panic(v)
 }
 
 // finishScan 结束本轮扫描标志。keepBusyOnPending 为 true 且有排队请求时保持 scanning，
@@ -1197,7 +1243,7 @@ func (a *App) ensureScanReady() {
 		}
 		a.mu.Unlock()
 		if started {
-			go a.runScan()
+			goSafe("scan", a.runScan)
 		}
 		notify := a.scanNotifyCh()
 		select {
@@ -1226,7 +1272,7 @@ func (a *App) ensureToolsReady() {
 		}
 		a.mu.Unlock()
 		if started {
-			go a.runScan()
+			goSafe("scan", a.runScan)
 		}
 		notify := a.scanNotifyCh()
 		select {

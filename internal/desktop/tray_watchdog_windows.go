@@ -42,7 +42,7 @@ func startTrayWatchdog() {
 	if !trayWatchdogStarted.CompareAndSwap(false, true) {
 		return
 	}
-	go func() {
+	goSafe("tray-watchdog", func() {
 		var hwnd uintptr
 		for i := 0; i < 150; i++ { // 最多等 30s 托盘窗口出现
 			if hwnd = findTrayHWND(); hwnd != 0 {
@@ -84,7 +84,7 @@ func startTrayWatchdog() {
 				log.Printf("tray-watchdog: 消息循环疑似死亡，dump 全部 goroutine 栈：\n%s", buf[:n])
 			}
 		}
-	}()
+	})
 }
 
 // findTrayHWND 在本进程中找 SystrayClass 隐藏窗口（energye/systray 的托盘窗口）。

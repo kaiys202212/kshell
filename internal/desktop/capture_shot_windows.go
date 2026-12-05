@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/yangk/kshell/internal/applang"
 	"github.com/yangk/kshell/internal/capture"
 	"github.com/yangk/kshell/internal/config"
 )
@@ -54,7 +53,14 @@ func (a *App) captureScreenshotAt(cfg config.CaptureConfig, rect capture.Rect) (
 	if err != nil {
 		return CaptureResult{Kind: "screenshot"}, err
 	}
-	return a.finishScreenshotDeliver(cfg, pngBytes, img, start, "")
+	res, err := a.finishScreenshotDeliver(cfg, pngBytes, img, start, "")
+	if err != nil {
+		return res, err
+	}
+	// 通知放在交付完成之后：toast 走 COM/WinRT，属可失败旁路，不能夹在
+	// 落盘/剪贴板/关窗之间。
+	showCaptureSavedToast(res)
+	return res, nil
 }
 
 // grabScreenshot 只做抓帧 + PNG 编码，不落盘、不写剪贴板。调用方负责在抓帧
@@ -71,9 +77,11 @@ func (a *App) grabScreenshot(cfg config.CaptureConfig, rect capture.Rect) ([]byt
 	return pngBytes, frame.Image, nil
 }
 
-// finishScreenshotDeliver 是截图产出的统一收尾：落盘（或临时 PNG）→ 剪贴板 → 通知
+// finishScreenshotDeliver 是截图产出的统一收尾：落盘（或临时 PNG）→ 剪贴板
 // → capture:done。整屏截图与编辑器提交都经此，保证两条链路产物一致；deliver
 // 仅写入结果字段（attach/copy 的产物与剪贴板行为完全相同）。
+// 注意：这里不弹系统通知——toast 必须在调用方关窗之后经 showCaptureSavedToast
+// 触发，避免通知层的故障卡在交付与关窗之间。
 func (a *App) finishScreenshotDeliver(cfg config.CaptureConfig, pngBytes []byte, img image.Image, start time.Time, deliver string) (CaptureResult, error) {
 	bounds := img.Bounds()
 	res := CaptureResult{
@@ -137,11 +145,5 @@ func (a *App) finishScreenshotDeliver(cfg config.CaptureConfig, pngBytes []byte,
 	if err := a.emitCaptureDone(res); err != nil {
 		return res, err
 	}
-	title := applang.T("toast.capture_saved")
-	body := applang.T("toast.capture_copied")
-	if !res.Copied {
-		body = res.Path
-	}
-	_ = captureToast(title, body)
 	return res, nil
 }

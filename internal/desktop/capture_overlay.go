@@ -144,6 +144,8 @@ func (a *App) CommitScreenshotOverlay(seq uint64, pngBase64 string, deliver stri
 	// copy/save/关闭保持截图期间「为抓取隐藏」的状态。
 	a.exitCaptureEditorWindowAfterDeliver(deliver)
 	a.emitCaptureStatus()
+	// 通知放在关窗与状态事件之后：toast 是旁路，不能挡住交付收尾。
+	showCaptureSavedToast(res)
 	return res, nil
 }
 

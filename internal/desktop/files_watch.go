@@ -99,7 +99,7 @@ func (a *App) StartFileWatch(wsPath string, showAll bool) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	fw := &fileWatcher{refs: 1, w: w, cancel: cancel, root: cleaned, showAll: showAll, skip: skip}
 	a.watches[cleaned] = fw
-	go a.runFileWatch(ctx, fw)
+	goSafe("file-watch", func() { a.runFileWatch(ctx, fw) })
 	return nil
 }
 

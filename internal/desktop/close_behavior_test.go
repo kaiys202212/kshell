@@ -4,6 +4,7 @@ import (
 	"context"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/yangk/kshell/internal/config"
 )
@@ -248,5 +249,37 @@ func TestStartTrayStillRunsWhenPlatformSupported(t *testing.T) {
 	app.mu.Unlock()
 	if !active {
 		t.Fatal("平台支持托盘时 StartTray 行为应保持不变")
+	}
+}
+
+// 托盘消息循环 panic 后必须复位 trayActive：否则窗口仍按「隐藏到托盘」处理，
+// 但通知区已无图标——进程既召回不了也关不掉，只能任务管理器杀。
+func TestTrayPanicDeactivatesGuard(t *testing.T) {
+	silenceLog(t)
+	orig := runTrayFn
+	runTrayFn = func([]byte, func(), func()) { panic("tray boom") }
+	t.Cleanup(func() { runTrayFn = orig })
+
+	cfg := config.Default()
+	cfg.CloseBehavior = config.CloseBehaviorTray
+	app := NewAppWith(Options{TrayIcon: []byte{1}, Config: cfg})
+	app.ctx = context.Background()
+	app.StartTray()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		app.mu.Lock()
+		active := app.trayActive
+		app.mu.Unlock()
+		if !active {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("托盘 panic 后 trayActive 未复位")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if app.BeforeClose(context.Background()) {
+		t.Fatal("托盘已死时关闭窗口应放行退出，不能隐藏后无法召回")
 	}
 }
