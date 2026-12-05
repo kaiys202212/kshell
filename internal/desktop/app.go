@@ -939,6 +939,7 @@ func (a *App) ScanSessions() (*discovery.Result, error) {
 // 失败时保留上一次成功结果，避免一次瞬时失败让已知会话/工作区全面失联。
 // 若扫描期间又有 ScanSessions 请求（pendingScan），本轮结束后立即再扫一轮。
 func (a *App) runScan() {
+	defer a.scanPanicGuard()
 	o := a.snapshot()
 	if !o.ready() {
 		a.finishScan(false)
@@ -1035,6 +1036,18 @@ func (a *App) publishDetectedTools(tools []discovery.Tool) {
 	a.maybeAutoRepair(current)
 	// 首轮探测完成后同步一次：重启即可把 ActiveModel/平台列表写入 Claude settings。
 	a.agentModelsSyncOnce.Do(func() { a.syncAgentModels() })
+}
+
+// scanPanicGuard 由 runScan 在开头 defer：扫描 panic 被 goSafe 拦下后，必须先把
+// 「扫描中」状态收尾并通知前端，否则页面永远转圈；然后把 panic 原样抛回给 goSafe 记录栈。
+func (a *App) scanPanicGuard() {
+	v := recover()
+	if v == nil {
+		return
+	}
+	a.finishScan(false)
+	a.Emit("scan:done", map[string]any{"failed": 0, "error": fmt.Sprintf("scan panic: %v", v)})
+	panic(v)
 }
 
 // finishScan 结束本轮扫描标志。keepBusyOnPending 为 true 且有排队请求时保持 scanning，
