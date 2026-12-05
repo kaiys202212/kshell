@@ -144,14 +144,25 @@ describe('revealableFilePath', () => {
 });
 
 describe('revealableDiffSource', () => {
-  it('working/staged diff 页签返回源文件定位信息（解码编码字符）', () => {
-    expect(revealableDiffSource(diffTabPath('working', 'r', 'src/a%20b.ts'))).toEqual({
+  it('working/staged diff 页签返回源文件定位信息（编码往返解码）', () => {
+    expect(revealableDiffSource(diffTabPath('working', 'r', 'src/a b.ts'))).toEqual({
       repoRel: 'r',
       path: 'src/a b.ts',
     });
     expect(revealableDiffSource(diffTabPath('staged', '', 'a.ts'))).toEqual({
       repoRel: '',
       path: 'a.ts',
+    });
+    expect(revealableDiffSource(diffTabPath('staged', 'ext/lib', '中文.md'))).toEqual({
+      repoRel: 'ext/lib',
+      path: '中文.md',
+    });
+  });
+
+  it('文件名本义含 %20 时只解码一次、不二次还原', () => {
+    expect(revealableDiffSource(diffTabPath('working', 'r', 'a%20b.ts'))).toEqual({
+      repoRel: 'r',
+      path: 'a%20b.ts',
     });
   });
 

@@ -462,9 +462,11 @@ export default function WorkspaceTabView({ tab, visible }: { tab: WorkspaceTab; 
     return `${tab.id.replace(/[\\/]+$/, '')}/${rel}`;
   }, [fileTabs.activePath, tab.id]);
   useEffect(() => {
-    if (!activeFileForTree) return;
+    // 仅在右栏已显示「文件」时定位：Git 页签里打开 diff（激活页签）不应抢切右栏，
+    // 定位时机是用户主动切到 Files 页签的那一刻（rightPane 变化重触发本 effect）。
+    if (!activeFileForTree || rightPane !== 'files') return;
     revealInTreePane(activeFileForTree);
-  }, [activeFileForTree, revealInTreePane]);
+  }, [activeFileForTree, rightPane, revealInTreePane]);
 
   useEffect(() => {
     const onOpen = (e: Event) => {
