@@ -81,7 +81,9 @@ func (a *App) restartAppearanceWatcher() {
 	a.appearanceCancel = cancel
 	a.mu.Unlock()
 
-	go appearance.NewWatcher(func(appearance.Theme) { a.emitAppearance() }).Run(ctx)
+	goSafe("appearance-watch", func() {
+		appearance.NewWatcher(func(appearance.Theme) { a.emitAppearance() }).Run(ctx)
+	})
 }
 
 // emitAppearance 把当前明暗推给原生窗口与前端。

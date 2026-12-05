@@ -99,8 +99,6 @@ func (a *App) CommitGifPreview(deliver string) (CaptureResult, error) {
 		a.emitCaptureStatus()
 		return CaptureResult{}, err
 	}
-	_ = captureToast(applang.T("toast.gif_saved"), filepath.Base(res.Path))
-
 	a.captureMu.Lock()
 	if a.pendingGifPreview == p {
 		a.pendingGifPreview = nil
@@ -110,6 +108,8 @@ func (a *App) CommitGifPreview(deliver string) (CaptureResult, error) {
 	// 只有 attach 才把主窗带回前台；copy 保持录制期间「为抓取隐藏」的状态。
 	a.exitCaptureEditorWindowAfterDeliver(deliver)
 	a.emitCaptureStatus()
+	// 通知放在关窗之后：toast 是旁路，不能夹在交付与关窗之间。
+	safeToast(applang.T("toast.gif_saved"), filepath.Base(res.Path))
 	return res, nil
 }
 

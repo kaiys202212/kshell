@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -105,6 +106,7 @@ func prepareLaunchWith(d launchPrepDeps, args []string) error {
 	if d.writeSignal != nil && d.signalPath != "" {
 		_ = d.writeSignal(d.signalPath)
 	}
+	log.Printf("升级清场: 已请求旧实例退出 peers=%v", peers)
 
 	grace := d.graceWait
 	if grace <= 0 {
@@ -139,6 +141,7 @@ func prepareLaunchWith(d launchPrepDeps, args []string) error {
 		return nil
 	}
 	if d.killPIDs != nil {
+		log.Printf("升级清场: 等待 %s 仍未退出，强杀 peers=%v", grace, peers)
 		_ = d.killPIDs(peers)
 	}
 	if d.postKillWait > 0 {

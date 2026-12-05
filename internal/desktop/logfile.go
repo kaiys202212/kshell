@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"sync"
 
 	"github.com/yangk/kshell/internal/acp"
@@ -39,6 +40,15 @@ func setupDesktopLog() {
 		log.SetFlags(log.LstdFlags | log.Lmicroseconds)
 		log.SetOutput(f)
 		log.Printf("desktop.log 启动 pid=%d", os.Getpid())
+		// 崩溃栈单独落盘：log 包接不住 runtime 的 panic/throw，而 windowsgui
+		// 下 stderr 不可见——不接这一层，进程崩了就只有「莫名消失」。
+		// SetTraceback("all") 让崩溃时 dump 所有 goroutine（含在途调用栈）。
+		debug.SetTraceback("all")
+		if crashPath, err := enableCrashOutput(dir); err == nil {
+			log.Printf("崩溃输出已重定向 %s", crashPath)
+		} else {
+			log.Printf("崩溃输出重定向失败（崩溃栈可能丢失）: %v", err)
+		}
 		// ACP 协议层的日志钩子（agent 退出码 / stderr 尾部）同走 desktop.log。
 		acp.Logf = log.Printf
 		// chat 层诊断日志（turn 起止 / 在途工具 / 静默回退）同走 desktop.log。

@@ -173,7 +173,7 @@ func pinBubbleUIThread() uint32 {
 
 func ensureBubbleUIThread() {
 	bubbleOnce.Do(func() {
-		go bubbleUILoop()
+		goSafe("bubble-ui", bubbleUILoop)
 	})
 }
 

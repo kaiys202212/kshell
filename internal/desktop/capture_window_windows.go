@@ -168,7 +168,7 @@ func (o *nativeCaptureOpener) Open(app *App, spec captureStageSpec) bool {
 	o.stage = st
 	o.mu.Unlock()
 
-	go st.run(spec)
+	goSafe("capture-stage", func() { st.run(spec) })
 	// 有界等待就绪：正常几百毫秒内 Embed 完成；若 WebView2 环境创建失败，Embed 的内部
 	// 消息泵可能拿不到 inited 而无限阻塞（主窗同样依赖 WebView2，实际极少发生），
 	// 这里超时后主动关窗并回退 overlay，避免整个截图流程挂死。

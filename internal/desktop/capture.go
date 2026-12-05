@@ -548,7 +548,24 @@ func (a *App) reportCaptureError(kind string, err error) {
 	if kind == "gif" {
 		title = applang.T("toast.gif_failed")
 	}
-	_ = captureToast(title, err.Error())
+	safeToast(title, err.Error())
+}
+
+// safeToast 弹系统通知并兜底：通知只是旁路，失败或 panic 都不能影响截图主流程。
+func safeToast(title, body string) {
+	safeCall("capture.toast", func() { _ = captureToast(title, body) })
+}
+
+// showCaptureSavedToast 在交付完成（落盘/剪贴板/关窗）之后提示「已保存」。
+// 必须放在关键路径之外：toast 走 COM/WinRT，历史上三次无日志退出都停在
+// 「截图完成」之后、关窗之前，而这段区间原先只有 emit 与 toast 两步。
+func showCaptureSavedToast(res CaptureResult) {
+	title := applang.T("toast.capture_saved")
+	body := applang.T("toast.capture_copied")
+	if !res.Copied {
+		body = res.Path
+	}
+	safeToast(title, body)
 }
 
 // saveCapturePNG 原子落盘截图（临时文件 + rename），返回路径与字节数。

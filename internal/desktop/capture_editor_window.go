@@ -114,20 +114,22 @@ var captureWinTokenMu sync.Mutex
 // editing/gifpreview 收口回 idle（不改主窗）。token 与会话绑定，过期即忽略。
 func (a *App) armCaptureReadyWatchdog(token uint64) {
 	time.AfterFunc(captureReadyTimeout, func() {
-		captureWinTokenMu.Lock()
-		stale := token != captureWinToken
-		captureWinTokenMu.Unlock()
-		if stale {
-			return
-		}
-		a.mu.Lock()
-		active := a.editorWindow != nil && !a.editorOverlay && !a.editorShown
-		a.mu.Unlock()
-		if !active {
-			return
-		}
-		log.Printf("原生截图窗口 %.0fs 未收到前端就绪信号，判定握手失败：关窗并复位状态", captureReadyTimeout.Seconds())
-		a.failCaptureWindowHandshake()
+		safeCall("capture-ready-watchdog", func() {
+			captureWinTokenMu.Lock()
+			stale := token != captureWinToken
+			captureWinTokenMu.Unlock()
+			if stale {
+				return
+			}
+			a.mu.Lock()
+			active := a.editorWindow != nil && !a.editorOverlay && !a.editorShown
+			a.mu.Unlock()
+			if !active {
+				return
+			}
+			log.Printf("原生截图窗口 %.0fs 未收到前端就绪信号，判定握手失败：关窗并复位状态", captureReadyTimeout.Seconds())
+			a.failCaptureWindowHandshake()
+		})
 	})
 }
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -57,6 +58,7 @@ var forceExit = func() { os.Exit(0) }
 var scheduleForceExit = func(delay time.Duration) {
 	go func() {
 		time.Sleep(delay)
+		logExit(fmt.Sprintf("forceExit 兜底触发（等待 %.0fs 仍未退出）", delay.Seconds()))
 		forceExit()
 	}()
 }
@@ -341,22 +343,24 @@ func (a *App) Startup(ctx context.Context) {
 	// 退出信号文件：启动时先消费一次残留（旧版本写入但没人监听、或应用
 	// 退出瞬间外部脚本又写入的孤儿文件），否则新实例一启动就误判退出信号。
 	if p := a.snapshot().SignalPath; p != "" {
-		checkExitSignal(p)
-		go a.watchExitSignal(p, exitSignalInterval)
+		if checkExitSignal(p) {
+			logExit("启动时消费残留 exit.signal path=" + p)
+		}
+		goSafe("watch-exit-signal", func() { a.watchExitSignal(p, exitSignalInterval) })
 	}
 
 	a.loadSnapshot() // 先端出上次结果（秒开），真实扫描随后覆盖
-	go a.runScan()
-	go a.reapLoop()
-	go a.scheduleUpdateCheck()
-	go a.ensureDesktopShortcutOnStartup()
-	go a.ensureCliSync() // 释放最小 agent CLI（幂等；dev 构建无内嵌则跳过）
+	goSafe("scan-startup", a.runScan)
+	goSafe("reap-loop", a.reapLoop)
+	goSafe("update-check", a.scheduleUpdateCheck)
+	goSafe("desktop-shortcut", a.ensureDesktopShortcutOnStartup)
+	goSafe("cli-sync", a.ensureCliSync) // 释放最小 agent CLI（幂等；dev 构建无内嵌则跳过）
 
 	// agent 通知：先清掉超龄残留（收件箱文件 + opencode 插件临时目录），再起收件箱
 	// 轮询（随进程存活，无需取消）
 	agenthook.CleanupInbox(notifyInboxMaxAge)
 	cleanupOpenCodeTempDirs()
-	go a.dispatchNotifyLoop()
+	goSafe("notify-loop", a.dispatchNotifyLoop)
 
 	a.emitAppearance()
 	a.restartAppearanceWatcher()
@@ -364,7 +368,7 @@ func (a *App) Startup(ctx context.Context) {
 	// 屏幕抓取：先装配热键意图与状态钩子，再启动热键线程（否则首轮无截图键）。
 	a.startCapture()
 	// 系统热键：独立 goroutine 跑 Win32 消息循环，随进程存活。
-	go startHotkey(a)
+	goSafe("hotkey", func() { startHotkey(a) })
 	a.startWeixin() // 微信桥：凭据已配置即启动长轮询，否则等前端扫码绑定
 
 	// 开机自启动：把注册表与 config.Autostart 对齐（release 才生效；失败仅记日志）。
@@ -638,13 +642,15 @@ func (a *App) StartTray() {
 		trayGifFn = a.onGifHotkey
 		trayCaptureEnabled = func() bool { return a.snapshot().Config.Capture.Enabled }
 	}
-	go runTrayFn(icon,
-		func() {
-			a.setWindowHidden(false)
-			runtime.WindowShow(ctx)
-		},
-		func() { a.quitApp(ctx) },
-	)
+	goSafe("tray", func() {
+		runTrayFn(icon,
+			func() {
+				a.setWindowHidden(false)
+				runtime.WindowShow(ctx)
+			},
+			func() { a.quitApp(ctx) },
+		)
+	})
 	// 黑匣子：监视托盘消息循环，死亡瞬间 dump goroutine 栈（tray_watchdog_windows.go）
 	startTrayWatchdog()
 }
@@ -668,6 +674,7 @@ var quitRuntime = runtime.Quit
 // quitting 标记保证那次调用放行，否则「退出」会被拦截成隐藏窗口、进程永远退不出去。
 // scheduleForceExit 兜底：OnShutdown 若卡在关 ConPTY/聊天，托盘图标已消但进程不退。
 func (a *App) quitApp(ctx context.Context) {
+	logExit("quitApp 请求退出")
 	a.mu.Lock()
 	a.quitting = true
 	a.mu.Unlock()
@@ -681,6 +688,7 @@ func (a *App) quitApp(ctx context.Context) {
 // 在主 goroutine 改写，goroutine 内不再读它可避免 -race 误报。
 func (a *App) Shutdown(ctx context.Context) {
 	_ = ctx // 退出清理无取消语义：尽量收干净，但不能无限阻塞进程退出
+	log.Printf("退出审计: Shutdown 开始")
 	stopHotkey()
 	a.abortCaptureOnShutdown()
 	quitTrayLoop()
@@ -692,7 +700,9 @@ func (a *App) Shutdown(ctx context.Context) {
 	}()
 	select {
 	case <-done:
+		log.Printf("退出审计: Shutdown 结束（清理完成）")
 	case <-time.After(shutdownCleanupTimeout):
+		logExit(fmt.Sprintf("Shutdown 清理超时（%.0fs），强制返回", shutdownCleanupTimeout.Seconds()))
 	}
 }
 
@@ -745,9 +755,11 @@ func (a *App) BeforeClose(ctx context.Context) bool {
 	a.mu.Unlock()
 
 	if quitting {
+		logExit("BeforeClose 放行（quitting）")
 		return false
 	}
 	if behavior == config.CloseBehaviorExit || !trayActive {
+		logExit(fmt.Sprintf("BeforeClose 放行（behavior=%s trayActive=%v）", behavior, trayActive))
 		return false
 	}
 	windowHide(ctx)
@@ -918,7 +930,7 @@ func (a *App) ScanSessions() (*discovery.Result, error) {
 	a.mu.Unlock()
 
 	if started {
-		go a.runScan()
+		goSafe("scan", a.runScan)
 	}
 	return res, nil
 }
@@ -1003,7 +1015,7 @@ func (a *App) runScan() {
 	followUp := a.finishScan(true)
 	a.Emit("scan:done", ev)
 	if followUp {
-		go a.runScan()
+		goSafe("scan", a.runScan)
 	}
 }
 
@@ -1197,7 +1209,7 @@ func (a *App) ensureScanReady() {
 		}
 		a.mu.Unlock()
 		if started {
-			go a.runScan()
+			goSafe("scan", a.runScan)
 		}
 		notify := a.scanNotifyCh()
 		select {
@@ -1226,7 +1238,7 @@ func (a *App) ensureToolsReady() {
 		}
 		a.mu.Unlock()
 		if started {
-			go a.runScan()
+			goSafe("scan", a.runScan)
 		}
 		notify := a.scanNotifyCh()
 		select {

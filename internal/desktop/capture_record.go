@@ -120,7 +120,7 @@ func (a *App) CaptureGifRegion() error {
 	if err != nil {
 		return err
 	}
-	go a.gifSelectFlow(ctx, cfg)
+	goSafe("gif-select", func() { a.gifSelectFlow(ctx, cfg) })
 	return nil
 }
 
@@ -381,7 +381,7 @@ func (a *App) CaptureScreenshotRegion() error {
 	if err != nil {
 		return err
 	}
-	go a.screenshotSelectFlow(ctx, cfg)
+	goSafe("screenshot-select", func() { a.screenshotSelectFlow(ctx, cfg) })
 	return nil
 }
 
@@ -618,7 +618,7 @@ func (a *App) startGifRecording(ctx context.Context, cfg config.CaptureConfig, r
 	a.captureMu.Unlock()
 	a.emitCaptureStatus()
 
-	go a.runGifLoop(rec, w)
+	goSafe("gif-loop", func() { a.runGifLoop(rec, w) })
 	return nil
 }
 
@@ -647,7 +647,7 @@ func (a *App) runGifLoop(rec *gifRecording, writer gifWriter) {
 	// lastAccepted 由采集 goroutine 写、join 后由收尾者读，无需锁。
 	lastAccepted := rec.started
 
-	go func() {
+	goSafe("gif-collect", func() {
 		defer close(collectDone)
 		defer close(frames)
 		next := rec.started
@@ -717,7 +717,7 @@ func (a *App) runGifLoop(rec *gifRecording, writer gifWriter) {
 			lastAccepted = at
 			next = next.Add(interval)
 		}
-	}()
+	})
 
 	// 编码 goroutine：串行消费最新帧，落后时由 offerLatest 丢弃旧帧。
 	for f := range frames {
@@ -790,10 +790,10 @@ const captureOverlayCloseTimeout = 500 * time.Millisecond
 // 会盖住残留窗口，用户的后续操作不受影响。
 func closeOverlayBounded(name string, closeFn func()) {
 	done := make(chan struct{})
-	go func() {
+	goSafe("overlay-close", func() {
 		closeFn()
 		close(done)
-	}()
+	})
 	select {
 	case <-done:
 	case <-time.After(captureOverlayCloseTimeout):
