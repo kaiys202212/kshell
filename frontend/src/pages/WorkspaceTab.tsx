@@ -71,6 +71,7 @@ import {
   browserTabPath,
   commitDiffTabPath,
   diffTabPath,
+  revealableDiffSource,
   revealableFilePath,
 } from '../lib/fileTabs';
 import { revealInTree } from '../lib/treeReveal';
@@ -448,11 +449,18 @@ export default function WorkspaceTabView({ tab, visible }: { tab: WorkspaceTab; 
   );
 
   // 文件页签 ↔ 文件树联动：激活普通文件页签时（含预览/钉住），文件树逐层展开定位到该文件。
-  // diff/browser 等特殊页签不参与（revealableFilePath 过滤）；树未挂载时 revealInTree 静默忽略。
-  const activeFileForTree = useMemo(
-    () => revealableFilePath(fileTabs.activePath),
-    [fileTabs.activePath],
-  );
+  // working/staged diff 页签联动其源文件（Git 页签看 diff 后切 Files 即定位）；
+  // commit diff / browser 不参与；树未挂载时 revealInTree 静默忽略。
+  const activeFileForTree = useMemo(() => {
+    const direct = revealableFilePath(fileTabs.activePath);
+    if (direct) return direct;
+    const diff = revealableDiffSource(fileTabs.activePath);
+    if (!diff) return null;
+    // diff 页签只存 repoRel + 仓库内相对路径，按工作区根拼回绝对路径；
+    // 分隔符/大小写由 relativeWorkspacePath 归一化。
+    const rel = diff.repoRel ? `${diff.repoRel}/${diff.path}` : diff.path;
+    return `${tab.id.replace(/[\\/]+$/, '')}/${rel}`;
+  }, [fileTabs.activePath, tab.id]);
   useEffect(() => {
     if (!activeFileForTree) return;
     revealInTreePane(activeFileForTree);

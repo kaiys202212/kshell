@@ -99,6 +99,16 @@ export function revealableFilePath(activePath: string | null): string | null {
   return activePath;
 }
 
+/** diff 页签（working/staged）联动文件树定位的源文件信息；commit diff 等其余页签返回 null。 */
+export function revealableDiffSource(
+  activePath: string | null,
+): { repoRel: string; path: string } | null {
+  if (!activePath) return null;
+  const diff = parseDiffTabPath(activePath);
+  if (!diff) return null;
+  return { repoRel: diff.repoRel, path: diff.path };
+}
+
 /** 单击：已打开则激活；否则替换现有预览页签（没有则新建）。 */
 export function openPreview(state: FileTabsState, path: string, kind: FileTabKind = 'file'): FileTabsState {
   const existing = state.tabs.find((t) => t.path === path);

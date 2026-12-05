@@ -14,6 +14,7 @@ import {
   parseCommitDiffTabPath,
   parseDiffTabPath,
   pinTab,
+  revealableDiffSource,
   revealableFilePath,
 } from './fileTabs';
 
@@ -139,5 +140,25 @@ describe('revealableFilePath', () => {
     expect(revealableFilePath(diffTabPath('working', 'r', 'a.ts'))).toBeNull();
     expect(revealableFilePath(commitDiffTabPath('r', 'abcdef1234'))).toBeNull();
     expect(revealableFilePath(browserTabPath('a.html'))).toBeNull();
+  });
+});
+
+describe('revealableDiffSource', () => {
+  it('working/staged diff 页签返回源文件定位信息（解码编码字符）', () => {
+    expect(revealableDiffSource(diffTabPath('working', 'r', 'src/a%20b.ts'))).toEqual({
+      repoRel: 'r',
+      path: 'src/a b.ts',
+    });
+    expect(revealableDiffSource(diffTabPath('staged', '', 'a.ts'))).toEqual({
+      repoRel: '',
+      path: 'a.ts',
+    });
+  });
+
+  it('commit diff / browser / 普通文件 / 空页签返回 null', () => {
+    expect(revealableDiffSource(commitDiffTabPath('r', 'abcdef1234'))).toBeNull();
+    expect(revealableDiffSource(browserTabPath('a.html'))).toBeNull();
+    expect(revealableDiffSource('D:/p/src/a.ts')).toBeNull();
+    expect(revealableDiffSource(null)).toBeNull();
   });
 });
