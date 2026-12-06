@@ -701,69 +701,29 @@ func appendWXQuestion(t *testing.T, app *App, chatID, text string) {
 	}
 }
 
-// TestWeixinManagerRouterAnswerShortcut 覆盖微信 mgr 闭包的「短回答直投」
-// 捷径：无指向短输入 + 最近一条对话在提问 → 直投不经 LLM；挂起反问在场时
-// 让位续跑（Run 自动消费短输入）。
-func TestWeixinManagerRouterAnswerShortcut(t *testing.T) {
-	t.Run("裸字母直投最近提问会话", func(t *testing.T) {
-		app, chatID := answerWXApp(t)
-		appendWXQuestion(t, app, chatID, "热键方案选哪个？")
-		calls := injectWXRunner(app, func(context.Context, string, agentapi.RunOpts) (agentapi.RunResult, error) {
-			return agentapi.RunResult{Replies: []string{"不应进循环"}}, nil
-		})
-		out, handled := app.weixinManagerRouter()(context.Background(), "A")
-		if !handled {
-			t.Fatal("捷径命中应接管")
-		}
-		if *calls != 0 {
-			t.Fatalf("捷径不应进循环, calls=%d", *calls)
-		}
-		want := fmt.Sprintf(hub.CmdText("zh-CN", "shortcut_sent"), "A", "屏幕抓取")
-		if len(out.Replies) != 1 || out.Replies[0] != want {
-			t.Fatalf("回执 = %+v, want %q", out.Replies, want)
-		}
-		// 原文经既有发送链落盘（用户消息带目标会话）。
-		store := app.snapshot().HubStore
-		sent := false
-		for _, m := range store.List() {
-			if m.Kind == "user" && m.ChatID == chatID && m.Text == "A" {
-				sent = true
-			}
-		}
-		if !sent {
-			t.Fatal("捷径应经 Send 投递用户原文（hub store 未见目标会话的用户消息）")
-		}
+// TestWeixinManagerRouterNoAnswerShortcut 锁死「短回答捷径已下掉」的口径
+// （2026-12-06 真机事故：入站缺 ref_msg 的引用回复被捷径直投给无关会话）：
+// 无指向短输入即使最近有会话在提问，也必须进管理者循环，绝不直投猜目标。
+func TestWeixinManagerRouterNoAnswerShortcut(t *testing.T) {
+	app, chatID := answerWXApp(t)
+	appendWXQuestion(t, app, chatID, "热键方案选哪个？")
+	calls := injectWXRunner(app, func(context.Context, string, agentapi.RunOpts) (agentapi.RunResult, error) {
+		return agentapi.RunResult{Replies: []string{"循环结论"}}, nil
 	})
-
-	t.Run("挂起反问在场让位续跑", func(t *testing.T) {
-		app, chatID := answerWXApp(t)
-		appendWXQuestion(t, app, chatID, "方案定了吗？")
-		prev := hubSuspendProbe
-		hubSuspendProbe = func(*App, string) bool { return true }
-		defer func() { hubSuspendProbe = prev }()
-		calls := injectWXRunner(app, func(context.Context, string, agentapi.RunOpts) (agentapi.RunResult, error) {
-			return agentapi.RunResult{Replies: []string{"续跑结论"}}, nil
-		})
-		out, handled := app.weixinManagerRouter()(context.Background(), "A")
-		if !handled {
-			t.Fatal("挂起语境应走循环续跑")
+	out, handled := app.weixinManagerRouter()(context.Background(), "A")
+	if !handled {
+		t.Fatal("短回答应交管理者循环")
+	}
+	if *calls != 1 || len(out.Replies) != 1 || out.Replies[0] != "循环结论" {
+		t.Fatalf("短回答应进循环: calls=%d out=%+v", *calls, out)
+	}
+	// 抄送断言：捷径删除后不得再出现「已将…投递给【…】」形态的直投回执。
+	for _, r := range out.Replies {
+		if strings.Contains(r, hub.CmdText("zh-CN", "shortcut_sent")) ||
+			strings.Contains(r, "已将「A」投递给") {
+			t.Fatalf("短回答不得走直投捷径回执: %q", r)
 		}
-		if *calls != 1 || len(out.Replies) != 1 || out.Replies[0] != "续跑结论" {
-			t.Fatalf("挂起语境应进循环: calls=%d out=%+v", *calls, out)
-		}
-	})
-
-	t.Run("长输入走管理者循环", func(t *testing.T) {
-		app, chatID := answerWXApp(t)
-		appendWXQuestion(t, app, chatID, "方案定了吗？")
-		calls := injectWXRunner(app, func(context.Context, string, agentapi.RunOpts) (agentapi.RunResult, error) {
-			return agentapi.RunResult{Replies: []string{"循环结论"}}, nil
-		})
-		out, handled := app.weixinManagerRouter()(context.Background(), "这个方案看起来不错，就按 A 方案来吧")
-		if !handled || *calls != 1 || len(out.Replies) != 1 || out.Replies[0] != "循环结论" {
-			t.Fatalf("长输入应进循环: handled=%v calls=%d out=%+v", handled, *calls, out)
-		}
-	})
+	}
 }
 
 // WeixinSetSummary 落盘开关且不得清掉 token/wxid；Status 反映生效值。

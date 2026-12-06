@@ -218,25 +218,15 @@ func (a *App) weixinInputRouter() weixin.InputRouter {
 // Channel 固定 "wechat"，与桌面 Hub 的挂起态渠道隔离；反问采用挂起-续跑语义
 // （agentapi Run 内部按渠道+SuspendTTL 对短输入自动续跑），desktop 不再维护
 // 续轮标记与 TTL。
+//
+// 曾有「短回答捷径」（AnswerTarget 直投最近提问会话，2026-11-23 加入），
+// 2026-12-06 真机事故（引用回复因入站缺 ref_msg 落进捷径、被直投给无关
+// 会话）后按用户口径彻底下掉：短回答一律走管理者循环，路由失败转待选，
+// 绝不猜目标。桌面 AgentHub 的同款捷径（hubroute.go）不在本口径内。
 func (a *App) weixinManagerRouter() weixin.ManagerRouter {
 	return func(ctx context.Context, input string) (weixin.ManagerOutcome, bool) {
 		if !a.snapshot().Config.AgentHub.EnabledOn() {
 			return weixin.ManagerOutcome{}, false
-		}
-		// 短回答捷径：无指向短输入 + 最近一条对话在提问（问句/字母选项题）
-		// → 直接投递原文给该会话，不经 LLM（2026-11-23 用户口径：大概率是
-		// 回答；截图事故里裸回「A」被管理者循环反问一轮）。挂起反问在场时
-		// 让位——短输入由 Run 自动续跑消费。Send 失败回落循环（现状路径）。
-		if !hubSuspendProbe(a, "wechat") {
-			if s, _, ok := a.AgentAPI().AnswerTarget(input); ok {
-				sendErr := newWXExecutor(a).Send(s.ID, input)
-				if sendErr == nil {
-					lang := normalizeLanguage(a.snapshot().Config.Language)
-					reply := fmt.Sprintf(hub.CmdText(lang, "shortcut_sent"), input, s.Title)
-					return weixin.ManagerOutcome{Replies: []string{reply}}, true
-				}
-				log.Printf("[weixin] 短回答直投失败（chat=%s），回落管理者循环: %v", s.ID, sendErr)
-			}
 		}
 		res, err := a.runWXManager(ctx, input, false)
 		if err != nil {
