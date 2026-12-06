@@ -488,6 +488,13 @@ func (b *Bridge) HandleInboundMsg(ctx context.Context, m InboundMsg) {
 	if !b.admit(m.FromUserID) {
 		return
 	}
+	// 引用观测基线：入站是否带 ref_msg、svrID 与引用摘要头部。2026-12-06
+	// 乱投递事故排障的最大障碍就是入站引用零日志（引用数据到底到没到完全靠猜）。
+	refInfo := "-"
+	if m.Ref != nil {
+		refInfo = m.Ref.SvrID
+	}
+	log.Printf("[weixin] 入站 text=%q ref=%s", voicePrefix(m.Text), refInfo)
 	// 记录发送上下文：出站回执按最新入站凭据投递。
 	b.mu.Lock()
 	b.ctx = ctxInfo{userID: m.FromUserID, contextToken: m.ContextToken, valid: true}
@@ -636,12 +643,16 @@ func (b *Bridge) dispatchConsole(ctx context.Context, text, quotedChatID, sessio
 	// 引用与待选分支不进路由：反问链被打断，轮次清零（防悬挂）。
 	if quotedChatID != "" || sessionHint != "" {
 		b.setRouteRound(0)
+		log.Printf("[weixin] 引用投递 chat=%s hint=%s", quotedChatID, sessionHint)
 		if handled, replies := b.console.HandleQuoted(quotedChatID, sessionHint, text); handled {
 			return replies
 		}
 	}
 	if quoted {
+		// 引用在场但归因失败：纪律是转待选让用户指目标，绝不交路由器猜
+		//（2026-12-06 乱投递事故的教训写进日志，便于下次直接定位分支）。
 		b.setRouteRound(0)
+		log.Printf("[weixin] 引用未归因，转待选（不进智能路由）")
 		replies, _ := b.console.PickTarget(text)
 		return replies
 	}
@@ -721,6 +732,7 @@ func (b *Bridge) dispatchConsole(ctx context.Context, text, quotedChatID, sessio
 		return b.degradeToPick(text, "err.router.attachment_needs_target")
 	}
 	b.setRouteRound(0)
+	log.Printf("[weixin] 直投命令层（智能链路未接管 queued=%t smartOn=%t）", queued, smartOn)
 	return b.console.Handle(text)
 }
 
@@ -1390,10 +1402,12 @@ func (b *Bridge) resolveQuote(ref *RefMsg) (chatID, sessionID string) {
 	attr := b.svrMap[ref.SvrID]
 	b.mu.Unlock()
 	if attr.ChatID != "" {
+		log.Printf("[weixin] 引用归因 svr=%s path=exact chat=%s", ref.SvrID, attr.ChatID)
 		return attr.ChatID, attr.SessionID
 	}
 	title := quoteTitle(ref.Text)
 	if title == "" {
+		log.Printf("[weixin] 引用归因未命中 svr=%s 无标题栏 text=%q", ref.SvrID, voicePrefix(ref.Text))
 		return "", ""
 	}
 	var titleOnly, titleOnlySID string
@@ -1404,6 +1418,7 @@ func (b *Bridge) resolveQuote(ref *RefMsg) (chatID, sessionID string) {
 		}
 		bar := b.sessionBarInner(s)
 		if bar == title {
+			log.Printf("[weixin] 引用归因 svr=%s path=bar chat=%s", ref.SvrID, s.ChatID)
 			return s.ChatID, s.SessionID
 		}
 		// 截断摘要：栏内容以 title 为前缀（或 title 以栏为前缀，防极端短截断）。
@@ -1416,9 +1431,15 @@ func (b *Bridge) resolveQuote(ref *RefMsg) (chatID, sessionID string) {
 		}
 	}
 	if prefixHit != "" {
+		log.Printf("[weixin] 引用归因 svr=%s path=prefix chat=%s（同前缀多会话时取列表首个，存疑）", ref.SvrID, prefixHit)
 		return prefixHit, prefixSID
 	}
-	return titleOnly, titleOnlySID
+	if titleOnly != "" {
+		log.Printf("[weixin] 引用归因 svr=%s path=title chat=%s", ref.SvrID, titleOnly)
+		return titleOnly, titleOnlySID
+	}
+	log.Printf("[weixin] 引用归因未命中 svr=%s title=%q", ref.SvrID, voicePrefix(title))
+	return "", ""
 }
 
 // sessionBarInner 组装与 titleBar 同构的栏内文案（无【】包裹），供引用
