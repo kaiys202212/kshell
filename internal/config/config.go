@@ -243,7 +243,13 @@ type WeixinConfig struct {
 	Enabled bool   `yaml:"enabled"`
 	Token   string `yaml:"token"` // iLink bot_token（扫码后获得）
 	Wxid    string `yaml:"wxid"`  // 白名单用户（首扫即绑）
+	// Summary 是「长回复压缩汇总」开关：nil（yaml 未写）= 开启。开启后任务
+	// 终态且正文超过单条上限时，改发一条 LLM 摘要并把原文作为 .md 附件。
+	Summary *bool `yaml:"summary,omitempty"`
 }
+
+// SummaryOn 返回汇总开关的生效值：nil 即开启（对存量配置保持新行为）。
+func (c WeixinConfig) SummaryOn() bool { return c.Summary == nil || *c.Summary }
 
 // AgentHub 路由模式：无目标自由文本是直接投递还是先经本地模型挑目标。
 // 精确目标（@会话 / 编号选择 / 引用回复 / ACP 窗口）永远直投，不受此开关影响。

@@ -34,7 +34,10 @@ func (a *App) startWeixin() {
 			return errors.New("err.weixin.agenthub_disabled")
 		}
 		return a.saveConfig(func(c *config.Config) {
-			c.Weixin = config.WeixinConfig{Enabled: p.Enabled, Token: p.Token, Wxid: p.Wxid}
+			c.Weixin = config.WeixinConfig{
+				Enabled: p.Enabled, Token: p.Token, Wxid: p.Wxid,
+				Summary: c.Weixin.Summary,
+			}
 		})
 	})
 	r.SetOnLearnWxid(func(wxid string) {
@@ -47,6 +50,10 @@ func (a *App) startWeixin() {
 		})
 	})
 	r.SetTranscriber(a.weixinTranscriber())
+	// 长回复压缩：开关实时读 weixin.summary；摘要函数每次调用实时读模型配置，
+	// 改配置即时生效（未配置模型时返回错误，桥层回落确定性截断）。
+	r.SetSummaryGate(func() bool { return a.snapshot().Config.Weixin.SummaryOn() })
+	r.SetSummarizer(a.weixinSummarizer())
 	// 智能路由与逃生门白名单：闭包每次实时读配置（照 transcriber 范式），
 	// 改配置即时生效；Configure 重绑时 Runtime 会再次注入到新 bridge。
 	r.SetRouter(a.weixinInputRouter())
@@ -71,7 +78,8 @@ func (a *App) startWeixin() {
 		// 旧版本可能留下 token：关闭态下清空，避免重新开启时意外复活旧绑定。
 		if cfg.Weixin.Token != "" || cfg.Weixin.Wxid != "" || cfg.Weixin.Enabled {
 			if err := a.saveConfig(func(c *config.Config) {
-				c.Weixin = config.WeixinConfig{}
+				// 清凭据但保留汇总偏好。
+				c.Weixin = config.WeixinConfig{Summary: c.Weixin.Summary}
 			}); err != nil {
 				log.Printf("[weixin] 清理关闭态遗留凭据失败: %v", err)
 			}
@@ -84,6 +92,38 @@ func (a *App) startWeixin() {
 	a.mu.Unlock()
 	if old != nil {
 		old.Stop() // 开关翻转重建：停掉旧长轮询，防止关闭总开关后旧实例继续收发
+	}
+}
+
+// weixinSummaryPrompt 是长回复压缩的系统提示词（%d = 目标字符上限）。
+const weixinSummaryPrompt = `你是一个消息压缩助手。把用户给出的任务完成报告压缩成一条适合手机阅读的微信消息。
+要求：
+1. 用与原文相同的语言。
+2. 总长度不超过 %d 个字符。
+3. 先给结论，再列关键结果、改动或待办，每项一行。
+4. 不要使用 Markdown 表格、代码块、标题符号；不要寒暄或解释。
+5. 保留关键数字、文件名、命令与错误信息。
+6. 只输出压缩后的正文。`
+
+// weixinSummarizer 返回长回复压缩函数：每次调用实时读模型配置，改配置即时
+// 生效；模型未就绪时返回错误，由桥层回落确定性截断。
+func (a *App) weixinSummarizer() weixin.Summarizer {
+	return func(ctx context.Context, text string, maxRunes int) (string, error) {
+		if strings.TrimSpace(text) == "" {
+			return "", errors.New("err.weixin.summary_empty")
+		}
+		hc, ok := hubtools.FromModelConfig(a.snapshot().Config.Model)
+		if !ok {
+			return "", errors.New("err.weixin.summary_model_unready")
+		}
+		resp, err := hubtools.NewClient(hc).Chat(ctx, []hubtools.Message{
+			{Role: "system", Content: fmt.Sprintf(weixinSummaryPrompt, maxRunes)},
+			{Role: "user", Content: text},
+		})
+		if err != nil {
+			return "", err
+		}
+		return resp.Text, nil
 	}
 }
 
@@ -393,6 +433,14 @@ func (a *App) WeixinUnbind() error {
 	return nil
 }
 
+// WeixinSetSummary 切换「长回复压缩汇总」开关并落盘（即时生效：桥层实时读配置）。
+func (a *App) WeixinSetSummary(on bool) error {
+	return a.saveConfig(func(c *config.Config) {
+		v := on
+		c.Weixin.Summary = &v
+	})
+}
+
 // WeixinStatusView 是微信桥状态的绑定形态。
 type WeixinStatusView struct {
 	Bound       bool   `json:"bound"`
@@ -401,13 +449,15 @@ type WeixinStatusView struct {
 	Pending     int    `json:"pending"`
 	Undelivered int    `json:"undelivered"`
 	Binding     string `json:"binding"`
+	Summary     bool   `json:"summary"`
 }
 
 // WeixinStatus 返回微信桥状态快照。
 func (a *App) WeixinStatus() WeixinStatusView {
+	summary := a.snapshot().Config.Weixin.SummaryOn()
 	r := a.wxRuntime()
 	if r == nil {
-		return WeixinStatusView{Binding: "idle"}
+		return WeixinStatusView{Binding: "idle", Summary: summary}
 	}
 	st := r.Status()
 	return WeixinStatusView{
@@ -417,6 +467,7 @@ func (a *App) WeixinStatus() WeixinStatusView {
 		Pending:     st.Pending,
 		Undelivered: st.Undelivered,
 		Binding:     r.BindStatus(),
+		Summary:     summary,
 	}
 }
 

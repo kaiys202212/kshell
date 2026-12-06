@@ -7,6 +7,7 @@ import { useTranslation } from 'react-i18next';
 import {
   weixinBind,
   weixinBindStatus,
+  weixinSetSummary,
   weixinStatus,
   weixinUnbind,
   type WeixinStatusView,
@@ -33,6 +34,7 @@ export function WeixinSettings() {
   const [qrUrl, setQrUrl] = useState(''); // 二维码 dataURL
   const [qrError, setQrError] = useState(false);
   const [confirming, setConfirming] = useState(false);
+  const [togglingSummary, setTogglingSummary] = useState(false);
   const confirmTimer = useRef(0);
 
   const refresh = useCallback(async () => {
@@ -87,8 +89,8 @@ export function WeixinSettings() {
     }
   };
 
+  // 二次点击确认模式：第一次点只变确认文案，3s 未确认自动复位
   const handleUnbind = async () => {
-    // 二次点击确认模式：第一次点只变确认文案，3s 未确认自动复位
     if (!confirming) {
       setConfirming(true);
       window.clearTimeout(confirmTimer.current);
@@ -107,6 +109,22 @@ export function WeixinSettings() {
   };
 
   const bound = !!status?.bound;
+
+  // 长回复汇总开关：成功后本地即时更新，避免等下一次状态轮询；
+  // 失败保持原值并提示。
+  const summaryOn = status?.summary ?? true;
+  const toggleSummary = async (next: boolean) => {
+    if (togglingSummary) return;
+    setTogglingSummary(true);
+    try {
+      await weixinSetSummary(next);
+      setStatus((prev) => (prev ? { ...prev, summary: next } : prev));
+    } catch (e: unknown) {
+      notify(backendError(e), 'error');
+    } finally {
+      setTogglingSummary(false);
+    }
+  };
 
   return (
     <section className="mb-5 rounded border border-border bg-card p-3.5">
@@ -178,6 +196,22 @@ export function WeixinSettings() {
               {confirming ? t('ui.weixin.unbind_confirm') : t('ui.weixin.unbind')}
             </Button>
           </div>
+          <label className="flex items-start gap-2 text-sm">
+            <input
+              type="checkbox"
+              className="mt-1"
+              aria-label={t('ui.weixin.summary')}
+              checked={summaryOn}
+              disabled={togglingSummary}
+              onChange={(e) => void toggleSummary(e.target.checked)}
+            />
+            <span>
+              {t('ui.weixin.summary')}
+              <span className="block text-xs text-muted-foreground">
+                {t('ui.weixin.summary_hint')}
+              </span>
+            </span>
+          </label>
         </div>
       )}
     </section>

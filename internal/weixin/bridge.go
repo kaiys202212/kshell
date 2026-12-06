@@ -25,6 +25,15 @@ const sendRetryWait = 500 * time.Millisecond
 // maxSendRunes 是单条微信文本消息的最大长度（超出按此上限拆成多条连续发送）。
 const maxSendRunes = 1500
 
+// summaryTargetRunes 是压缩摘要的目标长度上限：留足余量保证单条气泡可读。
+const summaryTargetRunes = 600
+
+// summaryTimeout 是单次摘要生成的超时：失败即回落确定性截断，不阻塞过久。
+const summaryTimeout = 15 * time.Second
+
+// maxSummaryFileBytes 是原文附件的兜底上限（微信单文件 100 MB）。
+const maxSummaryFileBytes = 100 << 20
+
 // reWireKey 判断文本是否形如 wire key（如 hub.welcome / err.xxx）：
 // 小写字母开头、仅小写字母数字下划线点、无空格。这类文本是后端稳定 key，
 // 推到微信只是噪音，跳过。
@@ -61,6 +70,22 @@ var ErrVoiceUnsupported = errors.New("err.weixin.voice_unsupported")
 // Transcriber 把 WAV 音频转成文字（OpenAI 兼容 ASR 端点，desktop 装配注入）。
 type Transcriber func(ctx context.Context, wav []byte) (string, error)
 
+// Summarizer 把长正文压缩成不超过 maxRunes 的摘要（desktop 装配注入，内部走
+// LLM）。返回错误或空串时桥层回落确定性截断，保证消息一定发出。
+type Summarizer func(ctx context.Context, text string, maxRunes int) (string, error)
+
+// summaryEvents 是允许触发压缩汇总的终态事件集合：中途 Notification / 进度 /
+// 权限请求不在其内，必须原样逐条推送。
+var summaryEvents = map[string]bool{
+	"Stop":                true,
+	"agent-turn-complete": true,
+	"session.idle":        true,
+	"done":                true,
+	"cancelled":           true,
+	"stopped":             true,
+	"error":               true,
+}
+
 // queuedFile 是一条待转交附件：已下载解密落盘，等用户的下一条文字合并投递。
 type queuedFile struct {
 	Name string
@@ -76,6 +101,10 @@ type pendingMsg struct {
 	chatID       string // 出站文本归属的 agent 会话（引用归因映射用，可空）
 	sessionID    string // 磁盘会话 ID（落盘归因，可空）
 	title        string // 会话标题快照（可空）
+	// fileName/data 非空表示这是一条待补发的文件消息（text 为空）。
+	// 会话过期时文件上传与否都未送达，补发时整体重做（md 体积小，重传可接受）。
+	fileName string
+	data     []byte
 }
 
 // Bridge 是微信消息桥：入站经白名单过滤后交给命令层，出站把 hub 的 agent
@@ -104,6 +133,10 @@ type Bridge struct {
 	filesDir string
 	// transcriber 是语音转写函数（desktop 注入）；nil = 未装配（纯语音回执提示）。
 	transcriber Transcriber
+	// summarizer 是长回复压缩函数（desktop 注入）；nil = 不做汇总。
+	summarizer Summarizer
+	// summaryGate 是汇总开关（desktop 实时读 weixin.summary）；nil 视为关闭。
+	summaryGate func() bool
 	// router 是入站文本智能路由钩子（desktop 注入）；nil = 未装配（全部走命令层）。
 	router InputRouter
 	// managerRouter 是管理者循环路由钩子（desktop 注入）；nil = 未装配。
@@ -194,6 +227,30 @@ func (b *Bridge) SetTranscriber(fn Transcriber) {
 	b.mu.Lock()
 	b.transcriber = fn
 	b.mu.Unlock()
+}
+
+// SetSummarizer 装配长回复压缩函数（可随时替换：desktop 读实时配置）。
+func (b *Bridge) SetSummarizer(fn Summarizer) {
+	b.mu.Lock()
+	b.summarizer = fn
+	b.mu.Unlock()
+}
+
+// SetSummaryGate 装配汇总开关查询函数（desktop 实时读 weixin.summary）。
+func (b *Bridge) SetSummaryGate(fn func() bool) {
+	b.mu.Lock()
+	b.summaryGate = fn
+	b.mu.Unlock()
+}
+
+// summaryPolicy 返回当前压缩函数与开关（一次加锁读，避免两字段状态撕裂）。
+func (b *Bridge) summaryPolicy() (Summarizer, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.summarizer == nil || b.summaryGate == nil || !b.summaryGate() {
+		return nil, false
+	}
+	return b.summarizer, true
 }
 
 // SetToolName 装配工具展示名查询函数（desktop 注入，可随时替换）。
@@ -1133,11 +1190,24 @@ func (b *Bridge) DeliverHubMessage(m hub.Message) {
 		return
 	}
 	text := markdownToText(m.Text)
-	if bar := b.titleBar(m); bar != "" {
-		text = bar + "\n" + text
+	bar := b.titleBar(m)
+	body := text
+	if bar != "" {
+		body = bar + "\n" + text
+	}
+	// 终态且完整正文会触发切片时，改为「LLM 压缩摘要 + 原文 .md 附件」。
+	// hardBreaks 会加行尾空格，判定必须与实际发送形态一致。
+	if _, on := b.summaryPolicy(); on && summaryEvents[m.Event] &&
+		len([]rune(hardBreaks(body))) > maxSendRunes {
+		b.enqueueOutbound(outMsg{
+			chatID: m.ChatID, sessionID: m.SessionID, title: m.SessionTitle,
+			raw: text, source: m.Text, bar: bar,
+			fileName: summaryFileName(m, time.Now()),
+		})
+		return
 	}
 	b.enqueueOutbound(outMsg{
-		chatID: m.ChatID, sessionID: m.SessionID, title: m.SessionTitle, text: text,
+		chatID: m.ChatID, sessionID: m.SessionID, title: m.SessionTitle, text: body,
 	})
 }
 
@@ -1148,6 +1218,12 @@ type outMsg struct {
 	sessionID string
 	title     string
 	text      string
+	// raw 非空表示这是一条「压缩汇总」任务：raw 是待压缩正文（纯文本），
+	// source 是原始 Markdown（作为 .md 附件内容），bar 是标题栏，fileName 是附件名。
+	raw      string
+	source   string
+	bar      string
+	fileName string
 }
 
 // titleBar 组装出站镜像消息的标题栏（独立一行，与正文换行分隔，不再同行拼接）：
@@ -1217,6 +1293,10 @@ func (b *Bridge) startOutboundWorker() {
 					if b.flushHook != nil {
 						b.flushHook()
 					}
+					continue
+				}
+				if m.raw != "" {
+					b.deliverSummary(m)
 					continue
 				}
 				b.deliver(m.text, m.chatID, m.sessionID, m.title)
@@ -1374,6 +1454,182 @@ func quoteTitle(text string) string {
 	return ""
 }
 
+// summarizerFn 加锁读当前压缩函数（执行态不再看开关：入队时已判定过，
+// 中途改配置不应让已排队的汇总退回切片）。
+func (b *Bridge) summarizerFn() Summarizer {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.summarizer
+}
+
+// deliverSummary 投递一条压缩汇总：LLM 摘要（失败/空则确定性截断）→ 文本，
+// 再发原文 .md 附件。两段都在出站 worker 内串行执行，保证顺序与不阻塞 hub。
+func (b *Bridge) deliverSummary(m outMsg) {
+	summary := ""
+	if fn := b.summarizerFn(); fn != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), summaryTimeout)
+		out, err := fn(ctx, m.raw, summaryTargetRunes)
+		cancel()
+		if err != nil {
+			log.Printf("[weixin] 摘要生成失败，回落截断: %v", err)
+		} else {
+			summary = strings.TrimSpace(markdownToText(out))
+		}
+	}
+	if summary == "" {
+		summary = truncateForSummary(m.raw, summaryTargetRunes) + "\n\n" + bridgeText(b.lang, "summary.attached")
+	}
+	// 标题栏 + 摘要必须仍在一泡内；模型不听话给出长文时硬截断。
+	limit := maxSendRunes
+	if m.bar != "" {
+		limit -= len([]rune(m.bar)) + 1
+	}
+	if limit < 200 {
+		limit = 200
+	}
+	if n := len([]rune(hardBreaks(summary))); n > limit {
+		summary = truncateRunes(summary, limit)
+	}
+	if m.bar != "" {
+		summary = m.bar + "\n" + summary
+	}
+	b.deliver(summary, m.chatID, m.sessionID, m.title)
+	if m.source == "" || m.fileName == "" {
+		return
+	}
+	b.deliverFile(m.fileName, []byte(m.source), m.chatID, m.sessionID, m.title)
+}
+
+// truncateForSummary 是摘要生成失败时的确定性回落：保留头 60% 与尾 40%，
+// 中间省略号，尽量保住结论与收尾信息。
+func truncateForSummary(s string, max int) string {
+	runes := []rune(strings.TrimSpace(s))
+	if len(runes) <= max {
+		return string(runes)
+	}
+	head := max * 3 / 5
+	tail := max - head - 1
+	if tail < 0 {
+		tail = 0
+	}
+	return string(runes[:head]) + "…" + string(runes[len(runes)-tail:])
+}
+
+// truncateRunes 按 rune 截断（不切坏中文）。
+func truncateRunes(s string, max int) string {
+	runes := []rune(s)
+	if len(runes) <= max {
+		return s
+	}
+	return string(runes[:max])
+}
+
+// summaryFileName 生成原文附件名：<项目>-<会话>-<时间戳>.md，非法字符替换。
+func summaryFileName(m hub.Message, now time.Time) string {
+	var parts []string
+	if base := filepath.Base(strings.TrimSpace(m.Workspace)); base != "" && base != "." && base != string(filepath.Separator) {
+		parts = append(parts, base)
+	}
+	if title := strings.TrimSpace(m.SessionTitle); title != "" {
+		parts = append(parts, title)
+	}
+	if len(parts) == 0 {
+		parts = append(parts, "kshell")
+	}
+	stem := truncateRunes(sanitizeFileName(strings.Join(parts, "-")), 60)
+	if stem == "" {
+		stem = "kshell"
+	}
+	return stem + "-" + now.Format("20060102-150405") + ".md"
+}
+
+// sanitizeFileName 把文件系统非法字符替换为下划线（微信客户端按原名展示）。
+func sanitizeFileName(s string) string {
+	var sb strings.Builder
+	for _, r := range s {
+		if strings.ContainsRune(`<>:"/\|?*`, r) || r < 0x20 || r == 0x7f {
+			sb.WriteByte('_')
+			continue
+		}
+		sb.WriteRune(r)
+	}
+	return strings.Trim(sb.String(), ". ")
+}
+
+// deliverFile 上传并发送一个文件消息；-14 时整条进 pending（含原文），
+// 下次入站重做上传与发送。其他失败重试后计 undelivered。
+func (b *Bridge) deliverFile(name string, data []byte, chatID, sessionID, title string) {
+	if len(data) == 0 || name == "" {
+		return
+	}
+	if len(data) > maxSummaryFileBytes {
+		log.Printf("[weixin] 附件 %s 超过上限 %d 字节，跳过", name, maxSummaryFileBytes)
+		b.mu.Lock()
+		b.undelivered++
+		b.mu.Unlock()
+		return
+	}
+	b.mu.Lock()
+	ctx := b.ctx
+	b.mu.Unlock()
+	if !ctx.valid {
+		b.mu.Lock()
+		b.undelivered++
+		b.mu.Unlock()
+		return
+	}
+	err := b.sendFileWithRetry(ctx.userID, ctx.contextToken, name, data, chatID, sessionID, title)
+	if errors.Is(err, ErrSessionExpired) {
+		b.mu.Lock()
+		b.pending = append(b.pending, pendingMsg{
+			userID: ctx.userID, contextToken: ctx.contextToken,
+			fileName: name, data: data,
+			chatID: chatID, sessionID: sessionID, title: title,
+		})
+		b.mu.Unlock()
+		return
+	}
+	if err != nil {
+		log.Printf("[weixin] 附件 %s 发送失败: %v", name, err)
+		b.mu.Lock()
+		b.undelivered++
+		b.mu.Unlock()
+	}
+}
+
+// sendFileWithRetry 上传并发送文件，普通失败重试 sendRetry 次；-14 立即返回。
+func (b *Bridge) sendFileWithRetry(userID, token, name string, data []byte, chatID, sessionID, title string) error {
+	svrID, err := b.sendFileOnce(userID, token, name, data)
+	if err == nil {
+		b.rememberSvrAttr(svrID, chatID, sessionID, title)
+		return nil
+	}
+	if errors.Is(err, ErrSessionExpired) {
+		return err
+	}
+	for j := 0; j < sendRetry; j++ {
+		b.sleep(sendRetryWait)
+		svrID, err = b.sendFileOnce(userID, token, name, data)
+		if err == nil {
+			b.rememberSvrAttr(svrID, chatID, sessionID, title)
+			return nil
+		}
+		if errors.Is(err, ErrSessionExpired) {
+			return err
+		}
+	}
+	return err
+}
+
+// sendFileOnce 完成一次「上传 CDN + sendmessage file_item」。
+func (b *Bridge) sendFileOnce(userID, token, name string, data []byte) (string, error) {
+	media, err := b.client.UploadFile(context.Background(), userID, data)
+	if err != nil {
+		return "", err
+	}
+	return b.client.SendFile(context.Background(), userID, token, media, name, int64(len(data)))
+}
+
 // deliver 投递一条文本：硬换行 → 按 maxSendRunes 拆片 → 用当前上下文逐片发送；
 // -14 时剩余分片入 pending，其他失败重试 2 次后计 undelivered。
 // chatID/sessionID/title 是该文本归属的 agent 会话归因，发送成功且响应带回
@@ -1446,7 +1702,13 @@ func (b *Bridge) flushPending() {
 		pm := b.pending[0]
 		b.mu.Unlock()
 
-		svrID, err := b.client.SendMessage(context.Background(), pm.userID, pm.contextToken, pm.text)
+		var svrID string
+		var err error
+		if pm.fileName != "" {
+			svrID, err = b.sendFileOnce(pm.userID, pm.contextToken, pm.fileName, pm.data)
+		} else {
+			svrID, err = b.client.SendMessage(context.Background(), pm.userID, pm.contextToken, pm.text)
+		}
 		if err != nil {
 			return // 失败保留剩余 pending，等下次入站再补
 		}

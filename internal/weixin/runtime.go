@@ -93,6 +93,10 @@ type Runtime struct {
 	onLearnWxid func(wxid string)
 	// transcriber 由 desktop 注入：语音转写（实时配置，装配到 bridge）。
 	transcriber Transcriber
+	// summarizer 由 desktop 注入：长回复压缩（装配到 bridge）。
+	summarizer Summarizer
+	// summaryGate 由 desktop 注入：汇总开关（实时读 weixin.summary，装配到 bridge）。
+	summaryGate func() bool
 	// router 由 desktop 注入：入站文本智能路由（实时读配置，装配到 bridge）。
 	router InputRouter
 	// managerRouter 由 desktop 注入：管理者循环路由（优先于 router，装配到 bridge）。
@@ -182,6 +186,30 @@ func (r *Runtime) SetTranscriber(fn Transcriber) {
 	r.mu.Unlock()
 	if bridge != nil {
 		bridge.SetTranscriber(fn)
+	}
+}
+
+// SetSummarizer 装配长回复压缩函数：转发给已存在的 bridge 并记录，Configure
+// 创建新 bridge（重绑）时再次注入。
+func (r *Runtime) SetSummarizer(fn Summarizer) {
+	r.mu.Lock()
+	r.summarizer = fn
+	bridge := r.bridge
+	r.mu.Unlock()
+	if bridge != nil {
+		bridge.SetSummarizer(fn)
+	}
+}
+
+// SetSummaryGate 装配汇总开关查询函数：转发给已存在的 bridge 并记录，
+// Configure 创建新 bridge（重绑）时再次注入。
+func (r *Runtime) SetSummaryGate(fn func() bool) {
+	r.mu.Lock()
+	r.summaryGate = fn
+	bridge := r.bridge
+	r.mu.Unlock()
+	if bridge != nil {
+		bridge.SetSummaryGate(fn)
 	}
 }
 
@@ -339,6 +367,12 @@ func (r *Runtime) Configure(token, wxid string) {
 	r.bridge = NewBridge(r.client, r.ex, BridgeConfig{Wxid: wxid, Language: r.lang})
 	if r.transcriber != nil {
 		r.bridge.SetTranscriber(r.transcriber)
+	}
+	if r.summarizer != nil {
+		r.bridge.SetSummarizer(r.summarizer)
+	}
+	if r.summaryGate != nil {
+		r.bridge.SetSummaryGate(r.summaryGate)
 	}
 	if r.router != nil {
 		r.bridge.SetRouter(r.router)

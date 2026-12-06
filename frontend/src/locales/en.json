@@ -467,6 +467,8 @@
       "scan_hint": "Scan with WeChat; binding completes automatically after confirmation",
       "expired": "QR code expired",
       "pending_undelivered": "{{count}} undelivered",
+      "summary": "Compress long replies",
+      "summary_hint": "When a task finishes, replies over the single-message limit are summarized into one message; the full text is sent as a .md file",
       "error": "WeChat bridge operation failed"
     },
     "asr": {

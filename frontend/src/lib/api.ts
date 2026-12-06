@@ -635,6 +635,7 @@ export interface WeixinStatusView {
   pending: number;
   undelivered: number;
   binding: string;
+  summary: boolean;
 }
 
 // desktop.ASRProgressView：安装进度。phase 为当前阶段标识（runtime /
@@ -892,6 +893,7 @@ interface AppBindings {
   WeixinBindStatus(): Promise<string>;
   WeixinUnbind(): Promise<void>;
   WeixinStatus(): Promise<WeixinStatusView>;
+  WeixinSetSummary(on: boolean): Promise<void>;
   CaptureScreenshot(): Promise<CaptureResult>;
   CaptureScreenshotRegion(): Promise<void>;
   CaptureGifRegion(): Promise<void>;
@@ -2828,6 +2830,13 @@ export async function weixinStatus(): Promise<WeixinStatusView | null> {
   } catch {
     return null;
   }
+}
+
+// WeixinSetSummary 切换「长回复压缩汇总」开关（落盘并即时生效）。
+export async function weixinSetSummary(on: boolean): Promise<void> {
+  const a = app();
+  if (!a) throw new Error(ERR_NO_BINDING);
+  await a.WeixinSetSummary(on);
 }
 
 // GetAgentHubSettings 返回 AgentHub 设置；无绑定时返回默认值（启用、5 分钟、默认直通集）。

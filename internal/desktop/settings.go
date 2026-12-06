@@ -878,7 +878,8 @@ func (a *App) SetAgentHubEnabled(enabled bool) error {
 	if err := a.saveConfig(func(c *config.Config) {
 		c.AgentHub.Enabled = &enabled
 		if !enabled {
-			c.Weixin = config.WeixinConfig{}
+			// 只清凭据，保留「汇总」偏好：开关是用户设置，不随解绑丢失。
+			c.Weixin = config.WeixinConfig{Summary: c.Weixin.Summary}
 		}
 	}); err != nil {
 		return err

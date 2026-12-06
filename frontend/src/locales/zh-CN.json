@@ -467,6 +467,8 @@
       "scan_hint": "用微信扫码，确认后自动完成绑定",
       "expired": "二维码已过期",
       "pending_undelivered": "未送达 {{count}} 条",
+      "summary": "长回复压缩汇总",
+      "summary_hint": "任务完成时超过单条上限的回复压成一条摘要，完整原文以 .md 文件发送",
       "error": "微信桥操作失败"
     },
     "asr": {

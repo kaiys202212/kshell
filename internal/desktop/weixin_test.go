@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -763,4 +764,52 @@ func TestWeixinManagerRouterAnswerShortcut(t *testing.T) {
 			t.Fatalf("长输入应进循环: handled=%v calls=%d out=%+v", handled, *calls, out)
 		}
 	})
+}
+
+// WeixinSetSummary 落盘开关且不得清掉 token/wxid；Status 反映生效值。
+func TestWeixinSetSummaryPersists(t *testing.T) {
+	dir := t.TempDir()
+	app := wxStatusApp(t)
+	cfg := config.Default()
+	cfg.Weixin = config.WeixinConfig{Enabled: true, Token: "tok", Wxid: "u1"}
+	app.mu.Lock()
+	app.opts.Config = cfg
+	app.opts.Layout = config.Layout{
+		Root:   dir,
+		Config: filepath.Join(dir, "config.yaml"),
+		Cache:  filepath.Join(dir, "cache"),
+	}
+	app.mu.Unlock()
+
+	if err := app.WeixinSetSummary(false); err != nil {
+		t.Fatalf("WeixinSetSummary: %v", err)
+	}
+	got := app.snapshot().Config.Weixin
+	if got.SummaryOn() {
+		t.Fatal("显式关闭未落盘")
+	}
+	if got.Token != "tok" || got.Wxid != "u1" || !got.Enabled {
+		t.Fatalf("开关写入不应清凭据: %+v", got)
+	}
+	if st := app.WeixinStatus(); st.Summary {
+		t.Fatal("WeixinStatus.Summary 应为 false")
+	}
+
+	// 缺省（nil）视为开启。
+	app2 := wxStatusApp(t)
+	if st := app2.WeixinStatus(); !st.Summary {
+		t.Fatal("缺省应开启汇总")
+	}
+}
+
+// 未配置模型平台时，摘要函数必须返回错误（由桥层回落确定性截断）。
+func TestWeixinSummarizerNotReady(t *testing.T) {
+	app := wxStatusApp(t)
+	fn := app.weixinSummarizer()
+	if fn == nil {
+		t.Fatal("weixinSummarizer 应非 nil")
+	}
+	if _, err := fn(context.Background(), "长文", 100); err == nil {
+		t.Fatal("未配置模型应返回错误")
+	}
 }

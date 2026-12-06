@@ -18,8 +18,8 @@ var bridgeTexts = map[string]langPair{
 	// 拒答与「不支持音频」共用此回执：两者都属于「这次没转出来」。语音文件
 	// 仍留在队列里，用户发一条文字说明需求即可连带转交，不必重发语音。
 	"voice.unsupported": {"Voice received, but transcription is unavailable (the chat model does not accept audio or refused it). The audio file is saved and will be forwarded together with your next text message.", "已收到语音，但未能转写（当前对话模型不支持或拒绝了音频）。语音文件已保存，发送一条文字说明需求后会连同文件一并转交"},
-	"voice.failed":       {"Voice transcription failed: %v", "语音转写失败：%v"},
-	"voice.empty":        {"Empty transcription result", "转写结果为空"},
+	"voice.failed":      {"Voice transcription failed: %v", "语音转写失败：%v"},
+	"voice.empty":       {"Empty transcription result", "转写结果为空"},
 	// 非 SILK 载荷降级（%s=嗅探到的实际格式）：不明说底层 silkcc 报错，
 	// 给出可定位的格式与样本路径。
 	"voice.unsupported_format":      {"Voice received, but its audio format is not supported (%s). Expected SILK v3.", "已收到语音，但音频格式不受支持（%s）。预期为 SILK v3。"},
@@ -27,6 +27,9 @@ var bridgeTexts = map[string]langPair{
 	// 管理者循环中途进度（15s 节流单轮一条；%d=当前 LLM 循环轮次——
 	// LoopProgress 无累计工具步数字段，一轮多工具时轮次是最低成本近似）。
 	"manager.progress": {"Still working: on round %d", "仍在处理：第 %d 轮"},
+
+	// 长回复压缩汇总：摘要生成失败回落截断时，提示完整原文已作为附件发出。
+	"summary.attached": {"…\n\n(Full content attached)", "…\n\n（内容过长，完整原文见附件）"},
 
 	// 挂起反问回执的任务归因前缀（%s=任务标题）：多任务并行时让用户看清
 	// 回答将续跑哪条任务（2026-11-19 误投复盘）。后缀换行与问题正文分隔。

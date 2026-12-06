@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   weixinBind: vi.fn(),
   weixinBindStatus: vi.fn(),
   weixinUnbind: vi.fn(),
+  weixinSetSummary: vi.fn(),
   qrcodeToDataURL: vi.fn(),
 }));
 
@@ -32,6 +33,7 @@ const idleView = {
   pending: 0,
   undelivered: 0,
   binding: 'idle',
+  summary: true,
 };
 
 function mockBound(over: Partial<typeof idleView> = {}) {
@@ -45,6 +47,7 @@ beforeEach(() => {
   mocks.weixinBind.mockResolvedValue('https://login.weixin.qq.com/xyz');
   mocks.weixinBindStatus.mockResolvedValue('pending');
   mocks.weixinUnbind.mockResolvedValue(undefined);
+  mocks.weixinSetSummary.mockResolvedValue(undefined);
 });
 
 afterEach(() => cleanup());
@@ -161,5 +164,20 @@ describe('WeixinSettings', () => {
     mocks.weixinStatus.mockRejectedValue(new Error('boom'));
     render(<WeixinSettings />);
     expect(await screen.findByText(tt('ui.weixin.error'))).toBeInTheDocument();
+  });
+
+  it('已绑定态显示汇总开关，关闭时调用 weixinSetSummary(false)', async () => {
+    mockBound({ bound: true, running: true, wxid: 'wxid_x', summary: true });
+    render(<WeixinSettings />);
+    const box = await screen.findByRole('checkbox', { name: tt('ui.weixin.summary') });
+    expect(box).toBeChecked();
+    fireEvent.click(box);
+    await waitFor(() => expect(mocks.weixinSetSummary).toHaveBeenCalledWith(false));
+  });
+
+  it('未绑定时不展示汇总开关', async () => {
+    render(<WeixinSettings />);
+    await screen.findByRole('button', { name: tt('ui.weixin.bind') });
+    expect(screen.queryByRole('checkbox', { name: tt('ui.weixin.summary') })).toBeNull();
   });
 });

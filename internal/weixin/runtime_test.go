@@ -406,6 +406,30 @@ func TestRuntimeSetRouterForwards(t *testing.T) {
 	}
 }
 
+func TestRuntimeSetSummarizerForwards(t *testing.T) {
+	r := NewRuntime(nil, "zh-CN")
+	defer r.Stop()
+	// Configure 前装配：创建 bridge 时注入。
+	r.SetSummarizer(func(ctx context.Context, text string, maxRunes int) (string, error) {
+		return "摘要", nil
+	})
+	r.SetSummaryGate(func() bool { return true })
+	r.baseURL = "http://unused" // 不真正轮询
+	r.Configure("tok", "")
+	b := r.GetBridge()
+	if b == nil || b.summarizerFn() == nil {
+		t.Fatal("Configure 后 bridge 应持有 summarizer")
+	}
+	if _, on := b.summaryPolicy(); !on {
+		t.Fatal("Configure 后汇总开关应为 true")
+	}
+	// Configure 后再装配：现有 bridge 即时生效。
+	r.SetSummaryGate(func() bool { return false })
+	if _, on := b.summaryPolicy(); on {
+		t.Fatal("SetSummaryGate 应即时转发给现有 bridge")
+	}
+}
+
 func TestRuntimeSetDirectPatternsForwards(t *testing.T) {
 	r := NewRuntime(nil, "zh-CN")
 	defer r.Stop()
