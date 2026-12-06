@@ -16,14 +16,17 @@ type FakeBackend struct {
 	Archived    []string
 	Msgs        map[string][]agentapi.Message
 	Recent      []agentapi.Message // RecentHubMessages 返回
-	Sent        []string // Send 调用记录 "chatID|text"
-	FailSendOn  string   // Send 对该 chatID 返回错误
+	Sent        []string           // Send 调用记录 "chatID|text"
+	FailSendOn  string             // Send 对该 chatID 返回错误
 	Stopped     []string
 	Recalled    []int64
 	ToolsV      []agentapi.Option
 	WorkspacesV []agentapi.Option
 	// WorkspaceSessionsV 是 WorkspaceSessions 的预制数据：工作区路径 → 会话列表。
 	WorkspaceSessionsV map[string][]agentapi.Session
+	// HistoryV / HistoryErrV 是 SessionHistory 的预制数据，键为 "工作区路径|sessionID"。
+	HistoryV    map[string]agentapi.SessionHistory
+	HistoryErrV map[string]error
 	Created     [][3]string
 	Opened      []string
 	FeedV       *agentapi.Feed // 惰性初始化，经 Feed() 访问
@@ -34,6 +37,19 @@ func (f *FakeBackend) DiskSessions() []agentapi.Session   { return f.Disk }
 func (f *FakeBackend) ArchivedIDs() []string              { return f.Archived }
 func (f *FakeBackend) SessionMessages(chatID string) []agentapi.Message {
 	return f.Msgs[chatID]
+}
+
+// SessionHistory 按预制数据返回；未预制视为不存在。
+func (f *FakeBackend) SessionHistory(wsPath, sessionID string) (agentapi.SessionHistory, error) {
+	key := wsPath + "|" + sessionID
+	if err := f.HistoryErrV[key]; err != nil {
+		return agentapi.SessionHistory{}, err
+	}
+	h, ok := f.HistoryV[key]
+	if !ok {
+		return agentapi.SessionHistory{}, agentapi.ErrNotFound
+	}
+	return h, nil
 }
 
 // RecentHubMessages 返回预制的最近消息；n<=0 返回空（与真实实现同口径）。

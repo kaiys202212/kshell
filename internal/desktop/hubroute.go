@@ -227,6 +227,7 @@ func (a *App) HubSmartSend(reqID, text string) (HubPickView, error) {
 // 未收录的工具保留原名。
 var managerToolNames = map[string]string{
 	"list_sessions":    "查会话列表",
+	"read_session":     "读历史会话",
 	"send":             "投递",
 	"create_session":   "建会话",
 	"open_session":     "开会话",

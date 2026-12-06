@@ -61,6 +61,31 @@ type Message struct {
 	ViaHub       bool   `json:"viaHub,omitempty"`       // 管理者代发标记
 }
 
+// 历史会话条目类型：message 是普通对话，thinking/tool_use/tool_result 是
+// 会话文件里的结构化内容，由管理者按需呈现。
+const (
+	EntryKindMessage    = "message"
+	EntryKindThinking   = "thinking"
+	EntryKindToolUse    = "tool_use"
+	EntryKindToolResult = "tool_result"
+)
+
+// SessionEntry 是历史会话中的一条可见条目（只读）。Ts 为 Unix 毫秒，
+// 0 表示该存储格式没有提供逐条时间戳。
+type SessionEntry struct {
+	Role string `json:"role,omitempty"` // user | assistant | tool
+	Kind string `json:"kind,omitempty"` // message | thinking | tool_use | tool_result
+	Name string `json:"name,omitempty"` // 工具名（tool_use/tool_result 可带）
+	Text string `json:"text,omitempty"`
+	Ts   int64  `json:"ts,omitempty"`
+}
+
+// SessionHistory 是某个历史会话的只读读取结果。
+type SessionHistory struct {
+	Session Session        `json:"session"`
+	Entries []SessionEntry `json:"entries,omitempty"`
+}
+
 // ModelOption 是会话可切换的一个模型。
 type ModelOption struct {
 	ID   string `json:"id"`

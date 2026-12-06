@@ -2,8 +2,11 @@ package desktop
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -207,5 +210,67 @@ func TestAgentBackendRecentHubMessages(t *testing.T) {
 	}
 	if got := b.RecentHubMessages(0); got != nil {
 		t.Fatalf("n<=0 应返回空: %+v", got)
+	}
+}
+
+// SessionHistory 只读扫描索引里的会话文件，并做项目归属与路径校验。
+func TestAgentBackendSessionHistory(t *testing.T) {
+	dir := t.TempDir()
+	pathA := filepath.Join(dir, "a.jsonl")
+	lines := strings.Join([]string{
+		`{"type":"user","timestamp":"2026-05-25T15:59:10Z","message":{"role":"user","content":"修一下登录"}}`,
+		`{"type":"assistant","timestamp":"2026-05-25T16:00:00Z","message":{"role":"assistant","content":[{"type":"text","text":"好的"},{"type":"tool_use","name":"Read","input":{"path":"a.go"}}]}}`,
+	}, "\n")
+	if err := os.WriteFile(pathA, []byte(lines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	app := agentApp(t, []providers.Session{
+		{ID: "s1", ToolID: "claude", Workspace: `D:\ws\a`, Title: "甲", Path: pathA, UpdatedAt: time.Now()},
+		{ID: "s2", ToolID: "claude", Workspace: `D:\ws\b`, Title: "乙", Path: pathA, UpdatedAt: time.Now()},
+		{ID: "s3", ToolID: "claude", Workspace: `D:\ws\a`, Title: "缺文件", Path: filepath.Join(dir, "missing.jsonl"), UpdatedAt: time.Now()},
+		{ID: "s4", ToolID: "claude", Workspace: `ssh://conn/remote`, Title: "远端", Path: pathA, UpdatedAt: time.Now()},
+		// 跨工具同 ID：读取必须按项目归属选中，不能取扫描序第一条。
+		{ID: "dup", ToolID: "claude", Workspace: `D:\ws\a`, Title: "重复甲", Path: pathA, UpdatedAt: time.Now()},
+		{ID: "dup", ToolID: "codex", Workspace: `D:\ws\b`, Title: "重复乙", Path: pathA, UpdatedAt: time.Now()},
+	})
+	b := &agentBackend{a: app, w: newWXExecutor(app), feed: app.agentFeedSource()}
+
+	h, err := b.SessionHistory(`D:\ws\a`, "s1")
+	if err != nil {
+		t.Fatalf("SessionHistory: %v", err)
+	}
+	if h.Session.SessionID != "s1" || h.Session.Tool != "claude" || len(h.Entries) != 3 {
+		t.Fatalf("读取结果不符: %+v", h)
+	}
+	if h.Entries[0].Role != "user" || h.Entries[2].Kind != agentapi.EntryKindToolUse || h.Entries[2].Name != "Read" {
+		t.Fatalf("条目映射不符: %+v", h.Entries)
+	}
+	if h.Entries[0].Ts == 0 {
+		t.Fatal("时间戳应映射为 Unix 毫秒")
+	}
+
+	// 会话不属于项目：按不存在处理，防跨项目读取。
+	if _, err := b.SessionHistory(`D:\ws\b`, "s1"); !errors.Is(err, agentapi.ErrNotFound) {
+		t.Fatalf("跨项目应 ErrNotFound: %v", err)
+	}
+	// 同 ID 跨项目：按项目选中对应工具的那一条。
+	if hd, err := b.SessionHistory(`D:\ws\b`, "dup"); err != nil || hd.Session.Tool != "codex" {
+		t.Fatalf("重复 ID 应按项目选中 codex: %+v err=%v", hd, err)
+	}
+	// session_id 非法（路径片段）在桌面层也要拒绝。
+	if _, err := b.SessionHistory(`D:\ws\a`, "../a"); err == nil {
+		t.Fatal("非法 session_id 应报错")
+	}
+	// 文件缺失。
+	if _, err := b.SessionHistory(`D:\ws\a`, "s3"); err == nil {
+		t.Fatal("会话文件缺失应报错")
+	}
+	// 远端会话拒绝。
+	if _, err := b.SessionHistory(`ssh://conn/remote`, "s4"); err == nil || !strings.Contains(err.Error(), "SSH") {
+		t.Fatalf("远端会话应拒绝: %v", err)
+	}
+	// 未知项目拒绝。
+	if _, err := b.SessionHistory(`D:\ws\nope`, "s1"); err == nil {
+		t.Fatal("未知项目应拒绝")
 	}
 }

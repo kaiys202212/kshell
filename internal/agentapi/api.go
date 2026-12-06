@@ -23,6 +23,10 @@ type Backend interface {
 	ArchivedIDs() []string
 	// SessionMessages 返回指定活跃 chat 的全部可见消息（时间正序，已滤噪）。
 	SessionMessages(chatID string) []Message
+	// SessionHistory 按已解析的项目路径与磁盘 session_id 读取历史会话条目
+	//（只读、时间正序）。会话不存在、不属于该项目、远端会话或存储格式不
+	// 支持时返回错误；实现方必须校验路径与工作区归属。
+	SessionHistory(wsPath, sessionID string) (SessionHistory, error)
 	// RecentHubMessages 返回 AgentHub 最近 n 条可见消息（时间正序，已滤噪），
 	// 供管理者循环注入投递语境。
 	RecentHubMessages(n int) []Message
@@ -66,8 +70,8 @@ type API struct {
 	chatFn func(ctx context.Context, msgs []hubtools.Message) (hubtools.Response, error)
 
 	// —— 管理者循环级状态（mu 保护；语义见 loop.go）——
-	busy    bool          // Run/Resume 重入门禁
-	suspend *suspendState // 挂起-续跑语境（ask 落地时写入，Resume/短输入 Run 消费）
+	busy    bool           // Run/Resume 重入门禁
+	suspend *suspendState  // 挂起-续跑语境（ask 落地时写入，Resume/短输入 Run 消费）
 	mem     *ManagerMemory // 管理者记忆 journal（nil = 未启用，Run 跳过记忆读写）
 }
 

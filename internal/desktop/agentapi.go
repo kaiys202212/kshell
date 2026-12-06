@@ -1,19 +1,24 @@
 package desktop
 
 import (
+	"errors"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/yangk/kshell/internal/agentapi"
 	"github.com/yangk/kshell/internal/agentsrv"
 	"github.com/yangk/kshell/internal/chat"
+	"github.com/yangk/kshell/internal/discovery"
 	"github.com/yangk/kshell/internal/hub"
 	"github.com/yangk/kshell/internal/hubtools"
 	"github.com/yangk/kshell/internal/launch"
+	"github.com/yangk/kshell/internal/providers"
 	"github.com/yangk/kshell/internal/version"
 )
 
@@ -136,6 +141,118 @@ func (b *agentBackend) SessionMessages(chatID string) []agentapi.Message {
 		})
 	}
 	return out
+}
+
+// SessionHistory 按项目路径 + session_id 读取磁盘历史会话（只读）。文件路径
+// 不接收外部输入，只取扫描索引里的 Path；会话必须属于该项目，远端会话与
+// 数据库以外的不存在路径一律拒绝。
+func (b *agentBackend) SessionHistory(wsPath, sessionID string) (agentapi.SessionHistory, error) {
+	if !safeHistorySessionID(sessionID) {
+		return agentapi.SessionHistory{}, errors.New("session_id 非法")
+	}
+	wsPath = strings.TrimSpace(wsPath)
+	if wsPath == "" {
+		return agentapi.SessionHistory{}, errors.New("缺少项目路径")
+	}
+	if strings.HasPrefix(wsPath, "ssh:") {
+		return agentapi.SessionHistory{}, errors.New("不支持读取 SSH 远端会话内容")
+	}
+	foundWS := false
+	for _, ws := range b.a.GetWorkspaces() {
+		if discovery.NormalizePath(ws.Path) != discovery.NormalizePath(wsPath) {
+			continue
+		}
+		if ws.Kind == discovery.KindSSH {
+			return agentapi.SessionHistory{}, errors.New("不支持读取 SSH 远端会话内容")
+		}
+		foundWS = true
+		break
+	}
+	if !foundWS {
+		return agentapi.SessionHistory{}, fmt.Errorf("%w: 项目 %s", agentapi.ErrNotFound, wsPath)
+	}
+
+	// 同 ID 可能在不同工具/项目下重复（跨工具 UUID 撞车）；按项目归属优先
+	// 选中，避免拿到别的项目的同名会话再误报「不属于该项目」。
+	var sess providers.Session
+	foundID, found := false, false
+	for _, s := range b.a.GetSessions() {
+		if s.ID != sessionID {
+			continue
+		}
+		foundID = true
+		if discovery.NormalizePath(s.Workspace) == discovery.NormalizePath(wsPath) {
+			sess, found = s, true
+			break
+		}
+	}
+	if !foundID {
+		return agentapi.SessionHistory{}, fmt.Errorf("%w: %s", agentapi.ErrNotFound, sessionID)
+	}
+	if !found {
+		return agentapi.SessionHistory{}, fmt.Errorf("%w: 会话 %s 不属于该项目", agentapi.ErrNotFound, sessionID)
+	}
+	if strings.HasPrefix(sess.Workspace, "ssh:") {
+		return agentapi.SessionHistory{}, errors.New("不支持读取 SSH 远端会话内容")
+	}
+	if strings.TrimSpace(sess.Path) == "" {
+		return agentapi.SessionHistory{}, errors.New("该会话没有可读取的文件路径")
+	}
+	info, err := os.Stat(sess.Path)
+	if err != nil {
+		return agentapi.SessionHistory{}, fmt.Errorf("读取会话文件失败: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return agentapi.SessionHistory{}, errors.New("会话路径不是普通文件")
+	}
+
+	entries, err := providers.ReadSessionEntries(sess)
+	if err != nil {
+		return agentapi.SessionHistory{}, fmt.Errorf("读取会话内容失败: %w", err)
+	}
+	out := make([]agentapi.SessionEntry, 0, len(entries))
+	for _, e := range entries {
+		var ts int64
+		if !e.Time.IsZero() {
+			ts = e.Time.UnixMilli()
+		}
+		out = append(out, agentapi.SessionEntry{
+			Role: e.Role,
+			Kind: e.Kind,
+			Name: e.Name,
+			Text: e.Text,
+			Ts:   ts,
+		})
+	}
+	return agentapi.SessionHistory{
+		Session: agentapi.Session{
+			SessionID: sess.ID,
+			Tool:      sess.ToolID,
+			Title:     sess.Title,
+			Workspace: sess.Workspace,
+			Status:    agentapi.StatusDisk,
+		},
+		Entries: out,
+	}, nil
+}
+
+// safeHistorySessionID 与 agentapi 侧同口径：只允许 UUID / ses_xxx 这类标识，
+// 杜绝路径分隔符与 .. 进入文件访问链路。
+func safeHistorySessionID(id string) bool {
+	if len(id) == 0 || len(id) > 128 {
+		return false
+	}
+	for _, r := range id {
+		switch {
+		case r >= 'a' && r <= 'z':
+		case r >= 'A' && r <= 'Z':
+		case r >= '0' && r <= '9':
+		case r == '_' || r == '-':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // RecentHubMessages 返回 AgentHub 最近 n 条可见消息（时间正序，已滤噪），

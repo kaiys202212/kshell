@@ -30,6 +30,9 @@ type fakeBackend struct {
 	// wsSessions 是 WorkspaceSessions 的预制数据：工作区路径 → 会话列表
 	//（列表顺序即返回顺序，由测试数据保证新→旧）。
 	wsSessions map[string][]Session
+	// history / historyErr 是历史会话读取的预制数据，键为 "工作区路径|sessionID"。
+	history    map[string]SessionHistory
+	historyErr map[string]error
 	feed       *Feed
 }
 
@@ -44,6 +47,19 @@ func (f *fakeBackend) DiskSessions() []Session   { return f.disk }
 func (f *fakeBackend) ArchivedIDs() []string     { return f.archived }
 
 func (f *fakeBackend) SessionMessages(chatID string) []Message { return f.msgs[chatID] }
+
+// SessionHistory 按预制数据返回；未预制视为不存在。
+func (f *fakeBackend) SessionHistory(wsPath, sessionID string) (SessionHistory, error) {
+	key := wsPath + "|" + sessionID
+	if err := f.historyErr[key]; err != nil {
+		return SessionHistory{}, err
+	}
+	h, ok := f.history[key]
+	if !ok {
+		return SessionHistory{}, ErrNotFound
+	}
+	return h, nil
+}
 
 // RecentHubMessages 模拟 hub 取尾 n 条（n<=0 返回空，与真实实现同口径）。
 func (f *fakeBackend) RecentHubMessages(n int) []Message {
