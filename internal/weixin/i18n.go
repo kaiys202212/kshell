@@ -28,8 +28,10 @@ var bridgeTexts = map[string]langPair{
 	// LoopProgress 无累计工具步数字段，一轮多工具时轮次是最低成本近似）。
 	"manager.progress": {"Still working: on round %d", "仍在处理：第 %d 轮"},
 
-	// 长回复压缩汇总：摘要生成失败回落截断时，提示完整原文已作为附件发出。
-	"summary.attached": {"(Full content attached)", "（内容过长，完整原文见附件）"},
+	// 长回复压缩汇总：摘要模型超时/失败重试仍失败时的降级说明行：替代裸
+	// 截断，让用户知道看到的是节选而非摘要，且完整原文在附件里
+	//（2026-12-06 用户反馈「太low」）。
+	"summary.fallback": {"[Summary model unavailable — excerpt below; full original attached]", "【摘要模型暂不可用，以下为原文节选，完整内容见附件】"},
 
 	// 挂起反问回执的任务归因前缀（%s=任务标题）：多任务并行时让用户看清
 	// 回答将续跑哪条任务（2026-11-19 误投复盘）。后缀换行与问题正文分隔。

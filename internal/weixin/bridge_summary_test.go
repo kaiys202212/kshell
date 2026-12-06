@@ -208,18 +208,24 @@ func TestBridgeSummaryDisabledByGate(t *testing.T) {
 	}
 }
 
-// TestBridgeSummaryFallsBackToTruncate：摘要失败 → 确定性截断 + 仍发附件。
+// TestBridgeSummaryFallsBackToTruncate：摘要两次失败 → 说明行 + 确定性截断
+// + 仍发附件；摘要函数应被调用 2 次（失败重试一次）。
 func TestBridgeSummaryFallsBackToTruncate(t *testing.T) {
 	s := &summaryRecorder{}
 	b := newSummaryBridge(t, s)
 	b.SetSummaryGate(func() bool { return true })
+	calls := 0
 	b.SetSummarizer(func(context.Context, string, int) (string, error) {
+		calls++
 		return "", errors.New("model down")
 	})
 	original := longText(2000)
 	b.DeliverHubMessage(hub.Message{Kind: "agent", Event: "done", Text: original})
 	b.FlushForTest()
 
+	if calls != 2 {
+		t.Fatalf("摘要调用次数 = %d, want 2（失败重试一次）", calls)
+	}
 	items := s.items()
 	if len(items) != 2 {
 		t.Fatalf("出站条数 = %d, want 2（截断文本 + 文件）", len(items))
@@ -231,8 +237,43 @@ func TestBridgeSummaryFallsBackToTruncate(t *testing.T) {
 	if !strings.Contains(text, "…") {
 		t.Errorf("回落文本缺少省略标记: %q", text)
 	}
+	if !strings.Contains(text, bridgeText("zh-CN", "summary.fallback")) {
+		t.Errorf("回落文本缺少降级说明行: %q", text)
+	}
 	if items[1]["type"] != float64(4) {
 		t.Fatalf("回落时附件缺失: %v", items[1])
+	}
+}
+
+// TestBridgeSummaryRetryRecovers：首次失败、重试成功 → 用摘要，不降级截断。
+func TestBridgeSummaryRetryRecovers(t *testing.T) {
+	s := &summaryRecorder{}
+	b := newSummaryBridge(t, s)
+	b.SetSummaryGate(func() bool { return true })
+	calls := 0
+	b.SetSummarizer(func(context.Context, string, int) (string, error) {
+		calls++
+		if calls == 1 {
+			return "", errors.New("timeout once")
+		}
+		return "重试后生成的摘要。", nil
+	})
+	b.DeliverHubMessage(hub.Message{Kind: "agent", Event: "done", Text: longText(1600)})
+	b.FlushForTest()
+
+	if calls != 2 {
+		t.Fatalf("摘要调用次数 = %d, want 2", calls)
+	}
+	items := s.items()
+	if len(items) != 2 {
+		t.Fatalf("出站条数 = %d, want 2（摘要 + 文件）", len(items))
+	}
+	text := items[0]["text_item"].(map[string]any)["text"].(string)
+	if !strings.Contains(text, "重试后生成的摘要") {
+		t.Errorf("重试成功应使用摘要: %q", text)
+	}
+	if strings.Contains(text, bridgeText("zh-CN", "summary.fallback")) {
+		t.Errorf("重试成功不应出现降级说明行: %q", text)
 	}
 }
 

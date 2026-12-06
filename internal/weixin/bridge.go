@@ -28,8 +28,9 @@ const maxSendRunes = 1500
 // summaryTargetRunes 是压缩摘要的目标长度上限：留足余量保证单条气泡可读。
 const summaryTargetRunes = 600
 
-// summaryTimeout 是单次摘要生成的超时：失败即回落确定性截断，不阻塞过久。
-const summaryTimeout = 15 * time.Second
+// summaryTimeout 是单次摘要生成的超时：失败重试一次后仍失败才回落确定性
+// 截断。45s 按 2026-12-06 真机日志放宽——中转端点 15s 内常吐不完完整摘要。
+const summaryTimeout = 45 * time.Second
 
 // reWireKey 判断文本是否形如 wire key（如 hub.welcome / err.xxx）：
 // 小写字母开头、仅小写字母数字下划线点、无空格。这类文本是后端稳定 key，
@@ -1505,17 +1506,23 @@ func (b *Bridge) summarizerFn() Summarizer {
 func (b *Bridge) deliverSummary(m outMsg) {
 	summary := ""
 	if fn := b.summarizerFn(); fn != nil {
-		ctx, cancel := context.WithTimeout(b.lifeCtx, summaryTimeout)
-		out, err := fn(ctx, m.raw, summaryTargetRunes)
-		cancel()
-		if err != nil {
-			log.Printf("[weixin] 摘要生成失败，回落截断: %v", err)
-		} else {
+		// 失败重试一次：2026-12-06 真机日志显示中转端点偶发超时，单次失败
+		// 即降级会让用户频繁看到硬截断。两次都失败才回落确定性截断。
+		for attempt := 1; attempt <= 2 && summary == ""; attempt++ {
+			ctx, cancel := context.WithTimeout(b.lifeCtx, summaryTimeout)
+			out, err := fn(ctx, m.raw, summaryTargetRunes)
+			cancel()
+			if err != nil {
+				log.Printf("[weixin] 摘要生成失败 attempt=%d: %v", attempt, err)
+				continue
+			}
 			summary = strings.TrimSpace(markdownToText(out))
 		}
 	}
 	if summary == "" {
-		summary = truncateForSummary(m.raw, summaryTargetRunes) + "\n\n" + bridgeText(b.lang, "summary.attached")
+		// 降级形态带说明行（2026-12-06 用户反馈「太low」）：让用户知道看到的
+		// 是节选而非摘要，且完整原文在附件里。
+		summary = bridgeText(b.lang, "summary.fallback") + "\n" + truncateForSummary(m.raw, summaryTargetRunes)
 	}
 	// 先硬化换行再拼标题栏，最后按单泡上限硬截断：hardBreaks 会加行尾空格，
 	// 必须按最终发送形态算长度，否则 deliver 仍可能把摘要切成两条。
