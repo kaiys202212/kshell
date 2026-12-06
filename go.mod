@@ -70,3 +70,8 @@ require (
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.12.1 // indirect
 )
+
+// 运行期 COM 抖动不该杀进程：go-webview2 v1.0.22 的 errorCallback 对任何
+// 错误一律 os.Exit(1)，且 ERROR_IO_PENDING 守卫只认裸 997、认不出 HRESULT
+// 形态 0x800703E5，导致截图交付时主窗 Eval 的瞬时错误静默杀死进程。
+replace github.com/wailsapp/go-webview2 => ./third_party/go-webview2
