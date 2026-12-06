@@ -4,6 +4,7 @@ import '@testing-library/jest-dom/vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { tt } from '../test/i18n';
+import { useAppStore } from '../state/store';
 import { WeixinSettings } from './WeixinSettings';
 
 const mocks = vi.hoisted(() => ({
@@ -179,5 +180,19 @@ describe('WeixinSettings', () => {
     render(<WeixinSettings />);
     await screen.findByRole('button', { name: tt('ui.weixin.bind') });
     expect(screen.queryByRole('checkbox', { name: tt('ui.weixin.summary') })).toBeNull();
+  });
+
+  it('汇总开关保存失败时保持原值并提示错误', async () => {
+    mockBound({ bound: true, running: true, wxid: 'wxid_x', summary: true });
+    mocks.weixinSetSummary.mockRejectedValue(new Error('boom'));
+    render(<WeixinSettings />);
+    const box = await screen.findByRole('checkbox', { name: tt('ui.weixin.summary') });
+    fireEvent.click(box);
+    await waitFor(() => expect(mocks.weixinSetSummary).toHaveBeenCalledWith(false));
+    // 失败不回写本地状态，复选框保持勾选，并弹错误提示。
+    expect(box).toBeChecked();
+    await waitFor(() =>
+      expect(useAppStore.getState().toasts.some((t) => t.title === 'boom')).toBe(true),
+    );
   });
 });

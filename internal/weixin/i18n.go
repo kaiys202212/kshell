@@ -29,7 +29,7 @@ var bridgeTexts = map[string]langPair{
 	"manager.progress": {"Still working: on round %d", "仍在处理：第 %d 轮"},
 
 	// 长回复压缩汇总：摘要生成失败回落截断时，提示完整原文已作为附件发出。
-	"summary.attached": {"…\n\n(Full content attached)", "…\n\n（内容过长，完整原文见附件）"},
+	"summary.attached": {"(Full content attached)", "（内容过长，完整原文见附件）"},
 
 	// 挂起反问回执的任务归因前缀（%s=任务标题）：多任务并行时让用户看清
 	// 回答将续跑哪条任务（2026-11-19 误投复盘）。后缀换行与问题正文分隔。

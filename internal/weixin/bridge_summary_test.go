@@ -24,6 +24,7 @@ type summaryRecorder struct {
 	failOnce  int // 第 N 次 sendmessage 返回 -14（1 起；0 = 不注入）
 	failCount int
 	uploads   int
+	cdnStatus int // 非 0 时 CDN 上传直接返回该状态码（模拟 4xx 永久失败）
 }
 
 func (s *summaryRecorder) handler() http.HandlerFunc {
@@ -51,7 +52,12 @@ func (s *summaryRecorder) handler() http.HandlerFunc {
 			_, _ = io.Copy(io.Discard, r.Body)
 			s.mu.Lock()
 			s.uploads++
+			status := s.cdnStatus
 			s.mu.Unlock()
+			if status != 0 {
+				w.WriteHeader(status)
+				return
+			}
 			w.Header().Set("x-encrypted-param", "dl-param")
 			w.WriteHeader(http.StatusOK)
 		default:
@@ -259,6 +265,95 @@ func TestBridgeFilePendingOnSessionExpired(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("补发后仍未发出文件消息")
+	}
+}
+
+// TestBridgeSummaryClampsLongModelOutput：模型不守长度约束时硬截断，
+// 仍保证「标题栏 + 摘要」单泡送达（不因超限被切片）。
+func TestBridgeSummaryClampsLongModelOutput(t *testing.T) {
+	s := &summaryRecorder{}
+	b := newSummaryBridge(t, s)
+	b.SetSummaryGate(func() bool { return true })
+	b.SetSummarizer(func(context.Context, string, int) (string, error) {
+		return longText(3000), nil
+	})
+	b.DeliverHubMessage(hub.Message{
+		Kind: "agent", Event: "done", Text: longText(1600),
+		Workspace: "/w/p", Tool: "claude", SessionTitle: "会话",
+	})
+	b.FlushForTest()
+
+	items := s.items()
+	if len(items) != 2 {
+		t.Fatalf("出站条数 = %d, want 2（摘要 + 文件，摘要不得被切片）", len(items))
+	}
+	text := items[0]["text_item"].(map[string]any)["text"].(string)
+	if n := len([]rune(text)); n > maxSendRunes {
+		t.Fatalf("摘要 %d rune 超过单泡上限 %d", n, maxSendRunes)
+	}
+	if !strings.Contains(text, "【p · claude · 会话】") {
+		t.Errorf("截断后标题栏丢失: %q", text[:40])
+	}
+}
+
+// TestBridgeSummaryFileKeepsMarkdownSource：附件必须是原始 Markdown，
+// 不是已降级 / 已加硬换行的发送文本。
+func TestBridgeSummaryFileKeepsMarkdownSource(t *testing.T) {
+	line := "## 小节 **重点**\n"
+	raw := strings.Repeat(line, 300)
+	if got := len([]rune(hardBreaks(markdownToText(raw)))); got <= maxSendRunes {
+		t.Fatalf("夹具不足以触发汇总: 转换后 %d rune", got)
+	}
+	if len(raw) == len(hardBreaks(markdownToText(raw))) {
+		t.Fatal("夹具无法区分原文与降级文本")
+	}
+
+	s := &summaryRecorder{}
+	b := newSummaryBridge(t, s)
+	b.SetSummaryGate(func() bool { return true })
+	b.SetSummarizer(func(context.Context, string, int) (string, error) {
+		return "摘要", nil
+	})
+	b.DeliverHubMessage(hub.Message{Kind: "agent", Event: "done", Text: raw})
+	b.FlushForTest()
+
+	items := s.items()
+	if len(items) != 2 {
+		t.Fatalf("出站条数 = %d, want 2", len(items))
+	}
+	fi := items[1]["file_item"].(map[string]any)
+	if fi["len"] != fmt.Sprint(len(raw)) {
+		t.Errorf("附件 len = %v, want %d（原始 Markdown 字节数）", fi["len"], len(raw))
+	}
+}
+
+// TestBridgeFileClientErrorNoRetryBridge：CDN 4xx 是永久失败，不应重试上传；
+// 摘要文本仍送达，附件计 undelivered。
+func TestBridgeFileClientErrorNoRetryBridge(t *testing.T) {
+	s := &summaryRecorder{cdnStatus: http.StatusForbidden}
+	b := newSummaryBridge(t, s)
+	b.SetSummaryGate(func() bool { return true })
+	b.SetSummarizer(func(context.Context, string, int) (string, error) {
+		return "摘要", nil
+	})
+	b.DeliverHubMessage(hub.Message{Kind: "agent", Event: "done", Text: longText(1600)})
+	b.FlushForTest()
+
+	items := s.items()
+	if len(items) != 1 || items[0]["type"] != float64(1) {
+		t.Fatalf("摘要文本应已送达、附件不应发出: %+v", items)
+	}
+	s.mu.Lock()
+	uploads := s.uploads
+	s.mu.Unlock()
+	if uploads != 1 {
+		t.Fatalf("CDN 上传次数 = %d, want 1（4xx 不重试）", uploads)
+	}
+	b.mu.Lock()
+	undelivered := b.undelivered
+	b.mu.Unlock()
+	if undelivered != 1 {
+		t.Fatalf("undelivered = %d, want 1", undelivered)
 	}
 }
 

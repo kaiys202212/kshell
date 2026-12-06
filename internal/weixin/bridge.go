@@ -31,9 +31,6 @@ const summaryTargetRunes = 600
 // summaryTimeout 是单次摘要生成的超时：失败即回落确定性截断，不阻塞过久。
 const summaryTimeout = 15 * time.Second
 
-// maxSummaryFileBytes 是原文附件的兜底上限（微信单文件 100 MB）。
-const maxSummaryFileBytes = 100 << 20
-
 // reWireKey 判断文本是否形如 wire key（如 hub.welcome / err.xxx）：
 // 小写字母开头、仅小写字母数字下划线点、无空格。这类文本是后端稳定 key，
 // 推到微信只是噪音，跳过。
@@ -172,6 +169,10 @@ type Bridge struct {
 	workerDone chan struct{}
 	// workerOnce 保证 worker 惰性启动一次。
 	workerOnce sync.Once
+	// lifeCtx/lifeCancel 是桥的生命周期上下文：Close 在排空超时后取消，
+	// 终止进行中的摘要生成与媒体上传，避免关桥 RPC 被长超时拖住。
+	lifeCtx    context.Context
+	lifeCancel context.CancelFunc
 	// flushHook 仅供测试：worker 开始处理一条消息前回调（FlushForTest 用）。
 	flushHook func()
 
@@ -189,6 +190,10 @@ type Bridge struct {
 // 不阻塞 hub 写入路径。
 const outboundCap = 128
 
+// closeDrainGrace 是 Close 等待队列排空的上限：超时即取消生命周期上下文，
+// 终止仍在跑的摘要/上传，防止关桥（重绑、关 AgentHub）RPC 卡数十秒。
+const closeDrainGrace = 3 * time.Second
+
 // NewBridge 创建微信桥；内部持有独立的命令状态机。
 func NewBridge(client *Client, ex hub.Executor, cfg BridgeConfig) *Bridge {
 	path := cfg.SvrMapPath
@@ -196,6 +201,7 @@ func NewBridge(client *Client, ex hub.Executor, cfg BridgeConfig) *Bridge {
 		path = defaultSvrMapPath()
 	}
 	m, order := loadSvrMapAccount(path, cfg.Wxid)
+	lifeCtx, lifeCancel := context.WithCancel(context.Background())
 	return &Bridge{
 		client:     client,
 		ex:         ex,
@@ -208,6 +214,8 @@ func NewBridge(client *Client, ex hub.Executor, cfg BridgeConfig) *Bridge {
 		svrMapPath: path,
 		filesDir:   defaultFilesDir(),
 		workerDone: make(chan struct{}),
+		lifeCtx:    lifeCtx,
+		lifeCancel: lifeCancel,
 		sleep:      time.Sleep,
 	}
 }
@@ -243,14 +251,16 @@ func (b *Bridge) SetSummaryGate(fn func() bool) {
 	b.mu.Unlock()
 }
 
-// summaryPolicy 返回当前压缩函数与开关（一次加锁读，避免两字段状态撕裂）。
+// summaryPolicy 返回当前压缩函数与开关。开关回调在锁外调用：desktop 注入的
+// gate 会读 App 状态（App.mu），持 b.mu 回调与「console 回调持锁」同属死锁前科。
 func (b *Bridge) summaryPolicy() (Summarizer, bool) {
 	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.summarizer == nil || b.summaryGate == nil || !b.summaryGate() {
+	fn, gate := b.summarizer, b.summaryGate
+	b.mu.Unlock()
+	if fn == nil || gate == nil || !gate() {
 		return nil, false
 	}
-	return b.summarizer, true
+	return fn, true
 }
 
 // SetToolName 装配工具展示名查询函数（desktop 注入，可随时替换）。
@@ -1307,6 +1317,7 @@ func (b *Bridge) startOutboundWorker() {
 
 // Close 停止出站投递：关闭队列并等待 worker 排空退出。幂等；与入队并发
 // 安全（outMu 保证已关闭后入队直接丢弃，不触发 send-on-closed）。
+// 排空超过 closeDrainGrace 时取消生命周期上下文，强制中断剩余投递。
 func (b *Bridge) Close() {
 	b.startOutboundWorker()
 	b.outMu.Lock()
@@ -1315,7 +1326,13 @@ func (b *Bridge) Close() {
 		close(b.outbound)
 	}
 	b.outMu.Unlock()
-	<-b.workerDone
+	select {
+	case <-b.workerDone:
+	case <-time.After(closeDrainGrace):
+		b.lifeCancel()
+		<-b.workerDone
+	}
+	b.lifeCancel()
 }
 
 // isWireKey 报告文本是否为后端稳定 key 形态。
@@ -1467,7 +1484,7 @@ func (b *Bridge) summarizerFn() Summarizer {
 func (b *Bridge) deliverSummary(m outMsg) {
 	summary := ""
 	if fn := b.summarizerFn(); fn != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), summaryTimeout)
+		ctx, cancel := context.WithTimeout(b.lifeCtx, summaryTimeout)
 		out, err := fn(ctx, m.raw, summaryTargetRunes)
 		cancel()
 		if err != nil {
@@ -1479,21 +1496,17 @@ func (b *Bridge) deliverSummary(m outMsg) {
 	if summary == "" {
 		summary = truncateForSummary(m.raw, summaryTargetRunes) + "\n\n" + bridgeText(b.lang, "summary.attached")
 	}
-	// 标题栏 + 摘要必须仍在一泡内；模型不听话给出长文时硬截断。
-	limit := maxSendRunes
-	if m.bar != "" {
-		limit -= len([]rune(m.bar)) + 1
+	// 先硬化换行再拼标题栏，最后按单泡上限硬截断：hardBreaks 会加行尾空格，
+	// 必须按最终发送形态算长度，否则 deliver 仍可能把摘要切成两条。
+	full := hardBreaks(summary)
+	// 标题栏异常长时截断，保证正文仍有可用空间。
+	if bar := truncateRunes(m.bar, maxSendRunes/5); bar != "" {
+		full = hardBreaks(bar + "\n" + full)
 	}
-	if limit < 200 {
-		limit = 200
+	if len([]rune(full)) > maxSendRunes {
+		full = truncateRunes(full, maxSendRunes)
 	}
-	if n := len([]rune(hardBreaks(summary))); n > limit {
-		summary = truncateRunes(summary, limit)
-	}
-	if m.bar != "" {
-		summary = m.bar + "\n" + summary
-	}
-	b.deliver(summary, m.chatID, m.sessionID, m.title)
+	b.deliver(full, m.chatID, m.sessionID, m.title)
 	if m.source == "" || m.fileName == "" {
 		return
 	}
@@ -1562,11 +1575,9 @@ func (b *Bridge) deliverFile(name string, data []byte, chatID, sessionID, title 
 	if len(data) == 0 || name == "" {
 		return
 	}
-	if len(data) > maxSummaryFileBytes {
-		log.Printf("[weixin] 附件 %s 超过上限 %d 字节，跳过", name, maxSummaryFileBytes)
-		b.mu.Lock()
-		b.undelivered++
-		b.mu.Unlock()
+	if len(data) > maxOutboundMediaSize {
+		// 超过微信单文件上限属于策略性跳过，不是投递失败，不计 undelivered。
+		log.Printf("[weixin] 附件 %s 超过上限 %d 字节，跳过", name, maxOutboundMediaSize)
 		return
 	}
 	b.mu.Lock()
@@ -1597,14 +1608,15 @@ func (b *Bridge) deliverFile(name string, data []byte, chatID, sessionID, title 
 	}
 }
 
-// sendFileWithRetry 上传并发送文件，普通失败重试 sendRetry 次；-14 立即返回。
+// sendFileWithRetry 上传并发送文件，普通失败重试 sendRetry 次；-14 与
+// 不可重试错误（如 CDN 4xx）立即返回，避免对确定性失败反复上传。
 func (b *Bridge) sendFileWithRetry(userID, token, name string, data []byte, chatID, sessionID, title string) error {
 	svrID, err := b.sendFileOnce(userID, token, name, data)
 	if err == nil {
 		b.rememberSvrAttr(svrID, chatID, sessionID, title)
 		return nil
 	}
-	if errors.Is(err, ErrSessionExpired) {
+	if errors.Is(err, ErrSessionExpired) || errors.Is(err, errPermanentMedia) {
 		return err
 	}
 	for j := 0; j < sendRetry; j++ {
@@ -1614,7 +1626,7 @@ func (b *Bridge) sendFileWithRetry(userID, token, name string, data []byte, chat
 			b.rememberSvrAttr(svrID, chatID, sessionID, title)
 			return nil
 		}
-		if errors.Is(err, ErrSessionExpired) {
+		if errors.Is(err, ErrSessionExpired) || errors.Is(err, errPermanentMedia) {
 			return err
 		}
 	}
@@ -1623,11 +1635,11 @@ func (b *Bridge) sendFileWithRetry(userID, token, name string, data []byte, chat
 
 // sendFileOnce 完成一次「上传 CDN + sendmessage file_item」。
 func (b *Bridge) sendFileOnce(userID, token, name string, data []byte) (string, error) {
-	media, err := b.client.UploadFile(context.Background(), userID, data)
+	media, err := b.client.UploadFile(b.lifeCtx, userID, data)
 	if err != nil {
 		return "", err
 	}
-	return b.client.SendFile(context.Background(), userID, token, media, name, int64(len(data)))
+	return b.client.SendFile(b.lifeCtx, userID, token, media, name, int64(len(data)))
 }
 
 // deliver 投递一条文本：硬换行 → 按 maxSendRunes 拆片 → 用当前上下文逐片发送；

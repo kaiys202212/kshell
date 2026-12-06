@@ -105,6 +105,22 @@ const weixinSummaryPrompt = `你是一个消息压缩助手。把用户给出的
 5. 保留关键数字、文件名、命令与错误信息。
 6. 只输出压缩后的正文。`
 
+// summaryPromptMaxRunes 限制喂给模型的正文长度：超长报告只保留头尾关键信息，
+// 避免整段塞进上下文导致延迟、成本与上下文上限不可控。
+const summaryPromptMaxRunes = 20000
+
+// clipSummaryInput 把超长正文裁成头 70% + 尾 30%（中间省略）：结论通常在
+// 开头、收尾信息在结尾，两头各留一段比只截头更有用。
+func clipSummaryInput(s string, max int) string {
+	runes := []rune(s)
+	if len(runes) <= max {
+		return s
+	}
+	head := max * 7 / 10
+	tail := max - head
+	return string(runes[:head]) + "\n…\n" + string(runes[len(runes)-tail:])
+}
+
 // weixinSummarizer 返回长回复压缩函数：每次调用实时读模型配置，改配置即时
 // 生效；模型未就绪时返回错误，由桥层回落确定性截断。
 func (a *App) weixinSummarizer() weixin.Summarizer {
@@ -118,7 +134,7 @@ func (a *App) weixinSummarizer() weixin.Summarizer {
 		}
 		resp, err := hubtools.NewClient(hc).Chat(ctx, []hubtools.Message{
 			{Role: "system", Content: fmt.Sprintf(weixinSummaryPrompt, maxRunes)},
-			{Role: "user", Content: text},
+			{Role: "user", Content: clipSummaryInput(text, summaryPromptMaxRunes)},
 		})
 		if err != nil {
 			return "", err

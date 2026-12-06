@@ -813,3 +813,23 @@ func TestWeixinSummarizerNotReady(t *testing.T) {
 		t.Fatal("未配置模型应返回错误")
 	}
 }
+
+// 超长正文喂给模型前必须裁剪：头部 70% + 尾部 30%，中间省略。
+func TestClipSummaryInput(t *testing.T) {
+	short := "短文"
+	if got := clipSummaryInput(short, 10); got != short {
+		t.Fatalf("未超限不应改动: %q", got)
+	}
+	raw := strings.Repeat("甲", 100) + "结论" + strings.Repeat("乙", 100)
+	got := clipSummaryInput(raw, 50)
+	runes := []rune(got)
+	if len(runes) != 50+3 { // 50 + "\n…\n"
+		t.Fatalf("裁剪后长度 = %d, want %d", len(runes), 53)
+	}
+	if !strings.HasPrefix(got, strings.Repeat("甲", 35)) {
+		t.Error("头部内容比例不符")
+	}
+	if !strings.HasSuffix(got, strings.Repeat("乙", 15)) {
+		t.Error("尾部内容比例不符")
+	}
+}

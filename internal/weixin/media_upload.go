@@ -33,6 +33,10 @@ const (
 	maxOutboundMediaSize = 100 << 20
 )
 
+// errPermanentMedia 标记不可重试的媒体错误（如 CDN 4xx）：上层重试循环应
+// 立即放弃，避免对确定性失败反复上传。
+var errPermanentMedia = errors.New("weixin: 媒体传输永久失败")
+
 // UploadRequest 是 getuploadurl 的请求参数。
 type UploadRequest struct {
 	FileKey     string // 客户端生成的文件 key（hex）
@@ -144,7 +148,7 @@ func (c *Client) UploadFile(ctx context.Context, toUserID string, plain []byte) 
 		ToUserID:    toUserID,
 		RawSize:     int64(len(plain)),
 		RawFileMD5:  hex.EncodeToString(sum[:]),
-		FileSize:    int64(len(cipher)),
+		FileSize:    int64(aesEcbPaddedSize(len(plain))),
 		AESKey:      hexKey,
 		NoNeedThumb: true,
 	})
@@ -190,7 +194,7 @@ func (c *Client) uploadCiphertext(ctx context.Context, uploadURL string, cipher 
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		_ = resp.Body.Close()
 		if resp.StatusCode >= 400 && resp.StatusCode < 500 {
-			return "", fmt.Errorf("CDN 上传客户端错误 %d: %s", resp.StatusCode, strings.TrimSpace(string(msg)))
+			return "", fmt.Errorf("%w: CDN 上传客户端错误 %d: %s", errPermanentMedia, resp.StatusCode, strings.TrimSpace(string(msg)))
 		}
 		if resp.StatusCode != http.StatusOK {
 			lastErr = fmt.Errorf("CDN 上传服务端错误 %d: %s", resp.StatusCode, strings.TrimSpace(string(msg)))
