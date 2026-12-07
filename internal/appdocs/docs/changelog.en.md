@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.1.37 (2026-12-07)
+
+- Long WeChat replies no longer flood the chat: when a final AgentHub reply exceeds the length limit it is sent as one summary plus the original text as a Markdown attachment; slow summaries are retried once, and if that still fails the text is truncated with a note that the original is attached. Intermediate progress messages are still split as before.
+- AgentHub can page through a project's past sessions: messages are read page by page with the newest kept first, and switching projects no longer loads everything at once.
+- Swapping the side panels now mirrors the whole center area: the agent pane and the files/terminal pane switch together while terminal buffers and file tree state stay intact; the split divider is a 1px solid line with better contrast in the light theme; the default layout is side by side and recording details start collapsed.
+- Screenshots and notifications are more stable: fixed the occasional case where showing a system notification after saving a screenshot made the whole desktop process disappear — notifications are now sent from a separate child process; transient WebView2 COM errors at runtime no longer exit the process.
+- Crashes are easier to diagnose: crash stacks are always written to `~/.kshell/logs/crash.log` and every exit path leaves an audit log; panics in long-running tasks and UI callbacks are recorded and contained, and a scan failure no longer leaves the UI stuck on "scanning".
+- Terminal ANSI colors have higher contrast in the light theme; the dark theme is unchanged.
+- Editor syntax highlighting now covers 41 languages, so newly added languages are no longer left unhighlighted.
+- Clicking a file in the Git panel's diff tab locates it in the file tree (working tree/staged), including paths that contain spaces.
+- Short WeChat answers no longer take a direct-delivery shortcut; the manager decides which session they belong to, avoiding wrong-session answers.
+
 ## v0.1.36 (2026-12-04)
 
 - Screenshots now work like WeChat's full-screen snip: pressing the hotkey grabs a full-screen snapshot and lays it over the screen, so you drag the region directly; after selecting you can keep annotating with rectangles, arrows, pen and text, with colors, line width, dragging to adjust, undo/redo and double-click editing. No temp files are created while annotating — the image is composited in the background only when you click Copy, Add to input or Save, and the overlay closes as soon as it is done.
