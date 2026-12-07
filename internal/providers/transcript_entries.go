@@ -22,6 +22,10 @@ const (
 
 var errTranscriptUnsupported = errors.New("err.transcript.unsupported")
 
+// transcriptMaxFileBytes 是单个会话文件的读取上限：JSONL 会话可达数十 MB，
+// 在 AgentHub 循环里反复全量解析会拖垮内存与响应，超过直接报错。
+const transcriptMaxFileBytes = 16 << 20
+
 // SessionEntry 是历史会话中的一条可见条目（只读）。Time 为零值表示该
 // 存储格式没有提供逐条时间戳（如 opencode / cursor store）。
 type SessionEntry struct {
@@ -42,6 +46,9 @@ func ReadSessionEntries(s Session) ([]SessionEntry, error) {
 	}
 	if strings.EqualFold(filepath.Ext(s.Path), ".db") {
 		return readSessionDBEntries(s)
+	}
+	if fi, err := os.Stat(s.Path); err == nil && fi.Size() > transcriptMaxFileBytes {
+		return nil, fmt.Errorf("err.transcript.too_large: 会话文件 %d MB 超过 %d MB 读取上限", (fi.Size()+(1<<20)-1)>>20, transcriptMaxFileBytes>>20)
 	}
 	raw, err := os.ReadFile(s.Path)
 	if err != nil {

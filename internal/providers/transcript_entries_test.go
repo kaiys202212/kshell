@@ -146,6 +146,24 @@ func TestReadSessionEntriesGeminiJSON(t *testing.T) {
 	}
 }
 
+// 超大会话文件直接拒绝，避免在 AgentHub 循环里全量读取数十 MB JSONL。
+func TestReadSessionEntriesTooLarge(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "big.jsonl")
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(transcriptMaxFileBytes + 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadSessionEntries(Session{ID: "b", ToolID: "claude", Path: path}); err == nil || !strings.Contains(err.Error(), "too_large") {
+		t.Fatalf("超大文件应报 too_large: %v", err)
+	}
+}
+
 func TestReadSessionEntriesNoPath(t *testing.T) {
 	if _, err := ReadSessionEntries(Session{ID: "x", ToolID: "claude"}); err == nil {
 		t.Fatal("缺少 Path 应报错")

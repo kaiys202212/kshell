@@ -3,6 +3,7 @@ package agentapi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -132,6 +133,23 @@ func TestReadSessionToolPaginationAndTimeFilter(t *testing.T) {
 	if !strings.Contains(out, "时间范围筛选后 2 条") {
 		t.Fatalf("时间过滤条数不符:\n%s", out)
 	}
+
+	// offset 按条数向更早翻页：同时间戳条目不会因为 before 排他而丢失。
+	out, err = tl.run(`{"workspace":"d:/ws/a","session_id":"s","limit":2,"offset":2}`)
+	if err != nil {
+		t.Fatalf("read_session offset: %v", err)
+	}
+	if !strings.Contains(out, "第 3–4 条") || !strings.Contains(out, "用户: C") || !strings.Contains(out, "用户: D") {
+		t.Fatalf("offset 翻页结果不符:\n%s", out)
+	}
+	if !strings.Contains(out, "offset=2") || !strings.Contains(out, "更早还有 2 条") {
+		t.Fatalf("offset 提示不符:\n%s", out)
+	}
+
+	// 非字符串时间参数必须报错，不能静默忽略。
+	if _, err := tl.run(`{"workspace":"d:/ws/a","session_id":"s","since":123}`); err == nil || !strings.Contains(err.Error(), "必须是字符串") {
+		t.Fatalf("非字符串 since 应报错: %v", err)
+	}
 }
 
 func TestReadSessionToolErrors(t *testing.T) {
@@ -204,6 +222,34 @@ func TestReadSessionToolOutputCap(t *testing.T) {
 	}
 }
 
+// 预算不足时保留最新条目（先丢最旧），并给出 offset 翻页提示。
+func TestReadSessionToolOutputCapKeepsNewest(t *testing.T) {
+	api, f := newLoopAPI(t)
+	f.workspaces = []Option{{ID: "d:/ws/a", Label: "alpha"}}
+	var entries []SessionEntry
+	for i := 1; i <= 40; i++ {
+		entries = append(entries, SessionEntry{
+			Role: "user", Kind: EntryKindMessage,
+			Text: fmt.Sprintf("%02d ", i) + strings.Repeat("长", 980),
+		})
+	}
+	f.history = map[string]SessionHistory{"d:/ws/a|big": {Session: Session{SessionID: "big"}, Entries: entries}}
+	tools := api.buildLoopTools(context.Background(), &loopState{})
+	out, err := findTool(t, tools, "read_session").run(`{"workspace":"alpha","session_id":"big","limit":40}`)
+	if err != nil {
+		t.Fatalf("read_session: %v", err)
+	}
+	if !strings.Contains(out, "[40] 用户: 40 ") {
+		t.Fatalf("最新条目应保留:\n%s", out)
+	}
+	if strings.Contains(out, "[1] 用户: 01 ") {
+		t.Fatalf("最旧条目应被预算裁掉:\n%s", out)
+	}
+	if !strings.Contains(out, "条未展示；可用 offset=") {
+		t.Fatalf("缺少 offset 翻页提示:\n%s", out)
+	}
+}
+
 // 无逐条时间戳的会话：分页只能提示增大 limit；时间过滤不得混入无时间条目。
 func TestReadSessionHistoryNoTimestamp(t *testing.T) {
 	api, f := newLoopAPI(t)
@@ -223,7 +269,7 @@ func TestReadSessionHistoryNoTimestamp(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read_session: %v", err)
 	}
-	if !strings.Contains(out, "更早还有 1 条；该会话没有逐条时间戳") {
+	if !strings.Contains(out, "更早还有 1 条，可用 offset=2 继续读取") {
 		t.Fatalf("无时间戳分页提示不符:\n%s", out)
 	}
 	out, err = tl.run(`{"workspace":"alpha","session_id":"n","since":"2026-01-01"}`)
