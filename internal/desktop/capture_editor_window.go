@@ -504,6 +504,7 @@ func (a *App) exitCaptureEditorWindowWithVisibility(forceShow bool) {
 	if snap == nil {
 		return
 	}
+	log.Printf("capture: 关窗收尾开始 forceShow=%v", forceShow)
 	// 先摘标记再操作，避免重入时重复恢复。
 	a.mu.Lock()
 	a.editorWindow = nil

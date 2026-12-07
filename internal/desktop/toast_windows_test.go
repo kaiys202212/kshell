@@ -21,6 +21,26 @@ func TestNewAgentToast(t *testing.T) {
 	}
 }
 
+// 通知内容必须经过 XML 转义：标题/正文来自任务名与 agent 文案，可能含 & < > 引号。
+func TestToastXMLEscapes(t *testing.T) {
+	got := toastXML(`a<b>&"'`, "c")
+	want := `<toast><visual><binding template="ToastGeneric"><text>a&lt;b&gt;&amp;&#34;&#39;</text><text>c</text></binding></visual></toast>`
+	if got != want {
+		t.Fatalf("XML 转义不符\n got: %s\nwant: %s", got, want)
+	}
+}
+
+// PowerShell 单引号字符串不做变量展开，内部单引号需双写；路径与 AppID 都要走这条规则。
+func TestToastScriptQuotesLiterals(t *testing.T) {
+	s := toastScript(`C:\a'b\c.xml`, "K'Shell")
+	if !strings.Contains(s, `'C:\a''b\c.xml'`) {
+		t.Fatalf("路径未按 PowerShell 单引号规则转义:\n%s", s)
+	}
+	if !strings.Contains(s, "CreateToastNotifier('K''Shell')") {
+		t.Fatalf("AppID 未按 PowerShell 单引号规则转义:\n%s", s)
+	}
+}
+
 // toast 是提示旁路：单次 Push panic 必须转成错误返回，worker 线程继续服务，
 // 否则一次通知异常就会带走整个桌面进程（且 windowsgui 下无日志）。
 func TestShowAgentToastRecoversPanicAndKeepsServing(t *testing.T) {

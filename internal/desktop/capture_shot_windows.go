@@ -138,8 +138,8 @@ func (a *App) finishScreenshotDeliver(cfg config.CaptureConfig, pngBytes []byte,
 	}
 
 	res.DurationMs = captureNow().Sub(start).Milliseconds()
-	log.Printf("截图完成 %dx%d png=%dB 总计=%dms 已复制=%v 路径=%q",
-		res.Width, res.Height, len(pngBytes), res.DurationMs, res.Copied, res.Path)
+	log.Printf("截图完成 %dx%d png=%dB 总计=%dms 已复制=%v 去向=%s 路径=%q",
+		res.Width, res.Height, len(pngBytes), res.DurationMs, res.Copied, deliver, res.Path)
 
 	// 成功路径统一经 emitCaptureDone：校验非空绝对路径 + 最近结果授权。
 	if err := a.emitCaptureDone(res); err != nil {

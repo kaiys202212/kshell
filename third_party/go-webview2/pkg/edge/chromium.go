@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -105,6 +106,11 @@ type Chromium struct {
 }
 
 func NewChromium() *Chromium {
+	patchBannerOnce.Do(func() {
+		// 启动留痕：desktop.log 里看到这行才能确认当前跑的是「运行期错误
+		// 不退出」的补丁构建，避免再出现「改了没生效」其实跑的是旧 exe。
+		log.Printf("[WebView2] 补丁构建：运行期 COM 错误只记日志，不再退出进程")
+	})
 	e := &Chromium{}
 	/*
 	 All these handlers are passed to native code through syscalls with 'uintptr(unsafe.Pointer(handler))' and we know
@@ -153,6 +159,9 @@ func (e *Chromium) ShuttingDown() {
 
 // exitProcess 是 os.Exit 的测试接缝（生产行为不变）。
 var exitProcess = os.Exit
+
+// patchBannerOnce 让补丁启动横幅只打一次（主窗 + 截图窗共两次构造）。
+var patchBannerOnce sync.Once
 
 // isRecoverableCOMError 判断错误是否属于「异步操作仍在进行」的瞬时 HRESULT。
 // ExecuteScript / PostWebMessageAsString 经 ICoreWebView2 返回原始 HRESULT：

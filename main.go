@@ -8,6 +8,7 @@ import (
 	"embed"
 	"fmt"
 	"io/fs"
+	"log"
 	"os"
 	"runtime"
 	"github.com/wailsapp/wails/v2"
@@ -104,7 +105,10 @@ func startHiddenFromArgs(args []string) bool {
 // --wails-draggable:drag（见 style.css 的 .kshell-drag）。
 func desktopOptions(src fs.FS, startHidden bool) *options.App {
 	return &options.App{
-		Title:     "Capybara",
+		Title: "Capybara",
+		// Wails 内部日志转发到 desktop.log：默认 logger 写 stdout，windowsgui
+		// 下不可见，Wails 自己 os.Exit(-1)/Fatal 前的最后一条线索会丢。
+		Logger:    desktop.WailsLogger(),
 		Width:     1280,
 		Height:    800,
 		MinWidth:  960,
@@ -180,7 +184,11 @@ func main() {
 	desktop.EnableEarlyDiagnostics()
 	// 升级拉起时在单实例锁之前清场（兼容旧版替换脚本只 Start-Process 的路径）。
 	_ = desktop.PrepareLaunch(os.Args)
-	if err := RunDesktop(assets, startHiddenFromArgs(os.Args)); err != nil {
+	err := RunDesktop(assets, startHiddenFromArgs(os.Args))
+	// 主循环返回意味着主线程消息泵收到 WM_QUIT：这是一条无退出审计的静默
+	// 退出路径，必须留痕，否则进程消失时无法区分 os.Exit 与正常返回。
+	log.Printf("桌面端主循环返回: err=%v（进程即将退出）", err)
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "kshell 桌面版启动失败:", err)
 		os.Exit(1)
 	}
