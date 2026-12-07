@@ -553,7 +553,11 @@ func (a *App) reportCaptureError(kind string, err error) {
 
 // safeToast 弹系统通知并兜底：通知只是旁路，失败或 panic 都不能影响截图主流程。
 func safeToast(title, body string) {
+	// toast 是交付收尾的最后一环（COM/WinRT），进出都留痕：进程若停在
+	// 「开始」之后，即可判定死因在通知层而不是事件下发。
+	log.Printf("toast: 开始 %q", title)
 	safeCall("capture.toast", func() { _ = captureToast(title, body) })
+	log.Printf("toast: 结束")
 }
 
 // showCaptureSavedToast 在交付完成（落盘/剪贴板/关窗）之后提示「已保存」。

@@ -146,6 +146,9 @@ func (a *App) CommitScreenshotOverlay(seq uint64, pngBase64 string, deliver stri
 	a.emitCaptureStatus()
 	// 通知放在关窗与状态事件之后：toast 是旁路，不能挡住交付收尾。
 	showCaptureSavedToast(res)
+	// 收尾完成留痕：与「截图完成/关窗/发送事件」组成完整面包屑，进程若在
+	// 任一步之后消失，最后一行日志即可定位到具体阶段。
+	log.Printf("capture: 提交收尾完成（已返回前端）")
 	return res, nil
 }
 

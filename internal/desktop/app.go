@@ -1494,6 +1494,16 @@ func (a *App) sessionByIDReady(id string) (providers.Session, []discovery.Tool, 
 
 // Emit 对外转发事件（窗口关闭回调等内部使用；未就绪时静默丢弃）。
 func (a *App) Emit(name string, data ...any) {
+	// 截图收尾链路（capture:done/status）多次出现「上一条日志之后静默退出」；
+	// 在真正下发前留一条面包屑，崩溃后最后一行即可定位到具体事件。
+	if strings.HasPrefix(name, "capture:") {
+		log.Printf("capture: 发送事件 %s", name)
+		// 收尾两个事件是历史静默退出的边界：加返回面包屑，区分「死在 Emit 里」
+		// 与「Emit 已返回、死在后一步」。
+		if name == "capture:done" || name == "capture:status" {
+			defer log.Printf("capture: 事件返回 %s", name)
+		}
+	}
 	emit := a.snapshot().Emit
 	if emit == nil {
 		return
