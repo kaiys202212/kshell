@@ -140,6 +140,9 @@ type Bridge struct {
 	// managerRouter 是管理者循环路由钩子（desktop 注入）；nil = 未装配。
 	// 优先级在 router 之前：命中即回显结论 Replies，不走决策执行。
 	managerRouter ManagerRouter
+	// quotedRouter 是「带引用语境」的管理者循环钩子（desktop 注入）：引用未
+	// 归因时优先交它（携带被引用文本），接管失败回退待选；nil = 未装配。
+	quotedRouter QuotedRouter
 	// askResumer 是挂起反问显式续跑钩子（desktop 注入）；nil = 回落
 	// managerRouter。合并文本超过 agentapi 短输入门槛，必须走 Resume。
 	askResumer AskResumer
@@ -297,6 +300,21 @@ func (b *Bridge) managerRouterFn() ManagerRouter {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.managerRouter
+}
+
+// SetQuotedRouter 装配「带引用语境」的管理者循环钩子（可随时替换）：引用
+// 未归因时优先交它并携带被引用文本，接管失败才回退待选。
+func (b *Bridge) SetQuotedRouter(fn QuotedRouter) {
+	b.mu.Lock()
+	b.quotedRouter = fn
+	b.mu.Unlock()
+}
+
+// quotedRouterFn 加锁读当前带引用语境管理者钩子。
+func (b *Bridge) quotedRouterFn() QuotedRouter {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.quotedRouter
 }
 
 // SetAskResumer 装配挂起反问显式续跑钩子（可随时替换：desktop 读实时装配）。
@@ -553,13 +571,18 @@ func (b *Bridge) HandleInboundMsg(ctx context.Context, m InboundMsg) {
 	if m.Ref != nil && isForwardableText(text) {
 		quotedChatID, quotedSession = b.resolveQuote(m.Ref)
 	}
+	// refText 是被引用消息文本（供引用未归因时交管理者归属；无引用为空串）。
+	refText := ""
+	if m.Ref != nil {
+		refText = m.Ref.Text
+	}
 	// 可转发文字（非命令/纯数字）且队列非空：合并投递。
 	// quoted：用户明确引用了某条消息（可转发正文）。归因失败时不得发当前会话，
 	// 须进待选让用户选目标（见 dispatchConsole）。
 	quoted := m.Ref != nil && isForwardableText(text)
 	if isForwardableText(text) && b.QueuedFiles() > 0 {
 		text = b.queuedPrefix() + text
-		replies = b.dispatchConsole(ctx, text, quotedChatID, quotedSession, quoted)
+		replies = b.dispatchConsole(ctx, text, quotedChatID, quotedSession, refText, quoted)
 		// 合并成功的三种形态：确定性直投（无回复）、管理者/反问续跑接管
 		// （dispatchConsole 已消费队列）、路由决策已发送（Sent 回执）。
 		// 任一成立都不再补「附件待转交」回执，避免刚转交又提示仍在队列。
@@ -580,7 +603,7 @@ func (b *Bridge) HandleInboundMsg(ctx context.Context, m InboundMsg) {
 		}
 		// 转发失败/待选/反问（有回复但未发送）：队列保留，回执照发。
 	} else if trimmed != "" {
-		replies = b.dispatchConsole(ctx, text, quotedChatID, quotedSession, quoted)
+		replies = b.dispatchConsole(ctx, text, quotedChatID, quotedSession, refText, quoted)
 		if len(replies) == 0 {
 			// 命令层无回复 = 文本已成功转发给当前会话（agent 稍后回复）。
 			// 微信侧补一条已接收确认，与桌面端 AgentHub 的 ack 卡片同一文案语义
@@ -640,7 +663,7 @@ func (b *Bridge) HandleInboundMsg(ctx context.Context, m InboundMsg) {
 // 待选并附一条说明原因的回执，让用户自己指目标。
 //
 // 门禁关闭（AgentHub 总开关 off）时整条智能链路不参与，保持旧直投语义。
-func (b *Bridge) dispatchConsole(ctx context.Context, text, quotedChatID, sessionHint string, quoted bool) []hub.Reply {
+func (b *Bridge) dispatchConsole(ctx context.Context, text, quotedChatID, sessionHint, quote string, quoted bool) []hub.Reply {
 	// 引用与待选分支不进路由：反问链被打断，轮次清零（防悬挂）。
 	if quotedChatID != "" || sessionHint != "" {
 		b.setRouteRound(0)
@@ -650,10 +673,22 @@ func (b *Bridge) dispatchConsole(ctx context.Context, text, quotedChatID, sessio
 		}
 	}
 	if quoted {
-		// 引用在场但归因失败：纪律是转待选让用户指目标，绝不交路由器猜
-		//（2026-12-06 乱投递事故的教训写进日志，便于下次直接定位分支）。
+		// 引用在场但归因失败：先交管理者循环并携带被引用文本（引用是最强
+		// 目标信号，语境归属常比人工待选更准）；接管失败/未装配才转待选，
+		// 绝不回落发「当前会话」，也绝不按关键词自动直投（2026-12-06 事故）。
 		b.setRouteRound(0)
-		log.Printf("[weixin] 引用未归因，转待选（不进智能路由）")
+		if qr := b.quotedRouterFn(); qr != nil && b.routeGateAllows() {
+			log.Printf("[weixin] 引用未归因，交管理者循环（带引用语境）")
+			out, handled := qr(ctx, text, quote)
+			if handled && len(out.Replies) > 0 {
+				if b.QueuedFiles() > 0 {
+					b.clearQueue()
+				}
+				return b.managerReplies(out)
+			}
+			return b.degradeToPick(text, out.FailureKey)
+		}
+		log.Printf("[weixin] 引用未归因，转待选（管理者循环未装配）")
 		replies, _ := b.console.PickTarget(text)
 		return replies
 	}

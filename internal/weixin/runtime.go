@@ -72,6 +72,11 @@ type AskResumer func(ctx context.Context, input string) (ManagerOutcome, bool)
 // 回落 InputRouter 路径。
 type ManagerRouter func(ctx context.Context, input string) (ManagerOutcome, bool)
 
+// QuotedRouter 是「带引用语境」的管理者循环钩子：入站消息带引用但归因未
+// 命中时调用（quote 为被引用消息文本）。管理者 system 据此注入引用优先
+// 硬规则与【本轮引用】语境段，把目标归属交给模型而非直接人工待选。
+type QuotedRouter func(ctx context.Context, input, quote string) (ManagerOutcome, bool)
+
 // RouteGate 是智能链路的启用门禁（desktop 注入，实时读 AgentHub 总开关）。
 // false 表示"未启用智能路由"：自由文本按旧语义直投当前会话，不拦截、不
 // 进待选。智能链路一旦启用（true），任何失败都必须转待选（不再猜目标）。
@@ -101,6 +106,9 @@ type Runtime struct {
 	router InputRouter
 	// managerRouter 由 desktop 注入：管理者循环路由（优先于 router，装配到 bridge）。
 	managerRouter ManagerRouter
+	// quotedRouter 由 desktop 注入：带引用语境的管理者循环（引用未归因时
+	// 装配到 bridge）。
+	quotedRouter QuotedRouter
 	// askResumer 由 desktop 注入：挂起反问显式续跑（装配到 bridge）。
 	askResumer AskResumer
 	// askPending 由 desktop 注入：实时报告管理者循环是否有未过期挂起反问
@@ -249,6 +257,18 @@ func (r *Runtime) SetManagerRouter(fn ManagerRouter) {
 	}
 }
 
+// SetQuotedRouter 装配带引用语境管理者钩子：转发给已存在的 bridge 并记录，
+// Configure 创建新 bridge（重绑）时再次注入。
+func (r *Runtime) SetQuotedRouter(fn QuotedRouter) {
+	r.mu.Lock()
+	r.quotedRouter = fn
+	bridge := r.bridge
+	r.mu.Unlock()
+	if bridge != nil {
+		bridge.SetQuotedRouter(fn)
+	}
+}
+
 // SetAskResumer 装配挂起反问显式续跑钩子：转发给已存在的 bridge 并记录，
 // Configure 创建新 bridge（重绑）时再次注入。
 func (r *Runtime) SetAskResumer(fn AskResumer) {
@@ -379,6 +399,9 @@ func (r *Runtime) Configure(token, wxid string) {
 	}
 	if r.managerRouter != nil {
 		r.bridge.SetManagerRouter(r.managerRouter)
+	}
+	if r.quotedRouter != nil {
+		r.bridge.SetQuotedRouter(r.quotedRouter)
 	}
 	if r.askResumer != nil {
 		r.bridge.SetAskResumer(r.askResumer)
