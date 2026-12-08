@@ -58,6 +58,8 @@ func (a *App) startWeixin() {
 	// 改配置即时生效；Configure 重绑时 Runtime 会再次注入到新 bridge。
 	r.SetRouter(a.weixinInputRouter())
 	r.SetManagerRouter(a.weixinManagerRouter())
+	// 引用未归因时带引用语境交管理者循环（引用优先硬规则）。
+	r.SetQuotedRouter(a.weixinQuotedRouter())
 	// 挂起反问：附件合并回答走显式 Resume（短输入门槛会被附件说明行突破），
 	// askPending 让桥层在合并分支决策时知道「当前是在回答反问」。
 	r.SetAskResumer(a.weixinAskResumer())
@@ -228,7 +230,7 @@ func (a *App) weixinManagerRouter() weixin.ManagerRouter {
 		if !a.snapshot().Config.AgentHub.EnabledOn() {
 			return weixin.ManagerOutcome{}, false
 		}
-		res, err := a.runWXManager(ctx, input, false)
+		res, err := a.runWXManager(ctx, input, "", false)
 		if err != nil {
 			// 挂起态归 agentapi 所有：瞬时错误（如 ErrLLMNotReady）保留挂起，
 			// 用户重试会自动续跑；desktop 无需也不得清理。
@@ -247,6 +249,26 @@ func (a *App) weixinManagerRouter() weixin.ManagerRouter {
 	}
 }
 
+// weixinQuotedRouter 返回「带引用语境」的管理者循环闭包：微信引用未归因时
+// 桥层调用（quote=被引用消息文本）。与 managerRouter 同门禁、同错误回落；
+// 区别仅在把 quote 注入 RunOpts.Quote（agentapi 侧据此加引用优先硬规则）。
+func (a *App) weixinQuotedRouter() weixin.QuotedRouter {
+	return func(ctx context.Context, input, quote string) (weixin.ManagerOutcome, bool) {
+		if !a.snapshot().Config.AgentHub.EnabledOn() {
+			return weixin.ManagerOutcome{}, false
+		}
+		res, err := a.runWXManager(ctx, input, quote, false)
+		if err != nil {
+			return weixin.ManagerOutcome{FailureKey: wxManagerFailureKey(err)}, false
+		}
+		return weixin.ManagerOutcome{
+			Replies:     res.Replies,
+			Suspended:   res.Suspended,
+			Attribution: res.TaskTitle,
+		}, true
+	}
+}
+
 // weixinAskResumer 返回挂起反问显式续跑闭包：带附件说明行的回答会超过
 // agentapi 的短输入门槛（Run 会判为新需求），必须用 Resume 才能续进原任务。
 // Resume 无挂起（判定后过期）时 runWXResume 回落 Run 新开循环。
@@ -255,7 +277,7 @@ func (a *App) weixinAskResumer() weixin.AskResumer {
 		if !a.snapshot().Config.AgentHub.EnabledOn() {
 			return weixin.ManagerOutcome{}, false
 		}
-		res, err := a.runWXManager(ctx, input, true)
+		res, err := a.runWXManager(ctx, input, "", true)
 		if err != nil {
 			return weixin.ManagerOutcome{FailureKey: wxManagerFailureKey(err)}, false
 		}
@@ -276,12 +298,14 @@ func (a *App) weixinAskPending() func() bool {
 // runWXManager 执行一次微信管理者循环（Run 或显式 Resume），并负责中途进度
 // 推送（单轮最多一次）：循环开始计时，超过阈值且尚未推送过才推一条
 // 「仍在处理」，经 bridge 出站 worker 异步投递。传的是循环轮次（LoopProgress
-// 无累计工具步数字段，文案即「第 N 轮」语义）。
-func (a *App) runWXManager(ctx context.Context, input string, resume bool) (agentapi.RunResult, error) {
+// 无累计工具步数字段，文案即「第 N 轮」语义）。quote 非空时注入【本轮引用】
+// 语境（引用优先硬规则见 agentapi buildManagerSystem）。
+func (a *App) runWXManager(ctx context.Context, input, quote string, resume bool) (agentapi.RunResult, error) {
 	start := time.Now()
 	progressed, pushed := 0, false
 	opts := agentapi.RunOpts{
 		Channel: "wechat",
+		Quote:   quote,
 		Progress: func(p agentapi.LoopProgress) {
 			progressed = p.Round
 			if !pushed && time.Since(start) >= managerProgressInterval {
