@@ -4,12 +4,16 @@ on:
   push:
     tags:
       - "v*"
+      # 兜底触发：发布机跨境带宽不足时，用 runner 带宽把已发布的 Windows 包补传 GitCode。
+      - "syncwin-v*"
 
 permissions:
   contents: write
 
 jobs:
   desktop:
+    # 仅正式版本 tag 触发构建；syncwin-* 只走末尾的 sync-windows job。
+    if: startsWith(github.ref, 'refs/tags/v')
     strategy:
       fail-fast: false
       matrix:
@@ -129,6 +133,7 @@ jobs:
             dist/SHA256SUMS
 
   publish:
+    if: startsWith(github.ref, 'refs/tags/v')
     needs: desktop
     runs-on: ubuntu-latest
     steps:
@@ -181,3 +186,35 @@ jobs:
           GITCODE_REPO: kshell
           TAG: ${{ github.ref_name }}
         run: go run ./cmd/syncgitcode -dir dist/gitcode -tag "$TAG"
+
+  sync-windows:
+    # 发布兜底：Windows 包原设计由发布机本地下载后补传 GitCode；发布机跨境带宽不足时，
+    # 用 runner 的同机房带宽下载 GitHub 上已发布的既有产物并上传，不重新构建、不重新打包。
+    # 用法：git tag syncwin-v0.1.37 && git push origin syncwin-v0.1.37
+    if: startsWith(github.ref, 'refs/tags/syncwin-v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Download Windows asset from GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME#syncwin-}"
+          mkdir -p dist/gitcode
+          gh release download "$TAG" --pattern 'kshell-desktop-windows-amd64.zip' -D dist/gitcode
+          ls -la dist/gitcode
+          sha256sum dist/gitcode/*
+      - name: Sync to GitCode
+        env:
+          GITCODE_TOKEN: ${{ secrets.GITCODE_TOKEN }}
+          GITCODE_OWNER: abraveheart2023
+          GITCODE_REPO: kshell
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME#syncwin-}"
+          go run ./cmd/syncgitcode -dir dist/gitcode -tag "$TAG"
