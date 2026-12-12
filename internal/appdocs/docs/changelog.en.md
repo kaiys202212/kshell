@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.1.37 (2026-12-07)
+## v0.1.37 (2026-12-12)
 
 - Long WeChat replies no longer flood the chat: when a final AgentHub reply exceeds the length limit it is sent as one summary plus the original text as a Markdown attachment; slow summaries are retried once, and if that still fails the text is truncated with a note that the original is attached. Intermediate progress messages are still split as before.
 - AgentHub can page through a project's past sessions: messages are read page by page with the newest kept first, and switching projects no longer loads everything at once.
@@ -11,6 +11,7 @@
 - Editor syntax highlighting now covers 41 languages, so newly added languages are no longer left unhighlighted.
 - Clicking a file in the Git panel's diff tab locates it in the file tree (working tree/staged), including paths that contain spaces.
 - Short WeChat answers no longer take a direct-delivery shortcut; the manager decides which session they belong to, avoiding wrong-session answers.
+- When you reply to a WeChat message that cannot be traced to a specific session, the quoted content is now handed to the manager together with your reply, so it no longer answers the wrong session by losing the quote context.
 
 ## v0.1.36 (2026-12-04)
 
