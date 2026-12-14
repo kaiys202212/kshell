@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/yangk/kshell/internal/appearance"
@@ -181,36 +182,99 @@ func ParseOpencodeSessionsJSON(raw []byte, dbPath string) ([]Session, error) {
 	return parseOpencodeSessions(raw, dbPath)
 }
 
+// opencodeEnumCacheEntry 是 opencode 枚举结果的进程内缓存。库文件（含 WAL）没变
+// 时直接复用，避免每次扫描都拉一个 node 去跑 5s 级 SQL；opencode 写入后
+// mtime/size 变化会自动失效。
+type opencodeEnumCacheEntry struct {
+	bin         string
+	fingerprint string
+	sessions    []Session
+}
+
+var (
+	opencodeEnumMu    sync.Mutex
+	opencodeEnumCache opencodeEnumCacheEntry
+)
+
+// opencodeDBFingerprint 取 db + wal 的 mtime/size 指纹；db 不存在时 ok=false
+// （测试/未安装场景不启用缓存，保证每次都走真实查询路径）。
+func opencodeDBFingerprint(dbPath string) (string, bool) {
+	st, err := os.Stat(dbPath)
+	if err != nil || st.IsDir() {
+		return "", false
+	}
+	fp := fmt.Sprintf("%s|%d|%d", dbPath, st.ModTime().UnixNano(), st.Size())
+	if wi, err := os.Stat(dbPath + "-wal"); err == nil && !wi.IsDir() {
+		fp += fmt.Sprintf("|%d|%d", wi.ModTime().UnixNano(), wi.Size())
+	}
+	return fp, true
+}
+
+// resetOpencodeEnumCache 清空缓存（测试用；生产无需调用）。
+func resetOpencodeEnumCache() {
+	opencodeEnumMu.Lock()
+	opencodeEnumCache = opencodeEnumCacheEntry{}
+	opencodeEnumMu.Unlock()
+}
+
 // EnumerateSessions 查询 opencode 的 SQLite 会话表。
 // bin 为空（只检测到配置目录、CLI 不在 PATH）时静默跳过：这不算扫描失败。
 func (Opencode) EnumerateSessions(home, bin string) ([]Session, error) {
 	if strings.TrimSpace(bin) == "" {
 		return nil, nil
 	}
+	dbPath := opencodeDBPath(home)
+	fp, cacheable := opencodeDBFingerprint(dbPath)
+	if cacheable {
+		opencodeEnumMu.Lock()
+		if e := opencodeEnumCache; e.fingerprint == fp && e.bin == bin {
+			out := append([]Session(nil), e.sessions...)
+			opencodeEnumMu.Unlock()
+			return out, nil
+		}
+		opencodeEnumMu.Unlock()
+	}
 	raw, err := runOpencodeQuery(bin, opencodeSessionsSQL)
 	if err != nil {
+		// 超时说明库大概率本就查询不过来，再跑 legacy SQL 只会让 node 多活
+		// 一轮；直接上抛，交给扫描按失败处理。
+		if errors.Is(err, context.DeadlineExceeded) {
+			return nil, err
+		}
 		// 新列在老版本 db 上可能报结构错误：降级到 legacy SQL 保住枚举能力。
 		raw, err = runOpencodeQuery(bin, legacyOpencodeSessionsSQL)
 		if err != nil {
 			return nil, err
 		}
 	}
-	return parseOpencodeSessions(raw, opencodeDBPath(home))
+	sessions, err := parseOpencodeSessions(raw, dbPath)
+	if err != nil {
+		return nil, err
+	}
+	if cacheable {
+		opencodeEnumMu.Lock()
+		opencodeEnumCache = opencodeEnumCacheEntry{
+			bin:         bin,
+			fingerprint: fp,
+			sessions:    append([]Session(nil), sessions...),
+		}
+		opencodeEnumMu.Unlock()
+	}
+	return sessions, nil
 }
 
 // runOpencodeQuery 执行查询并返回 stdout（抽成变量便于测试注入）。
 var runOpencodeQuery = func(bin, query string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), opencodeQueryTimeout)
-	defer cancel()
-
-	// 走统一入口：Windows 上 .cmd 需要 %COMSPEC% /S /C 包装，
-	// 否则 `C:\Program Files\...\opencode.cmd` 会被截成 `C:\Program`。
-	cmd := executil.NewCLICommand(ctx, bin, []string{"db", query, "--format", "json"})
-	out, err := cmd.Output()
+	// 统一树杀入口：opencode 是 npm .cmd → cmd.exe → node，超时必须连 node
+	// 一起清掉；exec.CommandContext 只杀 cmd.exe 会留下孤儿 node。
+	out, stderr, err := executil.RunCLI(bin, []string{"db", query, "--format", "json"}, opencodeQueryTimeout)
 	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return nil, fmt.Errorf("opencode db 查询超时（%s）: %w", opencodeQueryTimeout, err)
+		}
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) {
-			detail := strings.TrimSpace(string(exitErr.Stderr))
+			detail := strings.TrimSpace(string(stderr))
 			if idx := strings.IndexByte(detail, '\n'); idx >= 0 {
 				detail = detail[:idx]
 			}

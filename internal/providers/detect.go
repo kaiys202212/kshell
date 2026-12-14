@@ -1,7 +1,6 @@
 package providers
 
 import (
-	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -172,13 +171,9 @@ func ProbeVersion(bin string, args ...string) string {
 		return "unknown"
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), versionProbeTimeout)
-	defer cancel()
-
 	full := append(append([]string(nil), args...), "--version")
-	// 走统一入口：含空格 .cmd + 需引号的入口参数（如 node 主脚本路径）不会截断。
-	cmd := executil.NewCLICommand(ctx, bin, full)
-	out, err := cmd.Output()
+	// 统一树杀入口：.cmd → node 的超时若只杀 cmd.exe 会留下孤儿 node。
+	out, _, err := executil.RunCLI(bin, full, versionProbeTimeout)
 	if err != nil {
 		return "unknown"
 	}

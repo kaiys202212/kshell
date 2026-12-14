@@ -1,7 +1,6 @@
 package providers
 
 import (
-	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -76,11 +75,8 @@ func traeLoginStatus() (string, error) {
 	if len(bins) == 0 {
 		return "", errNoTraeBin
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), traeAuthTimeout)
-	defer cancel()
-	cmd := executil.NewCLICommand(ctx, bins[0], []string{"login", "status"})
-	out, err := cmd.CombinedOutput()
-	return string(out), err
+	out, errOut, err := executil.RunCLI(bins[0], []string{"login", "status"}, traeAuthTimeout)
+	return string(out) + string(errOut), err
 }
 
 func (Trae) ID() string          { return traeID }

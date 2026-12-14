@@ -1,8 +1,10 @@
 package providers
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -265,6 +267,24 @@ func TestOpencodeEnumerateFallsBackToLegacySQL(t *testing.T) {
 	}
 	if len(sessions) != 1 || sessions[0].ToolID != "opencode" {
 		t.Fatalf("sessions = %+v", sessions)
+	}
+}
+
+func TestOpencodeEnumerateTimeoutSkipsLegacy(t *testing.T) {
+	orig := runOpencodeQuery
+	defer func() { runOpencodeQuery = orig }()
+
+	calls := 0
+	runOpencodeQuery = func(bin, query string) ([]byte, error) {
+		calls++
+		return nil, fmt.Errorf("opencode db 查询超时: %w", context.DeadlineExceeded)
+	}
+
+	if _, err := (Opencode{}).EnumerateSessions("/home/me", "opencode"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want DeadlineExceeded", err)
+	}
+	if calls != 1 {
+		t.Fatalf("超时后不应再降级重试，calls = %d", calls)
 	}
 }
 
