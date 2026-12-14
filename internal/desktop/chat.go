@@ -253,11 +253,32 @@ func (a *App) emitChatOut(name string, data ...any) {
 	if len(data) == 1 {
 		if m, ok := data[0].(map[string]any); ok {
 			if id, ok := m["id"].(string); ok {
-				m["id"] = a.originalChatID(id)
+				id = a.originalChatID(id)
+				m["id"] = id
+				switch name {
+				case "chat:update":
+					if u, ok := m["update"].(chat.Update); ok {
+						a.chatBatcher().push(id, u)
+						return
+					}
+				case "chat:exit":
+					// 先把在途文本刷给前端，再推退出终态，避免最后几个分片迟到。
+					a.chatBatcher().flush(id)
+				}
 			}
 		}
 	}
 	a.Emit(name, data...)
+}
+
+// chatBatcher 懒创建出站合批器：emit 只走底层 Emit，避免递归经过本函数。
+func (a *App) chatBatcher() *chatUpdateBatcher {
+	a.chatUpdatesOnce.Do(func() {
+		a.chatUpdates = newChatUpdateBatcher(chatUpdateBatchInterval, func(id string, u chat.Update) {
+			a.Emit("chat:update", map[string]any{"id": id, "update": u})
+		})
+	})
+	return a.chatUpdates
 }
 
 // OpenedSession 是统一打开结果：Kind 为 "chat" 或 "terminal"。
@@ -1274,6 +1295,7 @@ func (a *App) CloseChat(id string) error {
 		return errNotReady
 	}
 	resolved, _ := a.resolveChatID(id)
+	a.chatBatcher().drop(a.originalChatID(resolved))
 	err := m.Close(resolved)
 	if store := a.snapshot().HubStore; store != nil {
 		store.ClearQueuedByChat(a.originalChatID(resolved))

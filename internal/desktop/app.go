@@ -234,6 +234,11 @@ type App struct {
 	// 前端页签仍持旧 ID，投递入口经别名解析继续无感投递。mu 保护。
 	chatAliases map[string]string
 
+	// chatUpdates 是 chat:update 的出站合批器（懒创建）：token 级流式分片
+	// 合并后再过 Wails IPC，避免前端主线程被逐片事件淹没。
+	chatUpdatesOnce sync.Once
+	chatUpdates     *chatUpdateBatcher
+
 	// wx 是微信桥运行时（startWeixin 装配；nil = 未启用微信桥）。mu 保护。
 	wx *weixin.Runtime
 	// hubConsole 是桌面端 AgentHub 命令层（HubCommand 惰性创建）。mu 保护。
@@ -736,6 +741,7 @@ var runShutdownCleanup = func(a *App) {
 	if m := a.snapshot().Terminals; m != nil {
 		m.CloseAll()
 	}
+	a.chatBatcher().dispose()
 	if m := a.snapshot().Chats; m != nil {
 		m.CloseAllConcurrent()
 	}
