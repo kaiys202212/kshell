@@ -187,6 +187,10 @@ interface AppState {
   chats: ChatInfo[];
   upsertChat(info: ChatInfo): void;
   removeChat(id: string): void;
+  // 已关闭聊天的墓碑：关闭后迟到的 chat:update / 历史回包不得重建时间线状态。
+  // 会话 ID 进程内单调唯一，墓碑保留到下次 upsert 同 ID（正常不会发生）。
+  chatClosed: Record<string, true>;
+  isChatClosed(id: string): boolean;
   markChatExited(id: string, exitCode: number, error: string): void;
   setChats(list: ChatInfo[]): void;
   // 后端权威状态推送（chat:status）：只改 Status，未知 ID 忽略，exited 为终态。
@@ -357,7 +361,7 @@ export function dedupeTabs(
 
 export const useAppStore = create<AppState>()(
   persist(
-    (set) => ({
+    (set, get) => ({
       workspaces: [],
       scanState: 'idle',
       setWorkspaces: (list) => set({ workspaces: list }),
@@ -483,19 +487,23 @@ export const useAppStore = create<AppState>()(
         }),
 
       chats: [],
+      chatClosed: {},
+      isChatClosed: (id) => !!get().chatClosed[id],
       upsertChat: (info) =>
         set((s) => {
           const idx = s.chats.findIndex((c) => c.ID === info.ID);
+          const closed = s.chatClosed[info.ID] ? omitKey(s.chatClosed, info.ID) : s.chatClosed;
           if (idx < 0) {
-            return { chats: [...s.chats, info] };
+            return { chats: [...s.chats, info], chatClosed: closed };
           }
           const chats = s.chats.slice();
           chats[idx] = info;
-          return { chats };
+          return { chats, chatClosed: closed };
         }),
       removeChat: (id) =>
         set((s) => ({
           chats: s.chats.filter((c) => c.ID !== id),
+          chatClosed: { ...s.chatClosed, [id]: true },
           chatItems: omitKey(s.chatItems, id),
           chatSeq: omitKey(s.chatSeq, id),
           chatStatusSeq: omitKey(s.chatStatusSeq, id),
@@ -540,6 +548,8 @@ export const useAppStore = create<AppState>()(
       chatSeq: {},
       applyChat: (id, u) =>
         set((s) => {
+          // 关闭后迟到的节流 flush/事件不得重建孤儿时间线状态。
+          if (s.chatClosed[id]) return {};
           const last = s.chatSeq[id] ?? 0;
           if (u.Seq <= last) return {};
           const items = applyChatUpdate(s.chatItems[id] ?? [], u);
@@ -580,19 +590,22 @@ export const useAppStore = create<AppState>()(
           };
         }),
       setChatItems: (id, items) =>
-        set((s) => ({
-          chatItems: { ...s.chatItems, [id]: items },
-          chatSeq: {
-            ...s.chatSeq,
-            // 取真实最大值（upsert 可能把高 Seq 放到非末尾）；空数组重置为 0。
-            // 非空落位只升不降：历史回放落位前若有实时更新抢先抬高过 Seq（种子窗口竞态），
-            // 回退会让随后补放的旧轮 turn_done 越过门控把 running 打回 ready。
-            [id]: Math.max(
-              items.length > 0 ? (s.chatSeq[id] ?? 0) : 0,
-              items.length > 0 ? Math.max(...items.map((it) => it.seq)) : 0,
-            ),
-          },
-        })),
+        set((s) => {
+          if (s.chatClosed[id]) return {};
+          return {
+            chatItems: { ...s.chatItems, [id]: items },
+            chatSeq: {
+              ...s.chatSeq,
+              // 取真实最大值（upsert 可能把高 Seq 放到非末尾）；空数组重置为 0。
+              // 非空落位只升不降：历史回放落位前若有实时更新抢先抬高过 Seq（种子窗口竞态），
+              // 回退会让随后补放的旧轮 turn_done 越过门控把 running 打回 ready。
+              [id]: Math.max(
+                items.length > 0 ? (s.chatSeq[id] ?? 0) : 0,
+                items.length > 0 ? Math.max(...items.map((it) => it.seq)) : 0,
+              ),
+            },
+          };
+        }),
       removeChatState: (id) =>
         set((s) => ({
           chatItems: omitKey(s.chatItems, id),

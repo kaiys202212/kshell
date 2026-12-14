@@ -1,6 +1,6 @@
 // 中心区 ACP 聊天页签：时间线 + 输入区 + 权限弹窗。常挂载、由父级 hidden 切换。
 // 模型下拉 / 技能补全 / 附件（粘贴、拖拽、选择按钮）在本组件内实现。
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { useTranslation } from 'react-i18next';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -55,6 +55,12 @@ interface Props {
 
 // 模块级稳定空数组：无消息时避免每次渲染返回新引用，防止自动滚动 effect 空转
 const EMPTY_ITEMS: TimelineItem[] = [];
+
+// 屏外条目的布局/绘制可被浏览器跳过：长会话不裁剪数据，但 DOM 渲染成本不随条数线性上涨。
+const timelineItemStyle: CSSProperties = {
+  contentVisibility: 'auto',
+  containIntrinsicSize: '1px 200px',
+};
 const EMPTY_COMMANDS: { Name: string; Description?: string; InputHint?: string }[] = [];
 // 队列空时的稳定引用（同上，避免 store 订阅在空态反复触发重渲染）
 const EMPTY_QUEUE: ChatQueuedMessage[] = [];
@@ -208,7 +214,7 @@ const ChatTimeline = memo(function ChatTimeline({ items, workspace, onResume, on
       {items.map((it) => {
         if (it.type === 'user' || it.type === 'assistant') {
           return (
-            <div key={it.key} className={cn('mb-3', it.type === 'user' ? 'text-right' : '')}>
+            <div key={it.key} style={timelineItemStyle} className={cn('mb-3', it.type === 'user' ? 'text-right' : '')}>
               {/* wrapper 用 text-right 让气泡靠右；气泡本体 text-left 保证文字左对齐 */}
               <div className={cn('selectable inline-block max-w-[85%] break-words overflow-hidden rounded-md px-3 py-1.5 text-left text-sm [&_pre]:whitespace-pre-wrap',
                 it.type === 'user' ? 'bg-primary text-primary-foreground' : 'bg-muted')}>
@@ -230,7 +236,7 @@ const ChatTimeline = memo(function ChatTimeline({ items, workspace, onResume, on
         }
         if (it.type === 'thought') {
           return (
-            <details key={it.key} className="mb-3 text-xs text-muted-foreground">
+            <details key={it.key} style={timelineItemStyle} className="mb-3 text-xs text-muted-foreground">
               <summary className="cursor-pointer select-none italic">{t('ui.chat.thought')}</summary>
               <div className="selectable mt-1 whitespace-pre-wrap break-words rounded border border-border px-2 py-1 italic">
                 {decodePercentText(it.text ?? '')}
@@ -241,7 +247,7 @@ const ChatTimeline = memo(function ChatTimeline({ items, workspace, onResume, on
         if (it.type === 'tool' && it.tool) {
           const content = toolContentText(it.tool);
           return (
-            <div key={it.key} className="mb-2 rounded border border-border px-2 py-1 text-xs">
+            <div key={it.key} style={timelineItemStyle} className="mb-2 rounded border border-border px-2 py-1 text-xs">
               <span className="font-medium">{it.tool.Title || it.tool.Name || t('ui.chat.tool_fallback')}</span>
               <span className="ml-2 text-muted-foreground">{it.tool.Kind}{it.tool.Status ? ` · ${it.tool.Status}` : ''}</span>
               {content && (
@@ -254,14 +260,14 @@ const ChatTimeline = memo(function ChatTimeline({ items, workspace, onResume, on
         }
         if (it.type === 'plan') {
           return (
-            <ul key={it.key} className="selectable mb-2 list-disc break-words pl-5 text-xs text-muted-foreground">
+            <ul key={it.key} style={timelineItemStyle} className="selectable mb-2 list-disc break-words pl-5 text-xs text-muted-foreground">
               {(it.plan ?? []).map((e, i) => <li key={i}>{e.Content}</li>)}
             </ul>
           );
         }
         if (it.type === 'error') {
           return (
-            <div key={it.key} className="selectable mb-2 break-words text-xs text-destructive">
+            <div key={it.key} style={timelineItemStyle} className="selectable mb-2 break-words text-xs text-destructive">
               {t('ui.chat.error_prefix', { text: translateBackend(it.text ?? '') })}
             </div>
           );
@@ -275,6 +281,7 @@ const ChatTimeline = memo(function ChatTimeline({ items, workspace, onResume, on
           return (
             <div
               key={it.key}
+              style={timelineItemStyle}
               data-testid="chat-turn-stopped"
               className="selectable mb-2 break-words text-xs text-muted-foreground"
             >
@@ -309,7 +316,9 @@ const ChatTimeline = memo(function ChatTimeline({ items, workspace, onResume, on
 export default function ChatView({ chat, active, onRevealInTree }: Props) {
   const { t } = useTranslation();
   const id = chat.ID;
-  const items = useAppStore((s) => s.chatItems[id]) ?? EMPTY_ITEMS;
+  // 未激活页签不订阅时间线：流式分片照常进 store，但隐藏聊天不再重复跑
+  // Markdown/DOM 渲染；切回激活时选择器重新取最新值，不丢数据。
+  const items = useAppStore((s) => (active ? s.chatItems[id] : EMPTY_ITEMS)) ?? EMPTY_ITEMS;
   const permission = useAppStore((s) => s.chatPermissions[id]) ?? null;
   const models = useAppStore((s) => s.chatModels[id]) ?? null;
   const configs = useAppStore((s) => s.chatConfigs[id]) ?? null;

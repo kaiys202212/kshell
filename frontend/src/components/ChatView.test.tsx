@@ -66,6 +66,18 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('ChatView', () => {
+  it('未激活时不渲染时间线，激活后展示最新内容', () => {
+    useAppStore.setState({
+      chatItems: { c1: [{ key: 'a', type: 'assistant', text: '隐藏文本', seq: 1 }] },
+      chatSeq: { c1: 1 },
+    });
+    const { rerender } = render(<ChatView chat={CHAT} active={false} />);
+    expect(screen.queryByText('隐藏文本')).not.toBeInTheDocument();
+
+    rerender(<ChatView chat={CHAT} active />);
+    expect(screen.getByText('隐藏文本')).toBeInTheDocument();
+  });
+
   it('输入并发送调用 sendChatPromptDirect', () => {
     render(<ChatView chat={CHAT} active />);
     const box = screen.getByPlaceholderText(tt('ui.chat.input_placeholder'));

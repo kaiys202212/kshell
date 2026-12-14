@@ -1,7 +1,7 @@
 // store 增量测试：notify/dismissToast 轻量提示队列、
 // openTabs/activeTabId 经 persist 中间件落 localStorage（kshell-tabs）。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ChatInfo, TerminalInfo } from '../lib/api';
+import type { ChatInfo, ChatUpdate, TerminalInfo } from '../lib/api';
 import { SETTINGS_TAB_ID, LAYOUT_CENTER_DEFAULT, dedupeTabs, useAppStore } from './store';
 
 beforeEach(() => {
@@ -23,6 +23,10 @@ beforeEach(() => {
     unreachableWorkspaces: {},
     lastAgentId: null,
     selectedProject: null,
+    chats: [],
+    chatItems: {},
+    chatSeq: {},
+    chatClosed: {},
   });
 });
 
@@ -1018,5 +1022,32 @@ describe('chat config 与 elicitation 状态', () => {
     useAppStore.getState().removeChat('c1');
     expect(useAppStore.getState().chatConfigs.c1).toBeUndefined();
     expect(useAppStore.getState().chatElicitations.c1).toBeUndefined();
+  });
+
+  it('removeChat 后迟到的 update / 历史落位不得重建时间线', () => {
+    useAppStore.setState({ chats: [chat], chatItems: {}, chatSeq: {}, chatClosed: {} });
+    useAppStore.getState().removeChat('c1');
+
+    useAppStore.getState().applyChat('c1', {
+      Seq: 1,
+      Type: 'assistant',
+      Text: '迟到的分片',
+    } as ChatUpdate);
+    useAppStore.getState().setChatItems('c1', [
+      { key: 'a', type: 'assistant', text: '历史回包', seq: 1 },
+    ]);
+
+    expect(useAppStore.getState().chatItems.c1).toBeUndefined();
+    expect(useAppStore.getState().chatSeq.c1).toBeUndefined();
+    expect(useAppStore.getState().isChatClosed('c1')).toBe(true);
+  });
+
+  it('upsertChat 清除关闭墓碑，允许同 ID 重新落位', () => {
+    useAppStore.setState({ chats: [], chatItems: {}, chatSeq: {}, chatClosed: {} });
+    useAppStore.getState().removeChat('c1');
+    expect(useAppStore.getState().isChatClosed('c1')).toBe(true);
+
+    useAppStore.getState().upsertChat(chat);
+    expect(useAppStore.getState().isChatClosed('c1')).toBe(false);
   });
 });

@@ -213,6 +213,8 @@ function App() {
     throttleDropRef.current = throttle.drop;
     const pendingRebuild = new Map<string, ChatUpdate[]>();
     const offU = onChatUpdate(({ id, update }) => {
+      // 已关闭页签不再接收迟到分片：否则节流缓冲/历史回包会把 chatItems 重建出来。
+      if (useAppStore.getState().isChatClosed(id)) return;
       // 一轮结束（含取消/停止/AgentHub/微信中止）或报错后，agent 不会再等这张
       // 表单；不清掉的话弹窗会挂在已结束的轮次上且无法再被应答。
       if (update.Type === 'turn_done' || update.Type === 'error') {
@@ -237,6 +239,7 @@ function App() {
     );
     const offX = onChatExit(({ id, exitCode, error }) => {
       throttle.drop(id); // 会话已退出：丢弃在途缓冲，避免迟到分片污染终态时间线
+      if (useAppStore.getState().isChatClosed(id)) return;
       const { markChatExited, setChatPermission, setChatElicitation, notify, clearChatQueue } = useAppStore.getState();
       clearChatQueue(id); // 本地排队消息随会话消亡：进程已退出，发出也偏离用户意图
       markChatExited(id, exitCode, error);
@@ -300,6 +303,7 @@ function App() {
     // 镜像行的常规 upsert 仍由下方 meta 订阅负责（剥掉 Rebuilt 瞬时标记）。
     const offM = onChatMeta((info) => {
       if (!info.Rebuilt) return;
+      if (useAppStore.getState().isChatClosed(info.ID)) return;
       const buf: ChatUpdate[] = [];
       pendingRebuild.set(info.ID, buf);
       useAppStore.getState().setChatItems(info.ID, []);
