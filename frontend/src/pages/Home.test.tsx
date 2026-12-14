@@ -599,14 +599,14 @@ describe('Home', () => {
     render(<Home />);
     await screen.findByTitle('D:\\p01');
 
-    expect(screen.getAllByTestId('ws-name')).toHaveLength(9);
+    await waitFor(() => expect(screen.getAllByTestId('ws-name')).toHaveLength(9));
     expect(screen.getByText(tt('ui.home.page_indicator').replace('{{page}}', '1').replace('{{total}}', '2')));
 
     fireEvent.click(screen.getByRole('button', { name: tt('ui.home.page_next') }));
 
-    expect(screen.getByTitle('D:\\p10')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTitle('D:\\p10')).toBeInTheDocument());
     expect(screen.queryByTitle('D:\\p01')).toBeNull();
-    expect(screen.getAllByTestId('ws-name')).toHaveLength(3); // 第 2 页只剩 3 张
+    await waitFor(() => expect(screen.getAllByTestId('ws-name')).toHaveLength(3)); // 第 2 页只剩 3 张
     expect(screen.getByText(tt('ui.home.page_indicator').replace('{{page}}', '2').replace('{{total}}', '2')));
   });
 
