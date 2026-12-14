@@ -320,9 +320,12 @@ export default function ChatView({ chat, active, onRevealInTree }: Props) {
   // Markdown/DOM 渲染。保留最后一次激活时的 items 引用（而不是清空），
   // 隐藏期间时间线 DOM 与滚动位置不丢；切回激活时选择器重新取最新值。
   const subscribedItems = useAppStore((s) => (active ? (s.chatItems[id] ?? EMPTY_ITEMS) : null));
-  const itemsRef = useRef<TimelineItem[]>(EMPTY_ITEMS);
-  if (subscribedItems !== null) itemsRef.current = subscribedItems;
-  const items = itemsRef.current;
+  const frozenItems = useRef<TimelineItem[]>(EMPTY_ITEMS);
+  const items = active ? (subscribedItems ?? EMPTY_ITEMS) : frozenItems.current;
+  // 仅在激活态把最新时间线冻结到 ref；切走时沿用它，隐藏期间 DOM/滚动不丢。
+  useEffect(() => {
+    if (active) frozenItems.current = items;
+  }, [active, items]);
   const permission = useAppStore((s) => s.chatPermissions[id]) ?? null;
   const models = useAppStore((s) => s.chatModels[id]) ?? null;
   const configs = useAppStore((s) => s.chatConfigs[id]) ?? null;
