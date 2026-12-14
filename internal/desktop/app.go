@@ -737,7 +737,7 @@ var runShutdownCleanup = func(a *App) {
 		m.CloseAll()
 	}
 	if m := a.snapshot().Chats; m != nil {
-		m.CloseAll()
+		m.CloseAllConcurrent()
 	}
 	a.mu.Lock()
 	archiveHub := a.archiveHub

@@ -2439,3 +2439,48 @@ func TestCursorHandshakeTimeoutCoversSlowMCP(t *testing.T) {
 		t.Fatalf("非 cursor 工具应保持默认超时 %v，got %v", handshakeTimeout, other)
 	}
 }
+
+type slowCloseConn struct {
+	*fakeConn
+	delay time.Duration
+}
+
+func (c *slowCloseConn) Close() error {
+	time.Sleep(c.delay)
+	return c.fakeConn.Close()
+}
+
+type seqBackend struct {
+	conns []Conn
+	n     int
+}
+
+func (b *seqBackend) Start(spec Spec, h acp.Handler) (Conn, error) {
+	c := b.conns[b.n]
+	b.n++
+	return c, nil
+}
+
+func TestCloseAllConcurrentClosesInParallel(t *testing.T) {
+	const delay = 300 * time.Millisecond
+	b := &seqBackend{conns: []Conn{
+		&slowCloseConn{fakeConn: &fakeConn{waitCh: make(chan struct{})}, delay: delay},
+		&slowCloseConn{fakeConn: &fakeConn{waitCh: make(chan struct{})}, delay: delay},
+	}}
+	m := NewManager(b, nil, nil, nil)
+	for _, key := range []string{"new:1", "new:2"} {
+		if _, err := m.Open(key, Info{Kind: KindNew, Workspace: "/w"}, Spec{Path: "x"}, ""); err != nil {
+			t.Fatalf("open %s: %v", key, err)
+		}
+	}
+
+	start := time.Now()
+	m.CloseAllConcurrent()
+	elapsed := time.Since(start)
+	if elapsed >= 2*delay-100*time.Millisecond {
+		t.Fatalf("并发关闭耗时 %v，接近串行（%v）", elapsed, 2*delay)
+	}
+	if got := len(m.List()); got != 0 {
+		t.Fatalf("关闭后仍剩 %d 个会话", got)
+	}
+}

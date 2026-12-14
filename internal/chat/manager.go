@@ -1810,6 +1810,26 @@ func (m *Manager) CloseAll() {
 	}
 }
 
+// CloseAllConcurrent 并行关闭全部会话（退出清理专用）：单个 agent 的树杀
+// 卡住时不能拖住其它会话；Close 各自加锁，并发安全。外层仍有 Shutdown 超时保护。
+func (m *Manager) CloseAllConcurrent() {
+	m.mu.Lock()
+	ids := make([]string, 0, len(m.order))
+	for _, s := range m.order {
+		ids = append(ids, s.id)
+	}
+	m.mu.Unlock()
+	var wg sync.WaitGroup
+	for _, id := range ids {
+		wg.Add(1)
+		go func(id string) {
+			defer wg.Done()
+			_ = m.Close(id)
+		}(id)
+	}
+	wg.Wait()
+}
+
 func (m *Manager) List() []Info {
 	m.mu.Lock()
 	defer m.mu.Unlock()
