@@ -16,12 +16,12 @@ import (
 )
 
 // discoveryNudgeDelays 是用户提交首条消息后的重扫间隔。
-// 打开时的 3/8/15s 经常赶在用户发言之前，会话文件要等这一轮才落盘。
+// 原来 0.2/1.5/4/10s 四档调用会被 scanning 合并，实际仍会连续跑多轮扫描；
+// opencode 枚举单轮就要几秒，多档叠加会造成 node 进程风暴。收敛为「先快后慢」
+// 两档：1.5s 抢首轮落盘，8s 兜底晚落盘；库未变时枚举走指纹缓存，不再起 node。
 var discoveryNudgeDelays = []time.Duration{
-	200 * time.Millisecond,
 	1500 * time.Millisecond,
-	4 * time.Second,
-	10 * time.Second,
+	8 * time.Second,
 }
 
 // ensureSessionHooks 把「首条消息改标题」和 MCP 注入接到终端/聊天管理器上。只做一次。

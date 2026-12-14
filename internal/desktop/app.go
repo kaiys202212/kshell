@@ -956,6 +956,7 @@ func (a *App) ScanSessions() (*discovery.Result, error) {
 // 若扫描期间又有 ScanSessions 请求（pendingScan），本轮结束后立即再扫一轮。
 func (a *App) runScan() {
 	defer a.scanPanicGuard()
+	start := time.Now()
 	o := a.snapshot()
 	if !o.ready() {
 		a.finishScan(false)
@@ -969,6 +970,12 @@ func (a *App) runScan() {
 		MaxDepth: o.Config.MaxDepth,
 		Exclude:  o.Config.Exclude,
 	})
+	sessions, failed := 0, 0
+	if res != nil {
+		sessions, failed = len(res.Sessions), len(res.Failed)
+	}
+	log.Printf("scan: 耗时 %s 会话=%d 失败=%d err=%v",
+		time.Since(start).Round(time.Millisecond), sessions, failed, err)
 
 	// 项目表要叠加在「原始扫描结果」上：先记原始，再算给前端看的列表。
 	// os.Stat 逐个判断目录存在性，放在锁外做。

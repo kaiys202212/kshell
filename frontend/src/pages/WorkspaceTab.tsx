@@ -95,8 +95,9 @@ const PINNED_CENTER = new Set([SESSION_TAB, FILES_TAB, TERMINALS_TAB]);
 
 // 新建会话后触发后台重扫的延迟序列（毫秒，相对新建时刻）。
 // 工具自己的会话记录是它启动后才落盘的（opencode 先起 TUI 再写 SQLite；Claude 常要等首条消息），
-// 单次 3s 经常查不到，会表现为「再新建下一个时上一个才进列表」。多档退避覆盖落盘窗口。
-const NEW_SESSION_RESCAN_DELAYS_MS = [3000, 8000, 15000];
+// 单次 3s 经常查不到，会表现为「再新建下一个时上一个才进列表」。
+// 后端首条消息另有 1.5s/8s nudge，这里收敛为 3s/10s 两档，避免多轮扫描叠加成 node 风暴。
+const NEW_SESSION_RESCAN_DELAYS_MS = [3000, 10000];
 
 // 右栏「文件 | SSH」子页签：扁平下划线式
 const paneTabBase = `${TAB_BASE} h-7 text-xs`;
