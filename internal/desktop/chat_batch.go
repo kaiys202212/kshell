@@ -41,54 +41,52 @@ func mergeableChatUpdate(u chat.Update) bool {
 		u.MessageID != "" && len(u.Attachments) == 0
 }
 
+// 注意：emit 必须在 b.mu 内调用。timer flush 与结构化事件 push 若各自在锁外
+// emit，会出现「timer 已取走 buffer 但尚未发、结构化事件先发」的乱序，前端
+// 按 Seq 门控会把随后到达的旧文本当重复丢弃。emit 只信底层 Emit（不会回调
+// batcher），持锁下发是安全的。
 func (b *chatUpdateBatcher) push(id string, u chat.Update) {
 	if b.interval <= 0 {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		if b.disposed {
+			return
+		}
 		b.emit(id, u)
 		return
 	}
-	var immediate []chat.Update
 	b.mu.Lock()
+	defer b.mu.Unlock()
 	if b.disposed {
-		b.mu.Unlock()
 		return
 	}
 	if !mergeableChatUpdate(u) {
 		if buf := b.takeLocked(id); buf != nil {
-			immediate = append(immediate, buf.u)
+			b.emit(id, buf.u)
 		}
-		immediate = append(immediate, u)
-		b.mu.Unlock()
-		for _, it := range immediate {
-			b.emit(id, it)
-		}
+		b.emit(id, u)
 		return
 	}
 	buf := b.buffers[id]
 	if buf == nil || buf.u.Type != u.Type || buf.u.MessageID != u.MessageID {
 		if buf != nil {
-			immediate = append(immediate, buf.u)
+			b.emit(id, buf.u)
 		}
 		nb := &chatBatchBuffer{u: u}
 		nb.timer = time.AfterFunc(b.interval, func() { b.flush(id) })
 		b.buffers[id] = nb
-		b.mu.Unlock()
-		for _, it := range immediate {
-			b.emit(id, it)
-		}
 		return
 	}
 	buf.u.Text += u.Text
 	if u.Seq > buf.u.Seq {
 		buf.u.Seq = u.Seq
 	}
-	b.mu.Unlock()
 }
 
 func (b *chatUpdateBatcher) flush(id string) {
 	b.mu.Lock()
-	buf := b.takeLocked(id)
-	b.mu.Unlock()
-	if buf != nil {
+	defer b.mu.Unlock()
+	if buf := b.takeLocked(id); buf != nil {
 		b.emit(id, buf.u)
 	}
 }

@@ -241,7 +241,7 @@ describe('WorkspaceTab', () => {
     });
   });
 
-  it('新建会话后按退避多次触发后台重扫（工具落盘较晚；单次 3s 常查不到）', async () => {
+  it('新建会话后按两档退避触发后台重扫（工具落盘较晚；单次 3s 常查不到）', async () => {
     vi.useFakeTimers();
     try {
       mocks.getTools.mockResolvedValue([toolClaude]);
@@ -259,13 +259,13 @@ describe('WorkspaceTab', () => {
       });
       expect(mocks.scanSessions).toHaveBeenCalledTimes(1);
       await act(async () => {
-        vi.advanceTimersByTime(5000); // 3s + 5s = 8s 第二档
+        vi.advanceTimersByTime(7000); // 3s + 7s = 10s 第二档
       });
       expect(mocks.scanSessions).toHaveBeenCalledTimes(2);
       await act(async () => {
-        vi.advanceTimersByTime(7000); // 再 +7s = 15s 第三档
+        vi.advanceTimersByTime(10000); // 已无第三档
       });
-      expect(mocks.scanSessions).toHaveBeenCalledTimes(3);
+      expect(mocks.scanSessions).toHaveBeenCalledTimes(2);
     } finally {
       vi.useRealTimers();
     }

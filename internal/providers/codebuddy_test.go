@@ -108,11 +108,11 @@ func TestCodeBuddyLoginCmd(t *testing.T) {
 // 未登录时 getUserInfo 返回 {userInfo: void 0}，序列化后 result 为空对象。
 func TestParseCodeBuddyUserId(t *testing.T) {
 	cases := []struct {
-		name     string
-		line     string
-		wantID   string
-		wantOK   bool
-		wantErr  bool
+		name    string
+		line    string
+		wantID  string
+		wantOK  bool
+		wantErr bool
 	}{
 		{
 			"已登录（实测形态，截断凭据字段）",
@@ -215,8 +215,9 @@ func TestCodeBuddyAuthCacheTTL(t *testing.T) {
 	}
 }
 
-// RefreshAuth 必须让未过期的缓存失效：登录弹窗轮询靠它拿到实时结论。
-func TestCodeBuddyRefreshAuthBypassesCache(t *testing.T) {
+// ProbeAuthFresh 必须绕过长 TTL 缓存，但只写短 TTL：登录弹窗轮询靠它拿实时
+// 结论，关闭弹窗后的扫描不被 60s 长缓存拖住。
+func TestCodeBuddyProbeAuthFreshBypassesLongCache(t *testing.T) {
 	calls := 0
 	origRun := codeBuddyAuthRun
 	t.Cleanup(func() {
@@ -233,11 +234,16 @@ func TestCodeBuddyRefreshAuthBypassesCache(t *testing.T) {
 	codeBuddyAuthCache = codeBuddyAuthCacheEntry{status: AuthIn, expires: time.Now().Add(time.Hour)}
 	codeBuddyAuthMu.Unlock()
 
-	(CodeBuddy{}).RefreshAuth()
-	if got := (CodeBuddy{}).ProbeAuth(); got != AuthOut {
-		t.Fatalf("RefreshAuth 后应实探，got %q", got)
+	if got := (CodeBuddy{}).ProbeAuthFresh(); got != AuthOut {
+		t.Fatalf("ProbeAuthFresh 应实探，got %q", got)
 	}
 	if calls != 1 {
 		t.Fatalf("实探次数 = %d, want 1", calls)
+	}
+	codeBuddyAuthMu.Lock()
+	left := time.Until(codeBuddyAuthCache.expires)
+	codeBuddyAuthMu.Unlock()
+	if left > codeBuddyAuthFreshTTL+time.Second {
+		t.Fatalf("强制实探应只写短 TTL，剩余 %v", left)
 	}
 }

@@ -59,7 +59,7 @@ const EMPTY_ITEMS: TimelineItem[] = [];
 // 屏外条目的布局/绘制可被浏览器跳过：长会话不裁剪数据，但 DOM 渲染成本不随条数线性上涨。
 const timelineItemStyle: CSSProperties = {
   contentVisibility: 'auto',
-  containIntrinsicSize: '1px 200px',
+  containIntrinsicSize: 'auto 400px',
 };
 const EMPTY_COMMANDS: { Name: string; Description?: string; InputHint?: string }[] = [];
 // 队列空时的稳定引用（同上，避免 store 订阅在空态反复触发重渲染）
@@ -317,8 +317,12 @@ export default function ChatView({ chat, active, onRevealInTree }: Props) {
   const { t } = useTranslation();
   const id = chat.ID;
   // 未激活页签不订阅时间线：流式分片照常进 store，但隐藏聊天不再重复跑
-  // Markdown/DOM 渲染；切回激活时选择器重新取最新值，不丢数据。
-  const items = useAppStore((s) => (active ? s.chatItems[id] : EMPTY_ITEMS)) ?? EMPTY_ITEMS;
+  // Markdown/DOM 渲染。保留最后一次激活时的 items 引用（而不是清空），
+  // 隐藏期间时间线 DOM 与滚动位置不丢；切回激活时选择器重新取最新值。
+  const subscribedItems = useAppStore((s) => (active ? (s.chatItems[id] ?? EMPTY_ITEMS) : null));
+  const itemsRef = useRef<TimelineItem[]>(EMPTY_ITEMS);
+  if (subscribedItems !== null) itemsRef.current = subscribedItems;
+  const items = itemsRef.current;
   const permission = useAppStore((s) => s.chatPermissions[id]) ?? null;
   const models = useAppStore((s) => s.chatModels[id]) ?? null;
   const configs = useAppStore((s) => s.chatConfigs[id]) ?? null;

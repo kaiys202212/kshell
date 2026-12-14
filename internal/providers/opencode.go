@@ -188,8 +188,13 @@ func ParseOpencodeSessionsJSON(raw []byte, dbPath string) ([]Session, error) {
 type opencodeEnumCacheEntry struct {
 	bin         string
 	fingerprint string
+	cachedAt    time.Time
 	sessions    []Session
 }
+
+// opencodeEnumCacheMaxAge 是缓存的最大存活时间：Windows 上被其他进程打开的
+// WAL 目录项元数据可能滞后，仅靠 mtime/size 极端情况下会长期陈旧，到点必查一次。
+const opencodeEnumCacheMaxAge = 60 * time.Second
 
 var (
 	opencodeEnumMu    sync.Mutex
@@ -227,7 +232,8 @@ func (Opencode) EnumerateSessions(home, bin string) ([]Session, error) {
 	fp, cacheable := opencodeDBFingerprint(dbPath)
 	if cacheable {
 		opencodeEnumMu.Lock()
-		if e := opencodeEnumCache; e.fingerprint == fp && e.bin == bin {
+		if e := opencodeEnumCache; e.fingerprint == fp && e.bin == bin &&
+			time.Since(e.cachedAt) < opencodeEnumCacheMaxAge {
 			out := append([]Session(nil), e.sessions...)
 			opencodeEnumMu.Unlock()
 			return out, nil
@@ -256,6 +262,7 @@ func (Opencode) EnumerateSessions(home, bin string) ([]Session, error) {
 		opencodeEnumCache = opencodeEnumCacheEntry{
 			bin:         bin,
 			fingerprint: fp,
+			cachedAt:    time.Now(),
 			sessions:    append([]Session(nil), sessions...),
 		}
 		opencodeEnumMu.Unlock()

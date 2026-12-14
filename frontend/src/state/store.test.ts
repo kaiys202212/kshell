@@ -1042,12 +1042,14 @@ describe('chat config 与 elicitation 状态', () => {
     expect(useAppStore.getState().isChatClosed('c1')).toBe(true);
   });
 
-  it('upsertChat 清除关闭墓碑，允许同 ID 重新落位', () => {
+  it('upsertChat / setChats 不得复活已关闭会话', () => {
     useAppStore.setState({ chats: [], chatItems: {}, chatSeq: {}, chatClosed: {} });
     useAppStore.getState().removeChat('c1');
     expect(useAppStore.getState().isChatClosed('c1')).toBe(true);
 
     useAppStore.getState().upsertChat(chat);
-    expect(useAppStore.getState().isChatClosed('c1')).toBe(false);
+    useAppStore.getState().setChats([chat]);
+    expect(useAppStore.getState().chats).toHaveLength(0);
+    expect(useAppStore.getState().isChatClosed('c1')).toBe(true);
   });
 });

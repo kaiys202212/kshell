@@ -114,8 +114,12 @@ const codeBuddyAuthProbeTimeout = 10 * time.Second
 
 // codeBuddyAuthCacheTTL 是探测结果缓存时长。探测要拉一个完整 codebuddy --acp
 // node（冷启动 ~2.4s、峰值 ~350MB），扫描路径不能每次扫都探；登录弹窗轮询走
-// CheckToolAuth 里的 RefreshAuth 强制实探，不受此 TTL 限制。
+// ProbeAuthFresh 强制实探，只写短 TTL（codeBuddyAuthFreshTTL）。
 const codeBuddyAuthCacheTTL = 60 * time.Second
+
+// codeBuddyAuthFreshTTL 是强制实探（登录弹窗轮询）结果的短缓存：既避免同一
+// 轮询窗口内重复拉起 350MB node，又保证弹窗关闭后的扫描几秒内自愈。
+const codeBuddyAuthFreshTTL = 5 * time.Second
 
 // codeBuddyAuthCacheEntry 是带过期时刻的探测缓存（包级共享：CodeBuddy 是无状态值）。
 type codeBuddyAuthCacheEntry struct {
@@ -137,26 +141,29 @@ var (
 // result.userInfo.userId（非空），未登录 result 为空对象；注意 initialize 的
 // authMethods 是硬编码恒广播的（源码实测），不能作为登录态判据。任何拿不准的
 // 失败一律 AuthUnknown 保守放行。
-func (CodeBuddy) ProbeAuth() AuthStatus {
+func (CodeBuddy) ProbeAuth() AuthStatus { return codeBuddyCachedAuth(false) }
+
+// ProbeAuthFresh 供登录弹窗轮询：强制实探，但只缓存短 TTL，关闭弹窗后的
+// 扫描最多等几秒就能看到真实登录态，而不是被 60s 长缓存拖住。
+func (CodeBuddy) ProbeAuthFresh() AuthStatus { return codeBuddyCachedAuth(true) }
+
+func codeBuddyCachedAuth(fresh bool) AuthStatus {
 	codeBuddyAuthMu.Lock()
-	if !codeBuddyAuthCache.expires.IsZero() && time.Now().Before(codeBuddyAuthCache.expires) {
+	if !fresh && !codeBuddyAuthCache.expires.IsZero() && time.Now().Before(codeBuddyAuthCache.expires) {
 		st := codeBuddyAuthCache.status
 		codeBuddyAuthMu.Unlock()
 		return st
 	}
 	codeBuddyAuthMu.Unlock()
 	st := probeCodeBuddyAuth(codeBuddyAuthRun)
+	ttl := codeBuddyAuthCacheTTL
+	if fresh {
+		ttl = codeBuddyAuthFreshTTL
+	}
 	codeBuddyAuthMu.Lock()
-	codeBuddyAuthCache = codeBuddyAuthCacheEntry{status: st, expires: time.Now().Add(codeBuddyAuthCacheTTL)}
+	codeBuddyAuthCache = codeBuddyAuthCacheEntry{status: st, expires: time.Now().Add(ttl)}
 	codeBuddyAuthMu.Unlock()
 	return st
-}
-
-// RefreshAuth 清空探测缓存，供登录弹窗轮询强制实探。
-func (CodeBuddy) RefreshAuth() {
-	codeBuddyAuthMu.Lock()
-	codeBuddyAuthCache = codeBuddyAuthCacheEntry{}
-	codeBuddyAuthMu.Unlock()
 }
 
 // probeCodeBuddyAuth 是可测核心：run 返回登录用户 ID。

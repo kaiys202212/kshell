@@ -21,17 +21,23 @@ type AuthProber interface {
 	ProbeAuth() AuthStatus
 }
 
-// AuthRefresher 是可选接口：带缓存的探测在需要实时结论时（如登录弹窗轮询）
-// 由调用方先清缓存再 ProbeAuth；普通扫描则继续吃 TTL，避免频繁拉子进程。
-type AuthRefresher interface {
-	RefreshAuth()
+// FreshAuthProber 是可选接口：带缓存的探测在需要实时结论时（登录弹窗轮询）
+// 走 ProbeAuthFresh 强制实探，但结果只写短 TTL；普通扫描继续用 ProbeAuth 的
+// 长 TTL，避免扫描路径反复拉子进程。两者分离可防止轮询把「未登录」结论写成
+// 扫描要等 60s 才失效的长缓存。
+type FreshAuthProber interface {
+	ProbeAuthFresh() AuthStatus
 }
 
-// RefreshAuth 若 provider 实现了 AuthRefresher 则清空其探测缓存。
-func RefreshAuth(p Provider) {
-	if r, ok := p.(AuthRefresher); ok {
-		r.RefreshAuth()
+// ProbeAuthFresh 优先走 FreshAuthProber，否则回退 ProbeAuth。
+func ProbeAuthFresh(p Provider) AuthStatus {
+	if fp, ok := p.(FreshAuthProber); ok {
+		return fp.ProbeAuthFresh()
 	}
+	if ap, ok := p.(AuthProber); ok {
+		return ap.ProbeAuth()
+	}
+	return AuthUnknown
 }
 
 // LoginCmdProvider 是可选接口:由提供官方交互式登录命令的工具实现(目前为 Cursor 与 OpenCode)。

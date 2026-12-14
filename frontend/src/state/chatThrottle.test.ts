@@ -37,6 +37,18 @@ describe('createChatThrottle', () => {
     t.dispose();
   });
 
+  it('flush 立即应用缓冲（退出前保住最后一拍文本）', () => {
+    const applied: ChatUpdateLike[] = [];
+    const t = createChatThrottle((id, u) => applied.push(u));
+    t.push('c1', textUpdate(1, 'a'));
+    t.push('c1', textUpdate(2, 'b'));
+    t.flush('c1');
+    expect(applied).toHaveLength(2);
+    expect(applied[1].Text).toBe('b');
+    t.flush('c1'); // 空缓冲安全
+    t.dispose();
+  });
+
   it('不同 chat 的缓冲互不干扰', () => {
     const applied: { id: string; u: ChatUpdateLike }[] = [];
     const t = createChatThrottle((id, u) => applied.push({ id, u }));

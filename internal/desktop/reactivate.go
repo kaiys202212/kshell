@@ -82,6 +82,9 @@ func (a *App) rebuildChat(m *chat.Manager, info chat.Info) (string, error) {
 				meta := out
 				meta.ID = info.ID
 				meta.Rebuilt = true
+				// 重建换掉 Seq 基准：旧会话在途的 60ms 文本缓冲必须丢弃，
+				// 否则旧 Seq 分片会落到重建后的时间线上。
+				a.chatBatcher().drop(info.ID)
 				a.Emit("chat:meta", meta)
 				return out.ID, nil
 			}

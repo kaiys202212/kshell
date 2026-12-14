@@ -239,6 +239,11 @@ type App struct {
 	chatUpdatesOnce sync.Once
 	chatUpdates     *chatUpdateBatcher
 
+	// nudgePending 去抖首条消息后的重扫排程：chat 与 terminal 的 Prompted
+	// 几乎同时触发，重复排程会叠加出多轮扫描。
+	nudgeMu      sync.Mutex
+	nudgePending bool
+
 	// wx 是微信桥运行时（startWeixin 装配；nil = 未启用微信桥）。mu 保护。
 	wx *weixin.Runtime
 	// hubConsole 是桌面端 AgentHub 命令层（HubCommand 惰性创建）。mu 保护。
@@ -739,6 +744,9 @@ var runShutdownCleanup = func(a *App) {
 	a.mu.Unlock()
 	a.stopAllFileWatches()
 	if m := a.snapshot().Terminals; m != nil {
+		for _, t := range m.List() {
+			a.cleanupTerminalMCPConfig(t.ID)
+		}
 		m.CloseAll()
 	}
 	a.chatBatcher().dispose()

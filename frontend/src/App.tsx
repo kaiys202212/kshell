@@ -238,6 +238,8 @@ function App() {
       useAppStore.getState().setChatPermission(id, request),
     );
     const offX = onChatExit(({ id, exitCode, error }) => {
+      // 退出前先应用最后一拍文本，再丢弃缓冲；直接 drop 会吞掉已合批的尾部分片。
+      throttle.flush(id);
       throttle.drop(id); // 会话已退出：丢弃在途缓冲，避免迟到分片污染终态时间线
       if (useAppStore.getState().isChatClosed(id)) return;
       const { markChatExited, setChatPermission, setChatElicitation, notify, clearChatQueue } = useAppStore.getState();

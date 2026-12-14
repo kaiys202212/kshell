@@ -491,14 +491,16 @@ export const useAppStore = create<AppState>()(
       isChatClosed: (id) => !!get().chatClosed[id],
       upsertChat: (info) =>
         set((s) => {
+          // 会话 ID 进程内永不复用：墓碑一旦落下，任何迟到的 meta/回滚 upsert
+          // 都不得把已关页签复活（否则空时间线会重新出现）。
+          if (s.chatClosed[info.ID]) return {};
           const idx = s.chats.findIndex((c) => c.ID === info.ID);
-          const closed = s.chatClosed[info.ID] ? omitKey(s.chatClosed, info.ID) : s.chatClosed;
           if (idx < 0) {
-            return { chats: [...s.chats, info], chatClosed: closed };
+            return { chats: [...s.chats, info] };
           }
           const chats = s.chats.slice();
           chats[idx] = info;
-          return { chats, chatClosed: closed };
+          return { chats };
         }),
       removeChat: (id) =>
         set((s) => ({
@@ -523,7 +525,13 @@ export const useAppStore = create<AppState>()(
             c.ID === id ? { ...c, Status: 'exited', ExitCode: exitCode, Error: error } : c,
           ),
         })),
-      setChats: (list) => set((s) => ({ chats: mergeMirrorList(s.chats, list) })),
+      setChats: (list) =>
+        set((s) => ({
+          chats: mergeMirrorList(
+            s.chats,
+            list.filter((c) => !s.chatClosed[c.ID]),
+          ),
+        })),
       chatStatusSeq: {},
       setChatStatus: (id, status, seq = 0) =>
         set((s) => {

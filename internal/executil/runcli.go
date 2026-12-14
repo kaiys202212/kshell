@@ -14,8 +14,11 @@ var runCLIKillGrace = 500 * time.Millisecond
 //
 // 不用 exec.CommandContext：Windows 上 npm 的 .cmd 包装经 cmd.exe 执行，node
 // 真身是孙进程，CommandContext 超时只杀 cmd.exe，node 会成孤儿（codebuddy
-// 探测曾实测堆积 88 个 ~140MB 孤儿）。输出走内存 buffer 而非管道，避免孙进程
-// 持有写端把 Wait/Output 永久挂住。
+// 探测曾实测堆积 88 个 ~140MB 孤儿）。
+//
+// 注意：Stdout/Stderr 设为非 *os.File 时 os/exec 仍会建管道与拷贝协程，Wait
+// 依旧要等管道 EOF；真正的兜底是 timer + 进程树杀 + 宽限（孙进程若脱离进程树
+// 仍持有写端，最多留下一个有界的等待协程，不影响调用方返回）。
 //
 // 超时返回 context.DeadlineExceeded；正常退出保留 *exec.ExitError 语义。
 // timeout<=0 表示不设超时（仅测试/特殊场景使用）。

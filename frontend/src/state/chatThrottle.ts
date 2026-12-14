@@ -36,6 +36,8 @@ interface ChatBuffer {
 
 export interface ChatThrottle {
   push: (id: string, u: ChatUpdateLike) => void;
+  // flush 立即应用并清空该会话缓冲（退出前保住最后一拍文本）。
+  flush: (id: string) => void;
   drop: (id: string) => void;
   dispose: () => void;
 }
@@ -110,6 +112,10 @@ export function createChatThrottle(apply: ApplyFn): ChatThrottle {
       const key = u.MessageID ?? `${u.Type}:${u.Seq}`;
       buf.items.push({ u, key });
       schedule(id);
+    },
+    flush(id) {
+      if (disposed) return;
+      flush(id);
     },
     drop(id) {
       const buf = buffers.get(id);

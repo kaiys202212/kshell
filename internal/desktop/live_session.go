@@ -86,9 +86,26 @@ func (a *App) emitChatMeta(info chat.Info) chat.Info {
 }
 
 func (a *App) nudgeDiscovery() {
-	for _, d := range discoveryNudgeDelays {
+	// chat 与 terminal 的 Prompted 会在首条消息时几乎同时回调；已有一组
+	// nudge 在途就跳过，避免同一落盘窗口叠加出多轮全量扫描。
+	a.nudgeMu.Lock()
+	if a.nudgePending {
+		a.nudgeMu.Unlock()
+		return
+	}
+	a.nudgePending = true
+	a.nudgeMu.Unlock()
+	for i, d := range discoveryNudgeDelays {
 		delay := d
-		time.AfterFunc(delay, func() { _, _ = a.ScanSessions() })
+		last := i == len(discoveryNudgeDelays)-1
+		time.AfterFunc(delay, func() {
+			if last {
+				a.nudgeMu.Lock()
+				a.nudgePending = false
+				a.nudgeMu.Unlock()
+			}
+			_, _ = a.ScanSessions()
+		})
 	}
 }
 
