@@ -112,10 +112,10 @@ var errNoCodeBuddyBin = errors.New("codebuddy: 未找到可执行文件")
 // 卡死不能拖住扫描与登录弹窗轮询。
 const codeBuddyAuthProbeTimeout = 10 * time.Second
 
-// codeBuddyAuthCacheTTL 是探测结果缓存时长。CheckToolAuth（登录弹窗 2s 轮询）
-// 与 DetectAll 都会调 ProbeAuth，每次都拉子进程不可接受；登录后状态翻转的
-// 可感知延迟为 TTL+轮询间隔，仍属「点刷新即校验」的预期节奏。
-const codeBuddyAuthCacheTTL = 5 * time.Second
+// codeBuddyAuthCacheTTL 是探测结果缓存时长。探测要拉一个完整 codebuddy --acp
+// node（冷启动 ~2.4s、峰值 ~350MB），扫描路径不能每次扫都探；登录弹窗轮询走
+// CheckToolAuth 里的 RefreshAuth 强制实探，不受此 TTL 限制。
+const codeBuddyAuthCacheTTL = 60 * time.Second
 
 // codeBuddyAuthCacheEntry 是带过期时刻的探测缓存（包级共享：CodeBuddy 是无状态值）。
 type codeBuddyAuthCacheEntry struct {
@@ -150,6 +150,13 @@ func (CodeBuddy) ProbeAuth() AuthStatus {
 	codeBuddyAuthCache = codeBuddyAuthCacheEntry{status: st, expires: time.Now().Add(codeBuddyAuthCacheTTL)}
 	codeBuddyAuthMu.Unlock()
 	return st
+}
+
+// RefreshAuth 清空探测缓存，供登录弹窗轮询强制实探。
+func (CodeBuddy) RefreshAuth() {
+	codeBuddyAuthMu.Lock()
+	codeBuddyAuthCache = codeBuddyAuthCacheEntry{}
+	codeBuddyAuthMu.Unlock()
 }
 
 // probeCodeBuddyAuth 是可测核心：run 返回登录用户 ID。

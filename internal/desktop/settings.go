@@ -51,6 +51,9 @@ func (a *App) CheckToolAuth(toolID string) (string, error) {
 			continue
 		}
 		if ap, ok := p.(providers.AuthProber); ok {
+			// 登录弹窗轮询要实时结论：先清缓存再实探，避免被扫描路径的
+			// 长 TTL 缓存拖住（CodeBuddy 探测会起一个 ~350MB 的 node）。
+			providers.RefreshAuth(p)
 			return string(ap.ProbeAuth()), nil
 		}
 		return string(providers.AuthUnknown), nil

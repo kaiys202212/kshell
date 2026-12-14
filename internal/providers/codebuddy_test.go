@@ -214,3 +214,30 @@ func TestCodeBuddyAuthCacheTTL(t *testing.T) {
 		t.Fatalf("失败重探 = %q, want unknown", got)
 	}
 }
+
+// RefreshAuth 必须让未过期的缓存失效：登录弹窗轮询靠它拿到实时结论。
+func TestCodeBuddyRefreshAuthBypassesCache(t *testing.T) {
+	calls := 0
+	origRun := codeBuddyAuthRun
+	t.Cleanup(func() {
+		codeBuddyAuthRun = origRun
+		codeBuddyAuthMu.Lock()
+		codeBuddyAuthCache = codeBuddyAuthCacheEntry{}
+		codeBuddyAuthMu.Unlock()
+	})
+	codeBuddyAuthRun = func() (string, error) {
+		calls++
+		return "", nil
+	}
+	codeBuddyAuthMu.Lock()
+	codeBuddyAuthCache = codeBuddyAuthCacheEntry{status: AuthIn, expires: time.Now().Add(time.Hour)}
+	codeBuddyAuthMu.Unlock()
+
+	(CodeBuddy{}).RefreshAuth()
+	if got := (CodeBuddy{}).ProbeAuth(); got != AuthOut {
+		t.Fatalf("RefreshAuth 后应实探，got %q", got)
+	}
+	if calls != 1 {
+		t.Fatalf("实探次数 = %d, want 1", calls)
+	}
+}
