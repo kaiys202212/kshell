@@ -118,7 +118,7 @@ func (a *App) prepareTermSpec(id string, info terminal.Info, spec terminal.Spec)
 	for i := range servers {
 		servers[i].Command = exe
 	}
-	path := filepath.Join(a.mcpConfigDir(), "terminal-"+id+".json")
+	path := a.terminalMCPConfigPath(id)
 	if err := mcparchive.WriteServers(path, servers); err != nil {
 		return spec
 	}
@@ -210,6 +210,28 @@ func (a *App) mcpServerDefs(ws, archiveRef string) ([]mcparchive.ServerDef, bool
 		return nil, false
 	}
 	return servers, true
+}
+
+// terminalMCPConfigPath 返回终端专用 MCP 配置路径；关闭终端时据此删除。
+func (a *App) terminalMCPConfigPath(id string) string {
+	return filepath.Join(a.mcpConfigDir(), "terminal-"+id+".json")
+}
+
+// cleanupTerminalMCPConfig 删除单个终端的 MCP 配置（幂等）。
+func (a *App) cleanupTerminalMCPConfig(id string) {
+	if id == "" {
+		return
+	}
+	_ = os.Remove(a.terminalMCPConfigPath(id))
+}
+
+// cleanupAllTerminalMCPConfigs 清理全部终端 MCP 配置：终端不跨重启存活，
+// 启动时残留只可能是崩溃/强杀留下的孤儿文件。
+func (a *App) cleanupAllTerminalMCPConfigs() {
+	files, _ := filepath.Glob(filepath.Join(a.mcpConfigDir(), "terminal-*.json"))
+	for _, f := range files {
+		_ = os.Remove(f)
+	}
 }
 
 func (a *App) mcpConfigDir() string {

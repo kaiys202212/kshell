@@ -13,6 +13,35 @@ import (
 	"github.com/yangk/kshell/internal/remote"
 )
 
+func TestSSHHubTokenReusedPerWorkspace(t *testing.T) {
+	h := &SSHHub{tokens: map[string]string{}}
+	ws := filepath.Clean(`D:\ws\a`)
+	first, err := h.IssueScopedToken(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := h.IssueScopedToken(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first != second {
+		t.Fatalf("同工作区应复用 token：%q != %q", first, second)
+	}
+	other, err := h.IssueScopedToken(`D:\ws\b`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if other == first {
+		t.Fatal("不同工作区不能复用 token")
+	}
+	if bound, ok := h.workspaceForToken(first); !ok || bound != ws {
+		t.Fatalf("token 绑定 = %q, %v; want %q", bound, ok, ws)
+	}
+	if len(h.tokens) != 2 {
+		t.Fatalf("token 表应只有 2 项，got %d", len(h.tokens))
+	}
+}
+
 func TestSSHHubRejectsMissingToken(t *testing.T) {
 	h, err := startSSHHub(sshHubDeps{
 		allowAgent: func(string) []remote.Connection { return nil },

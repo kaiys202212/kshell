@@ -30,6 +30,8 @@ type SSHHub struct {
 }
 
 // IssueScopedToken 为单一工作区签发 Bearer 令牌；mcp-ssh 注入时每次调用。
+// 同一工作区复用已有 token：会话开关只增不减会让 token 表无限增长，复用后
+// 表大小收敛到工作区数量；token 本身仍是全随机、按工作区隔离。
 func (h *SSHHub) IssueScopedToken(wsPath string) (string, error) {
 	if h == nil {
 		return "", errors.New("ssh hub not ready")
@@ -38,17 +40,22 @@ func (h *SSHHub) IssueScopedToken(wsPath string) (string, error) {
 	if ws == "" {
 		return "", errors.New("workspace required")
 	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.tokens == nil {
+		h.tokens = make(map[string]string)
+	}
+	for token, bound := range h.tokens {
+		if bound == ws {
+			return token, nil
+		}
+	}
 	buf := make([]byte, 16)
 	if _, err := rand.Read(buf); err != nil {
 		return "", err
 	}
 	token := hex.EncodeToString(buf)
-	h.mu.Lock()
-	if h.tokens == nil {
-		h.tokens = make(map[string]string)
-	}
 	h.tokens[token] = ws
-	h.mu.Unlock()
 	return token, nil
 }
 

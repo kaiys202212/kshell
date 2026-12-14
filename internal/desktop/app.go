@@ -360,6 +360,7 @@ func (a *App) Startup(ctx context.Context) {
 	// 轮询（随进程存活，无需取消）
 	agenthook.CleanupInbox(notifyInboxMaxAge)
 	cleanupOpenCodeTempDirs()
+	a.cleanupAllTerminalMCPConfigs() // 终端不跨重启，上次崩溃留下的配置直接清
 	goSafe("notify-loop", a.dispatchNotifyLoop)
 
 	a.emitAppearance()

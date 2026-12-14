@@ -173,7 +173,11 @@ func (a *App) CloseTerminal(id string) error {
 	if m == nil {
 		return errNotReady
 	}
-	return m.Close(id)
+	err := m.Close(id)
+	if err == nil {
+		a.cleanupTerminalMCPConfig(id)
+	}
+	return err
 }
 
 // ListTerminals 返回全部终端快照，供前端还原页签。
