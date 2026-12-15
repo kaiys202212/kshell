@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.1.38 (2026-12-15)
+
+- Smoother streaming output: token-level ACP text is now merged per session in the background (roughly one batch per 60ms) before being pushed to the UI, while tool calls, plans and turn-end events are still delivered immediately and in order; running several sessions at once no longer floods the process IPC, and Markdown re-renders drop accordingly.
+- Multi-session chat uses fewer resources: closed sessions are no longer revived by late events, and inactive session timelines pause rendering until you switch back; the sidebar no longer stutters while background sessions keep streaming.
+- Faster exit: all chat sessions are closed in parallel on quit, so one stuck agent no longer holds up the whole exit path (a timeout still guards it).
+- Lighter scanning: background rescans after creating a session are now two steps (3s / 10s) and rescans after the first message are two steps (1.5s / 8s), avoiding a node process storm from stacked scans; each scan's duration, session count and failure count are written to the desktop log (search for `scan: 耗时` in `~/.kshell/logs/desktop.log`).
+- opencode session enumeration is fingerprint-cached: when the database has not changed no node process is started, so session lists refresh faster; external CLI calls now terminate the whole process tree, so leftover child processes no longer pile up.
+- Cheaper login probes: the login dialog now forces a live probe so its verdict is not held back by the cache, while background scans extend the CodeBuddy login cache to 60 seconds and no longer spawn a several-hundred-MB node process on every scan.
+- Cleaner SSH MCP: one workspace reuses its access token, so toggling sessions no longer grows the token table forever; closing a terminal now cleans up the MCP config it left behind.
+
 ## v0.1.37 (2026-12-12)
 
 - Long WeChat replies no longer flood the chat: when a final AgentHub reply exceeds the length limit it is sent as one summary plus the original text as a Markdown attachment; slow summaries are retried once, and if that still fails the text is truncated with a note that the original is attached. Intermediate progress messages are still split as before.
