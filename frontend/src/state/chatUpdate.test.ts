@@ -65,9 +65,22 @@ describe('applyChatUpdate', () => {
     items = applyChatUpdate(items, { Seq: 3, Type: 'assistant', MessageID: 'm1', Text: 'B' });
     expect(items).toHaveLength(3);
     expect(items[0].text).toBe('A');
-    expect(items[2].key).toBe('m1');
+    expect(items[2].key).not.toBe('m1');
     expect(items[2].text).toBe('B');
     expect(items[2].seq).toBe(3);
+  });
+
+  it('跨轮复用 MessageID 时新条目 key 唯一，后续分片继续并入新条目', () => {
+    let items = emptyChatItems();
+    items = applyChatUpdate(items, { Seq: 1, Type: 'thought', MessageID: 't1', Text: '旧' });
+    items = applyChatUpdate(items, { Seq: 2, Type: 'turn_done', StopReason: 'end_turn' });
+    items = applyChatUpdate(items, { Seq: 3, Type: 'thought', MessageID: 't1', Text: '新' });
+    items = applyChatUpdate(items, { Seq: 4, Type: 'thought', MessageID: 't1', Text: '一轮' });
+    expect(items).toHaveLength(3);
+    expect(items[0].text).toBe('旧');
+    expect(items[2].key).not.toBe(items[0].key);
+    expect(items[2].text).toBe('新一轮');
+    expect(new Set(items.map((it) => it.key)).size).toBe(items.length);
   });
 
   it('error 分界后同 MessageID 的文本分片同样新建条目', () => {

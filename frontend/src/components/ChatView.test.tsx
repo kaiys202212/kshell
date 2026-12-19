@@ -344,6 +344,30 @@ describe('ChatView', () => {
     expect(screen.getByTestId('chat-thought-body').textContent).toContain('新思考');
   });
 
+  it('思考后出现 turn_done 时自动折叠', () => {
+    const runningChat = { ...CHAT, Status: 'running' };
+    useAppStore.setState({
+      chats: [runningChat],
+      chatItems: { c1: [{ key: 'th1', type: 'thought', text: '思考', seq: 1 }] },
+      chatPermissions: {},
+    });
+    render(<ChatView chat={runningChat} active />);
+    expect(screen.getByTestId('chat-thought-toggle')).toHaveAttribute('aria-expanded', 'true');
+
+    act(() => {
+      useAppStore.setState({
+        chatItems: {
+          c1: [
+            { key: 'th1', type: 'thought', text: '思考', seq: 1 },
+            { key: 'turn_done:2', type: 'turn_done', stopReason: 'end_turn', seq: 2 },
+          ],
+        },
+      });
+    });
+    expect(screen.getByTestId('chat-thought-toggle')).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByTestId('chat-thought-body')).toBeNull();
+  });
+
   it('用户手动收起思考后，后续流式更新仍保持收起', () => {
     const runningChat = { ...CHAT, Status: 'running' };
     useAppStore.setState({
@@ -448,6 +472,91 @@ describe('ChatView', () => {
 
     expect(calls).toEqual(['outer:1200']);
     expect(innerTop).toBe(0);
+  });
+
+  it('外层时间线不在底部时不自动滚动外层与内层', () => {
+    const runningChat = { ...CHAT, Status: 'running' };
+    useAppStore.setState({
+      chats: [runningChat],
+      chatItems: { c1: [{ key: 'th1', type: 'thought', text: '第一行', seq: 1 }] },
+      chatPermissions: {},
+    });
+    render(<ChatView chat={runningChat} active />);
+    const outer = screen.getByTestId('chat-timeline-scroll');
+    const inner = screen.getByTestId('chat-thought-body');
+    Object.defineProperty(outer, 'scrollHeight', { configurable: true, value: 1200 });
+    Object.defineProperty(outer, 'clientHeight', { configurable: true, value: 400 });
+    Object.defineProperty(outer, 'scrollTop', { configurable: true, value: 100, writable: true });
+    fireEvent.scroll(outer);
+
+    const calls: string[] = [];
+    Object.defineProperty(outer, 'scrollTop', {
+      configurable: true,
+      get: () => 100,
+      set: (v: number) => calls.push(`outer:${v}`),
+    });
+    Object.defineProperty(inner, 'scrollHeight', { configurable: true, value: 800 });
+    Object.defineProperty(inner, 'clientHeight', { configurable: true, value: 256 });
+    Object.defineProperty(inner, 'scrollTop', {
+      configurable: true,
+      get: () => 0,
+      set: (v: number) => calls.push(`inner:${v}`),
+    });
+
+    act(() => {
+      useAppStore.setState({
+        chatItems: { c1: [{ key: 'th1', type: 'thought', text: '第一行\n第二行', seq: 2 }] },
+      });
+    });
+    expect(calls).toEqual([]);
+  });
+
+  it('内层滚动只作用于最新活跃思考，手动展开的旧思考不被滚动', () => {
+    const runningChat = { ...CHAT, Status: 'running' };
+    useAppStore.setState({
+      chats: [runningChat],
+      chatItems: {
+        c1: [
+          { key: 'th1', type: 'thought', text: '旧思考', seq: 1 },
+          { key: 'th2', type: 'thought', text: '新思考', seq: 2 },
+        ],
+      },
+      chatPermissions: {},
+    });
+    render(<ChatView chat={runningChat} active />);
+    fireEvent.click(screen.getAllByTestId('chat-thought-toggle')[0]);
+    const bodies = screen.getAllByTestId('chat-thought-body');
+    expect(bodies).toHaveLength(2);
+    const [oldBody, activeBody] = bodies;
+    const outer = screen.getByTestId('chat-timeline-scroll');
+    const calls: string[] = [];
+    Object.defineProperty(outer, 'scrollHeight', { configurable: true, value: 1200 });
+    Object.defineProperty(outer, 'scrollTop', {
+      configurable: true,
+      get: () => 0,
+      set: (v: number) => calls.push(`outer:${v}`),
+    });
+    for (const [name, el] of [['old', oldBody], ['active', activeBody]] as const) {
+      Object.defineProperty(el, 'scrollHeight', { configurable: true, value: 800 });
+      Object.defineProperty(el, 'clientHeight', { configurable: true, value: 256 });
+      Object.defineProperty(el, 'scrollTop', {
+        configurable: true,
+        get: () => 0,
+        set: (v: number) => calls.push(`${name}:${v}`),
+      });
+    }
+
+    act(() => {
+      useAppStore.setState({
+        chatItems: {
+          c1: [
+            { key: 'th1', type: 'thought', text: '旧思考', seq: 1 },
+            { key: 'th2', type: 'thought', text: '新思考追加', seq: 3 },
+          ],
+        },
+      });
+    });
+    expect(calls).toEqual(['outer:1200', 'active:800']);
   });
 
   it('工具调用从执行中变为完成后自动折叠成一行', () => {

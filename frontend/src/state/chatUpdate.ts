@@ -4,6 +4,9 @@ import type { ChatAttachmentMeta, ChatPlanEntry, ChatToolCall, ChatUpdate } from
 
 export interface TimelineItem {
   key: string;
+  // 跨轮复用 MessageID 时新条目 key 会加轮次后缀保证唯一，mergeKey 保留原 MessageID
+  // 供后续分片继续并入该条目（而不是命中旧轮同 MessageID 条目）
+  mergeKey?: string;
   type: 'user' | 'assistant' | 'thought' | 'tool' | 'plan' | 'turn_done' | 'error';
   text?: string;
   tool?: ChatToolCall;
@@ -26,8 +29,17 @@ export function applyChatUpdate(items: TimelineItem[], u: ChatUpdate): TimelineI
   if (items.some((it) => it.seq >= u.Seq)) return items;
 
   if (u.Type === 'assistant' || u.Type === 'thought' || u.Type === 'user') {
-    const key = u.MessageID ?? `${u.Type}:${u.Seq}`;
-    const idx = items.findIndex((it) => it.key === key && it.type === u.Type);
+    const baseKey = u.MessageID ?? `${u.Type}:${u.Seq}`;
+    // 从尾部找最后一个同消息条目：跨轮分界后新建的条目 key 带后缀，但 mergeKey
+    // 仍指向原 MessageID，后续分片必须并入最新条目而不是命中旧轮条目。
+    let idx = -1;
+    for (let i = items.length - 1; i >= 0; i--) {
+      const it = items[i];
+      if (it.type === u.Type && (it.key === baseKey || it.mergeKey === baseKey)) {
+        idx = i;
+        break;
+      }
+    }
     // turn_done/error 是轮次分界：命中条目之后若存在分界项，说明这是旧轮的旧
     // 消息（agent 跨轮复用 messageId），再合并会把新文本「长进历史」——auto-scroll
     // 钉在底部时表现为界面停止输出。此时新建尾条目。同轮 text-tool-text 交错
@@ -47,10 +59,14 @@ export function applyChatUpdate(items: TimelineItem[], u: ChatUpdate): TimelineI
       next[idx] = merged;
       return next;
     }
+    // 跨轮复用 MessageID：key 加后缀避免 React key 冲突与组件状态（展开态）串用
+    const keyTaken = items.some((it) => it.key === baseKey);
+    const key = keyTaken ? `${baseKey}#${u.Seq}` : baseKey;
     return [
       ...items,
       {
         key,
+        mergeKey: keyTaken ? baseKey : undefined,
         type: u.Type as TimelineItem['type'],
         text: u.Text ?? '',
         attachments: u.Attachments,
