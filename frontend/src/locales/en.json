@@ -1264,6 +1264,8 @@
       "error_suffix": ": {{error}}",
       "thought": "Thinking",
       "tool_fallback": "Tool",
+      "open_git_diff": "Open Git diff preview",
+      "diff_not_git": "This file is not inside a Git repository; cannot open diff preview",
       "error_prefix": "Error: {{text}}",
       "turn_stopped": "Turn stopped (reason: {{reason}})",
       "resume_turn": "Continue",

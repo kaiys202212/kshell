@@ -172,7 +172,7 @@ describe('ChatView', () => {
     expect(useAppStore.getState().chatPermissions.c1 ?? null).toBeNull();
   });
 
-  it('工具调用渲染文本内容（diff 无高亮时降级为纯文本）', () => {
+  it('完成的工具调用默认折叠成一行，行内展示命令摘要，点击可展开内容', () => {
     useAppStore.setState({
       chatItems: { c1: [
         {
@@ -181,9 +181,10 @@ describe('ChatView', () => {
           seq: 1,
           tool: {
             ToolCallID: 'tc1',
-            Title: '读取文件',
-            Kind: 'read',
+            Title: '运行命令',
+            Kind: 'execute',
             Status: 'completed',
+            RawInput: { command: 'npm test -- --run' },
             Content: [{ type: 'content', content: { type: 'text', text: '结果文本' } }],
           },
         },
@@ -192,18 +193,85 @@ describe('ChatView', () => {
     });
     render(<ChatView chat={CHAT} active />);
 
+    // 完成后默认折叠：正文不渲染，行内跟上命令摘要
+    const toggle = screen.getByTestId('chat-tool-toggle');
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.getByTestId('chat-tool-summary').textContent).toContain('npm test -- --run');
+    expect(screen.queryByText(/结果文本/)).toBeNull();
+
+    // 点击展开显示完整内容
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
     expect(screen.getByText(/结果文本/)).toBeInTheDocument();
   });
 
-  it('thought 项渲染为可折叠的「思考」区块', () => {
+  it('执行中的工具调用默认展开', () => {
     useAppStore.setState({
-      chatItems: { c1: [{ key: 'th1', type: 'thought', text: '內部推理', seq: 1 }] },
+      chatItems: { c1: [
+        {
+          key: 't1',
+          type: 'tool',
+          seq: 1,
+          tool: {
+            ToolCallID: 'tc1',
+            Title: '运行命令',
+            Kind: 'execute',
+            Status: 'in_progress',
+            RawInput: { command: 'npm test' },
+            Content: [{ type: 'content', content: { type: 'text', text: '实时输出' } }],
+          },
+        },
+      ] },
+      chatPermissions: {},
+    });
+    render(<ChatView chat={CHAT} active />);
+
+    expect(screen.getByTestId('chat-tool-toggle')).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByText(/实时输出/)).toBeInTheDocument();
+  });
+
+  it('工具修改文件时展示固定高度差异视图，点击文件标题打开 git 差异预览', () => {
+    const onOpenDiff = vi.fn();
+    useAppStore.setState({
+      chatItems: { c1: [
+        {
+          key: 't1',
+          type: 'tool',
+          seq: 1,
+          tool: {
+            ToolCallID: 'tc1',
+            Title: '编辑文件',
+            Kind: 'edit',
+            Status: 'completed',
+            Content: [{ type: 'diff', path: 'src/a.ts', oldText: 'a\nb\nc', newText: 'a\nx\nc' }],
+          },
+        },
+      ] },
+      chatPermissions: {},
+    });
+    render(<ChatView chat={CHAT} active onOpenDiff={onOpenDiff} />);
+
+    const diff = screen.getByTestId('chat-tool-diff');
+    expect(diff.className).toContain('max-h-40');
+    expect(diff.textContent).toContain('b');
+    expect(diff.textContent).toContain('x');
+    expect(screen.getByTestId('chat-tool-diff-stats').textContent).toContain('+1');
+    expect(screen.getByTestId('chat-tool-diff-stats').textContent).toContain('-1');
+
+    fireEvent.click(screen.getByTestId('chat-tool-diff-title'));
+    expect(onOpenDiff).toHaveBeenCalledWith('src/a.ts');
+  });
+
+  it('thought 项渲染为可折叠的「思考」区块，折叠行内展示内容摘要', () => {
+    useAppStore.setState({
+      chatItems: { c1: [{ key: 'th1', type: 'thought', text: '第一步\n思考内容', seq: 1 }] },
       chatPermissions: {},
     });
     render(<ChatView chat={CHAT} active />);
 
     expect(screen.getByText(tt('ui.chat.thought'))).toBeInTheDocument();
-    expect(screen.getByText('內部推理')).toBeInTheDocument();
+    expect(screen.getByTestId('chat-thought-summary').textContent).toBe('第一步 思考内容');
+    expect(screen.getByTestId('chat-thought-body').textContent).toContain('第一步');
   });
 
   // turn_done 此前前端完全不渲染：agent 因 max_turn_requests/max_tokens 等提前
@@ -983,8 +1051,10 @@ describe('ChatView', () => {
 
     expect(screen.getByText('用户句').closest('.selectable')).not.toBeNull();
     expect(screen.getByText('助手句').closest('.selectable')).not.toBeNull();
-    expect(screen.getByText('思考句').closest('.selectable')).not.toBeNull();
-    expect(screen.getByText(/工具输出/).closest('.selectable')).not.toBeNull();
+    expect(screen.getByTestId('chat-thought-body').closest('.selectable')).not.toBeNull();
+    // 工具完成后默认折叠，展开正文再断言可选中
+    fireEvent.click(screen.getByTestId('chat-tool-toggle'));
+    expect(screen.getByTestId('chat-tool-body').closest('.selectable')).not.toBeNull();
   });
 
   it('模型与参数控件和附件/发送同处底部操作行', async () => {

@@ -12,6 +12,7 @@ import {
   closeChat,
   closeTerminal,
   getTools,
+  gitSCM,
   isSSHWorkspaceRef,
   listChats,
   listTerminals,
@@ -43,6 +44,7 @@ import { displayTitle } from '../lib/title';
 import { terminalLabel } from '../lib/terminalLabel';
 import { TAB_ACTIVE, TAB_BASE } from '../lib/ui';
 import { sameWorkspacePath } from '../lib/workspacePath';
+import { resolveToolDiffTarget } from '../lib/gitRepoPath';
 import { LAYOUT_CENTER_DEFAULT, LAYOUT_CENTER_MAX, LAYOUT_CENTER_MIN } from '../state/store';
 import CenterSessionTabs, { type CenterSessionTabItem } from '../components/CenterSessionTabs';
 import FileTree from '../components/FileTree';
@@ -494,6 +496,26 @@ export default function WorkspaceTabView({ tab, visible }: { tab: WorkspaceTab; 
     selectCenterTab(FILES_TAB);
   };
 
+  // 聊天时间线里工具 diff 的文件标题：把文件路径解析成仓库坐标，打开中栏 working diff 页签。
+  const openToolDiff = useCallback(
+    async (filePath: string) => {
+      try {
+        const snap = await gitSCM(tab.id, '', '');
+        const target = resolveToolDiffTarget(snap?.Repos ?? [], tab.id, filePath);
+        if (!target) {
+          notify(tr('ui.chat.diff_not_git'), 'error');
+          return;
+        }
+        const key = diffTabPath('working', target.repoRel, target.path);
+        setFileTabs((s) => openPreview(s, key, 'diff'));
+        selectCenterTab(FILES_TAB);
+      } catch (e) {
+        notify(tr('ui.git.read_failed', { err: backendError(e) }), 'error');
+      }
+    },
+    [tab.id, notify, tr, selectCenterTab],
+  );
+
   // html 文件的浏览器页签（沙箱 iframe 渲染，固定不挤占预览位）。
   // 远程（SSH）工作区无本地路径，不提供浏览器预览入口。
   const isRemoteWs =
@@ -606,7 +628,7 @@ export default function WorkspaceTabView({ tab, visible }: { tab: WorkspaceTab; 
   ));
   const chatPanes = chatsForWs.map((c) => (
     <div key={c.ID} className={cn('h-full', !agentVisible(c.ID) && 'hidden')} style={fadeStyle}>
-      <ChatView chat={c} active={agentVisible(c.ID)} onRevealInTree={revealInTreePane} />
+      <ChatView chat={c} active={agentVisible(c.ID)} onRevealInTree={revealInTreePane} onOpenDiff={openToolDiff} />
     </div>
   ));
 

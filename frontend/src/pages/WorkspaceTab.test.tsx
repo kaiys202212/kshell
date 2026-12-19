@@ -3,7 +3,7 @@
 // 聊天页签：先切页签再经 chatInputRegistry 投递到输入框草稿。
 // api 层整体打桩（vi.mock），与 App.test.tsx 同一套模式；重子组件替换为轻桩。
 import '@testing-library/jest-dom/vitest';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import WorkspaceTabView from './WorkspaceTab';
 import { encodeTerminalInput } from '../lib/base64';
@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   closeChat: vi.fn(),
   closeTerminal: vi.fn(),
   getTools: vi.fn(),
+  gitSCM: vi.fn(),
   isSSHWorkspaceRef: (p: string) => typeof p === 'string' && p.startsWith('ssh://'),
   listTerminals: vi.fn(),
   listChats: vi.fn(),
@@ -43,8 +44,12 @@ vi.mock('../components/TerminalView', () => ({
   ),
 }));
 vi.mock('../components/ChatView', () => ({
-  default: ({ chat, active }: { chat: ChatInfo; active: boolean }) => (
-    <div data-testid={`chat-${chat.ID}`} data-active={String(active)} />
+  default: ({ chat, active, onOpenDiff }: { chat: ChatInfo; active: boolean; onOpenDiff?: (p: string) => void }) => (
+    <div data-testid={`chat-${chat.ID}`} data-active={String(active)}>
+      <button type="button" data-testid="chat-open-diff" onClick={() => onOpenDiff?.('src/a.ts')}>
+        open-diff
+      </button>
+    </div>
   ),
 }));
 vi.mock('../components/FileTree', () => ({ default: () => <div data-testid="file-tree" /> }));
@@ -183,6 +188,7 @@ beforeEach(() => {
   mocks.closeTerminal.mockResolvedValue(undefined);
   mocks.closeChat.mockResolvedValue(undefined);
   mocks.writeTerminal.mockResolvedValue(undefined);
+  mocks.gitSCM.mockResolvedValue({ IsRepo: true, RepoRel: '', Repos: [] });
   useAppStore.setState({
     terminals: [term],
     chats: [chat],
@@ -666,6 +672,39 @@ describe('WorkspaceTabView 恢复 pending 反馈', () => {
         (t) => t.tone === 'error' && t.title.includes(tt('ui.workspace.open_session_failed').split('{{')[0]),
       ),
     ).toBe(true);
+  });
+});
+
+describe('WorkspaceTabView 聊天工具 diff 打开 Git 差异预览', () => {
+  it('点击工具 diff 文件标题打开中栏 working diff 页签', async () => {
+    mocks.gitSCM.mockResolvedValue({
+      IsRepo: true,
+      RepoRel: '',
+      Repos: [{ Rel: '', Path: 'D:\\proj-a', Branch: 'main' }],
+    });
+    render(<WorkspaceTabView tab={{ id: 'D:\\proj-a', name: 'proj-a' }} visible />);
+    fireEvent.click(screen.getByTestId('chat-open-diff'));
+    await waitFor(() =>
+      expect(screen.getByTestId('file-tabs-pane')).toHaveAttribute(
+        'data-active',
+        'diff:working::src%2Fa.ts',
+      ),
+    );
+    expect(mocks.gitSCM).toHaveBeenCalledWith('D:\\proj-a', '', '');
+  });
+
+  it('文件不在任何 Git 仓库时提示错误且不打开页签', async () => {
+    mocks.gitSCM.mockResolvedValue({ IsRepo: false, RepoRel: '', Repos: [] });
+    render(<WorkspaceTabView tab={{ id: 'D:\\proj-a', name: 'proj-a' }} visible />);
+    fireEvent.click(screen.getByTestId('chat-open-diff'));
+    await waitFor(() =>
+      expect(
+        useAppStore.getState().toasts.some(
+          (t) => t.tone === 'error' && t.title.includes(tt('ui.chat.diff_not_git')),
+        ),
+      ).toBe(true),
+    );
+    expect(screen.getByTestId('file-tabs-pane')).toHaveAttribute('data-active', '');
   });
 });
 

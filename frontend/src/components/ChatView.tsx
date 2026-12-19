@@ -40,6 +40,8 @@ import type { ChatQueuedMessage } from '../state/store';
 import type { TimelineItem } from '../state/chatUpdate';
 import { cn } from '../lib/cn';
 import { handleAnchorClick } from '../lib/openHref';
+import { diffLines, diffStats, toolDiffs } from '../lib/toolDiff';
+import { thoughtSummary, toolSummary } from '../lib/toolSummary';
 import { Button } from './ui/button';
 import { Dialog } from './ui/dialog';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from './ui/dropdown-menu';
@@ -51,6 +53,8 @@ interface Props {
   active: boolean;
   // 工作区内文件夹附件点击回调：WorkspaceTab 层先切右栏「文件」页签再定位到目录
   onRevealInTree?: (absPath: string) => void;
+  // 工具 diff 文件标题点击：WorkspaceTab 层解析仓库坐标并打开中栏 git diff 页签
+  onOpenDiff?: (path: string) => void;
 }
 
 // 模块级稳定空数组：无消息时避免每次渲染返回新引用，防止自动滚动 effect 空转
@@ -113,20 +117,132 @@ function readAsDataURLBase64(file: File): Promise<string | null> {
   });
 }
 
-// 工具调用结果的可读文本：文本内容直接拼接；diff 无高亮能力时降级为纯文本。
+// 工具调用结果的可读文本：只拼文本 content；diff 块由 ToolCallCard 用差异视图渲染。
 function toolContentText(t?: ChatToolCall): string {
   if (!t?.Content) return '';
   const parts: string[] = [];
   for (const raw of t.Content) {
-    const item = raw as { type?: string; content?: { type?: string; text?: string }; path?: string; newText?: string };
+    const item = raw as { type?: string; content?: { type?: string; text?: string } };
     if (item?.type === 'content' && item.content?.type === 'text' && item.content.text) {
       parts.push(item.content.text);
-    } else if (item?.type === 'diff') {
-      parts.push(`--- ${item.path ?? ''}\n${item.newText ?? ''}`);
     }
   }
   return parts.join('\n');
 }
+
+// 工具是否仍在执行：pending/in_progress 默认展开显示实时内容，进入终态后折叠成一行。
+function isToolRunning(status?: string): boolean {
+  return status === 'pending' || status === 'in_progress';
+}
+
+// 工具调用卡片（独立 memo）：
+// - 普通工具：完成后默认折叠为一行（标题 + 行内摘要 + 状态），点击展开/收起；
+// - 修改文件的工具（content 含 diff 块）：固定高度差异视图，点击文件标题打开 Git 差异预览。
+const ToolCallCard = memo(function ToolCallCard({
+  tool,
+  onOpenDiff,
+}: {
+  tool: ChatToolCall;
+  onOpenDiff?: (path: string) => void;
+}) {
+  const { t } = useTranslation();
+  const [manualOpen, setManualOpen] = useState<boolean | null>(null);
+  const running = isToolRunning(tool.Status);
+  const open = manualOpen ?? running;
+  const diffs = toolDiffs(tool.Content);
+  const text = toolContentText(tool);
+  const summary = toolSummary(tool);
+  const title = tool.Title || tool.Name || t('ui.chat.tool_fallback');
+  const statusText = [tool.Kind, tool.Status].filter(Boolean).join(' · ');
+
+  if (diffs.length > 0) {
+    return (
+      <div className="rounded border border-border px-2 py-1 text-xs">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <span className="shrink-0 font-medium">{title}</span>
+          {statusText && <span className="shrink-0 text-muted-foreground">{statusText}</span>}
+        </div>
+        {diffs.map((d, i) => {
+          const lines = diffLines(d.oldText, d.newText);
+          const stats = diffStats(lines);
+          return (
+            <div key={i} className="mt-1 min-w-0">
+              <div className="flex min-w-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  data-testid="chat-tool-diff-title"
+                  title={t('ui.chat.open_git_diff')}
+                  className="min-w-0 truncate text-left font-mono text-[11px] text-primary hover:underline"
+                  onClick={() => onOpenDiff?.(d.path)}
+                >
+                  {d.path}
+                </button>
+                <span
+                  data-testid="chat-tool-diff-stats"
+                  className="shrink-0 font-mono text-[11px] text-muted-foreground"
+                >
+                  <span className="text-emerald-600">+{stats.added}</span>{' '}
+                  <span className="text-destructive">-{stats.removed}</span>
+                </span>
+              </div>
+              <div
+                data-testid="chat-tool-diff"
+                className="selectable mt-0.5 max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded border border-border/60 bg-card font-mono text-[11px] leading-5"
+              >
+                {lines.map((l, j) => (
+                  <div
+                    key={j}
+                    className={cn(
+                      'px-1',
+                      l.kind === 'add' && 'bg-emerald-500/15',
+                      l.kind === 'del' && 'bg-destructive/15',
+                    )}
+                  >
+                    {l.kind === 'add' ? '+' : l.kind === 'del' ? '-' : ' '}
+                    {l.text}
+                  </div>
+                ))}
+              </div>
+            </div>
+          );
+        })}
+        {text && (
+          <pre className="selectable mt-1 max-h-48 overflow-y-auto whitespace-pre-wrap break-words text-muted-foreground">
+            {text}
+          </pre>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="rounded border border-border px-2 py-1 text-xs">
+      <button
+        type="button"
+        data-testid="chat-tool-toggle"
+        aria-expanded={open}
+        className="flex w-full min-w-0 cursor-pointer items-center gap-1.5 text-left"
+        onClick={() => setManualOpen(!open)}
+      >
+        <span className="shrink-0 font-medium">{title}</span>
+        {summary && (
+          <span data-testid="chat-tool-summary" className="min-w-0 flex-1 truncate text-muted-foreground">
+            {summary}
+          </span>
+        )}
+        {statusText && <span className="ml-auto shrink-0 text-muted-foreground">{statusText}</span>}
+      </button>
+      {open && text && (
+        <pre
+          data-testid="chat-tool-body"
+          className="selectable mt-1 max-h-48 overflow-y-auto whitespace-pre-wrap break-words text-muted-foreground"
+        >
+          {text}
+        </pre>
+      )}
+    </div>
+  );
+});
 
 // 附件 meta 的展示名：有 Name 用 Name；图片类显示「图片」，其余退回 MimeType。
 function attachmentLabel(att: ChatAttachmentMeta, imageLabel: string): string {
@@ -144,9 +260,10 @@ interface ChatTimelineProps {
   onResume: () => void;
   onPreview: (p: { name?: string; path: string }) => void;
   onRevealInTree?: (absPath: string) => void;
+  onOpenDiff?: (path: string) => void;
 }
 
-const ChatTimeline = memo(function ChatTimeline({ items, workspace, onResume, onPreview, onRevealInTree }: ChatTimelineProps) {
+const ChatTimeline = memo(function ChatTimeline({ items, workspace, onResume, onPreview, onRevealInTree, onOpenDiff }: ChatTimelineProps) {
   const { t } = useTranslation();
   // 附件 chip 点击分派（attachmentAction 纯函数归类，副作用在此触发）：
   // preview → lightbox；default/local → 系统打开（失败 toast）；external → 外链
@@ -235,26 +352,30 @@ const ChatTimeline = memo(function ChatTimeline({ items, workspace, onResume, on
           );
         }
         if (it.type === 'thought') {
+          const summary = thoughtSummary(it.text);
           return (
             <details key={it.key} style={timelineItemStyle} className="mb-3 text-xs text-muted-foreground">
-              <summary className="cursor-pointer select-none italic">{t('ui.chat.thought')}</summary>
-              <div className="selectable mt-1 whitespace-pre-wrap break-words rounded border border-border px-2 py-1 italic">
+              <summary className="flex cursor-pointer select-none list-none items-center gap-1.5 [&::-webkit-details-marker]:hidden">
+                <span className="shrink-0 italic">{t('ui.chat.thought')}</span>
+                {summary && (
+                  <span data-testid="chat-thought-summary" className="min-w-0 flex-1 truncate not-italic opacity-80">
+                    {summary}
+                  </span>
+                )}
+              </summary>
+              <div
+                data-testid="chat-thought-body"
+                className="selectable mt-1 whitespace-pre-wrap break-words rounded border border-border px-2 py-1 italic"
+              >
                 {decodePercentText(it.text ?? '')}
               </div>
             </details>
           );
         }
         if (it.type === 'tool' && it.tool) {
-          const content = toolContentText(it.tool);
           return (
-            <div key={it.key} style={timelineItemStyle} className="mb-2 rounded border border-border px-2 py-1 text-xs">
-              <span className="font-medium">{it.tool.Title || it.tool.Name || t('ui.chat.tool_fallback')}</span>
-              <span className="ml-2 text-muted-foreground">{it.tool.Kind}{it.tool.Status ? ` · ${it.tool.Status}` : ''}</span>
-              {content && (
-                <pre className="selectable mt-1 max-h-48 overflow-y-auto whitespace-pre-wrap break-words text-muted-foreground">
-                  {content}
-                </pre>
-              )}
+            <div key={it.key} style={timelineItemStyle} className="mb-2">
+              <ToolCallCard tool={it.tool} onOpenDiff={onOpenDiff} />
             </div>
           );
         }
@@ -313,7 +434,7 @@ const ChatTimeline = memo(function ChatTimeline({ items, workspace, onResume, on
   );
 });
 
-export default function ChatView({ chat, active, onRevealInTree }: Props) {
+export default function ChatView({ chat, active, onRevealInTree, onOpenDiff }: Props) {
   const { t } = useTranslation();
   const id = chat.ID;
   // 未激活页签不订阅时间线：流式分片照常进 store，但隐藏聊天不再重复跑
@@ -798,6 +919,7 @@ export default function ChatView({ chat, active, onRevealInTree }: Props) {
           onResume={resume}
           onPreview={handlePreview}
           onRevealInTree={onRevealInTree}
+          onOpenDiff={onOpenDiff}
         />
       </div>
 
