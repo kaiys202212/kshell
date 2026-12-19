@@ -17,6 +17,12 @@ describe('toolDiffs', () => {
     expect(toolDiffs(undefined)).toEqual([]);
     expect(toolDiffs([{ type: 'content' }, { type: 'diff' }])).toEqual([]);
   });
+
+  it('缺 path 但有内容的 diff 块保留，避免内容静默丢失', () => {
+    expect(toolDiffs([{ type: 'diff', newText: 'n' }])).toEqual([
+      { path: '', oldText: '', newText: 'n' },
+    ]);
+  });
 });
 
 describe('diffLines', () => {
@@ -64,6 +70,23 @@ describe('diffLines', () => {
     expect(lines).toHaveLength(4002);
     expect(lines[0]).toEqual({ kind: 'del', text: 'o0' });
     expect(lines[2001]).toEqual({ kind: 'add', text: 'n0' });
+  });
+
+  it('大文件只改几行：裁剪公共前后缀后只输出变化段', () => {
+    const oldLines = Array.from({ length: 3000 }, (_, i) => `line ${i}`);
+    const newLines = [...oldLines];
+    newLines[1500] = 'changed';
+    const lines = diffLines(oldLines.join('\n'), newLines.join('\n'));
+    expect(lines).toHaveLength(3001);
+    expect(lines[1500]).toEqual({ kind: 'del', text: 'line 1500' });
+    expect(lines[1501]).toEqual({ kind: 'add', text: 'changed' });
+  });
+
+  it('忽略末尾换行差异', () => {
+    expect(diffLines('a\nb\n', 'a\nb')).toEqual([
+      { kind: 'ctx', text: 'a' },
+      { kind: 'ctx', text: 'b' },
+    ]);
   });
 });
 

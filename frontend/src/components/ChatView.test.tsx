@@ -274,6 +274,193 @@ describe('ChatView', () => {
     expect(screen.getByTestId('chat-thought-body').textContent).toContain('第一步');
   });
 
+  it('工具调用从执行中变为完成后自动折叠成一行', () => {
+    const tool = {
+      ToolCallID: 'tc1',
+      Title: '运行命令',
+      Kind: 'execute',
+      Status: 'in_progress',
+      RawInput: { command: 'npm test' },
+      Content: [{ type: 'content', content: { type: 'text', text: '实时输出' } }],
+    };
+    useAppStore.setState({
+      chatItems: { c1: [{ key: 't1', type: 'tool', seq: 1, tool }] },
+      chatPermissions: {},
+    });
+    render(<ChatView chat={CHAT} active />);
+    expect(screen.getByTestId('chat-tool-toggle')).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByText(/实时输出/)).toBeInTheDocument();
+
+    act(() => {
+      useAppStore.setState({
+        chatItems: { c1: [{ key: 't1', type: 'tool', seq: 1, tool: { ...tool, Status: 'completed' } }] },
+      });
+    });
+    expect(screen.getByTestId('chat-tool-toggle')).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByText(/实时输出/)).toBeNull();
+    expect(screen.getByTestId('chat-tool-summary').textContent).toContain('npm test');
+  });
+
+  it('用户手动展开工具内容后，后续更新仍保持展开', () => {
+    const tool = {
+      ToolCallID: 'tc1',
+      Title: '运行命令',
+      Kind: 'execute',
+      Status: 'completed',
+      RawInput: { command: 'npm test' },
+      Content: [{ type: 'content', content: { type: 'text', text: '旧输出' } }],
+    };
+    useAppStore.setState({
+      chatItems: { c1: [{ key: 't1', type: 'tool', seq: 1, tool }] },
+      chatPermissions: {},
+    });
+    render(<ChatView chat={CHAT} active />);
+    expect(screen.getByTestId('chat-tool-toggle')).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(screen.getByTestId('chat-tool-toggle'));
+    expect(screen.getByTestId('chat-tool-toggle')).toHaveAttribute('aria-expanded', 'true');
+
+    act(() => {
+      useAppStore.setState({
+        chatItems: {
+          c1: [{
+            key: 't1',
+            type: 'tool',
+            seq: 1,
+            tool: {
+              ...tool,
+              Content: [{ type: 'content', content: { type: 'text', text: '新输出' } }],
+            },
+          }],
+        },
+      });
+    });
+    expect(screen.getByTestId('chat-tool-toggle')).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByText(/新输出/)).toBeInTheDocument();
+  });
+
+  it('无 Status 的工具调用按执行中默认展开', () => {
+    useAppStore.setState({
+      chatItems: { c1: [
+        {
+          key: 't1',
+          type: 'tool',
+          seq: 1,
+          tool: {
+            ToolCallID: 'tc1',
+            Title: '运行命令',
+            Kind: 'execute',
+            RawInput: { command: 'npm test' },
+            Content: [{ type: 'content', content: { type: 'text', text: '进行中输出' } }],
+          },
+        },
+      ] },
+      chatPermissions: {},
+    });
+    render(<ChatView chat={CHAT} active />);
+    expect(screen.getByTestId('chat-tool-toggle')).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByText(/进行中输出/)).toBeInTheDocument();
+  });
+
+  it('thought 摘要先做百分号解码再展示', () => {
+    useAppStore.setState({
+      chatItems: { c1: [{ key: 'th1', type: 'thought', text: '分析 %E6%80%9D%E8%80%83 结果', seq: 1 }] },
+      chatPermissions: {},
+    });
+    render(<ChatView chat={CHAT} active />);
+    expect(screen.getByTestId('chat-thought-summary').textContent).toBe('分析 思考 结果');
+  });
+
+  it('diff 工具卡点击标题行可折叠/展开差异视图', () => {
+    useAppStore.setState({
+      chatItems: { c1: [
+        {
+          key: 't1',
+          type: 'tool',
+          seq: 1,
+          tool: {
+            ToolCallID: 'tc1',
+            Title: '编辑文件',
+            Kind: 'edit',
+            Status: 'completed',
+            Content: [{ type: 'diff', path: 'src/a.ts', oldText: 'a', newText: 'b' }],
+          },
+        },
+      ] },
+      chatPermissions: {},
+    });
+    render(<ChatView chat={CHAT} active />);
+    const toggle = screen.getByTestId('chat-tool-toggle');
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByTestId('chat-tool-diff')).toBeInTheDocument();
+
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByTestId('chat-tool-diff')).toBeNull();
+
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByTestId('chat-tool-diff')).toBeInTheDocument();
+  });
+
+  it('diff 超过渲染上限时截断并提示剩余行数', () => {
+    const oldLines = Array.from({ length: 400 }, (_, i) => `line ${i}`);
+    useAppStore.setState({
+      chatItems: { c1: [
+        {
+          key: 't1',
+          type: 'tool',
+          seq: 1,
+          tool: {
+            ToolCallID: 'tc1',
+            Title: '编辑文件',
+            Kind: 'edit',
+            Status: 'completed',
+            Content: [{
+              type: 'diff',
+              path: 'src/big.ts',
+              oldText: oldLines.join('\n'),
+              newText: [...oldLines, 'added'].join('\n'),
+            }],
+          },
+        },
+      ] },
+      chatPermissions: {},
+    });
+    render(<ChatView chat={CHAT} active />);
+    const diff = screen.getByTestId('chat-tool-diff');
+    // 300 行正文 + 1 行截断提示
+    expect(diff.children.length).toBe(301);
+    const more = screen.getByTestId('chat-tool-diff-more');
+    expect(more.textContent).toContain('101');
+    expect(screen.getByTestId('chat-tool-diff-stats').textContent).toContain('+1');
+  });
+
+  it('diff 与文本 content 并存时在展开状态下都展示', () => {
+    useAppStore.setState({
+      chatItems: { c1: [
+        {
+          key: 't1',
+          type: 'tool',
+          seq: 1,
+          tool: {
+            ToolCallID: 'tc1',
+            Title: '编辑文件',
+            Kind: 'edit',
+            Status: 'completed',
+            Content: [
+              { type: 'diff', path: 'src/a.ts', oldText: 'a', newText: 'b' },
+              { type: 'content', content: { type: 'text', text: '补充说明文本' } },
+            ],
+          },
+        },
+      ] },
+      chatPermissions: {},
+    });
+    render(<ChatView chat={CHAT} active />);
+    expect(screen.getByTestId('chat-tool-diff').textContent).toContain('b');
+    expect(screen.getByTestId('chat-tool-body').textContent).toContain('补充说明文本');
+  });
+
   // turn_done 此前前端完全不渲染：agent 因 max_turn_requests/max_tokens 等提前
   // 停止时毫无提示，看起来像「任务没做完却静默停了」。
   it('turn_done 带 stopReason 时渲染停止原因行', () => {

@@ -26,6 +26,25 @@ describe('resolveToolDiffTarget', () => {
     });
   });
 
+  it('Windows 大小写漂移仍匹配嵌套仓库', () => {
+    expect(resolveToolDiffTarget([rootRepo, nestedRepo], 'D:/proj', 'Sub/Lib/x.go')).toEqual({
+      repoRel: 'sub/lib',
+      path: 'x.go',
+    });
+    expect(resolveToolDiffTarget([nestedRepo], 'D:\\proj', 'D:\\proj\\SUB\\LIB\\x.go')).toEqual({
+      repoRel: 'sub/lib',
+      path: 'x.go',
+    });
+  });
+
+  it('相对路径归一化 ./ 并拒绝 .. 越界', () => {
+    expect(resolveToolDiffTarget([rootRepo], 'D:/proj', './src/./a.ts')).toEqual({
+      repoRel: '',
+      path: 'src/a.ts',
+    });
+    expect(resolveToolDiffTarget([rootRepo], 'D:/proj', '../other/a.ts')).toBeNull();
+  });
+
   it('工作区外绝对路径返回 null', () => {
     expect(resolveToolDiffTarget([rootRepo], 'D:/proj', 'D:/other/a.ts')).toBeNull();
   });

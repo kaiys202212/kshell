@@ -42,4 +42,11 @@ describe('thoughtSummary', () => {
     expect(thoughtSummary('第一行\n\n  第二行\t结束')).toBe('第一行 第二行 结束');
     expect(thoughtSummary(undefined)).toBe('');
   });
+
+  it('超长摘要截断到上限并加省略号', () => {
+    const long = '字'.repeat(300);
+    const out = thoughtSummary(long);
+    expect(out.length).toBe(201);
+    expect(out.endsWith('…')).toBe(true);
+  });
 });

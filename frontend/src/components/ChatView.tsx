@@ -130,14 +130,90 @@ function toolContentText(t?: ChatToolCall): string {
   return parts.join('\n');
 }
 
-// 工具是否仍在执行：pending/in_progress 默认展开显示实时内容，进入终态后折叠成一行。
+// 工具是否仍在执行：与后端 isTerminalToolStatus 口径对齐（含空状态按在途处理），
+// 终态默认折叠成一行；pending/in_progress 等非终态保持展开显示实时内容。
+const TERMINAL_TOOL_STATUS = new Set(['completed', 'failed', 'error', 'cancelled']);
 function isToolRunning(status?: string): boolean {
-  return status === 'pending' || status === 'in_progress';
+  return !TERMINAL_TOOL_STATUS.has(status ?? '');
 }
+
+// 单文件差异块：useMemo 缓存 LCS 结果，避免工具流式更新时重复计算；
+// 渲染行数设上限，避免超大 diff 往 DOM 里塞几千行。
+const MAX_RENDER_DIFF_LINES = 300;
+const ToolDiffBlock = memo(function ToolDiffBlock({
+  diff,
+  onOpenDiff,
+}: {
+  diff: { path: string; oldText: string; newText: string };
+  onOpenDiff?: (path: string) => void;
+}) {
+  const { t } = useTranslation();
+  const lines = useMemo(() => diffLines(diff.oldText, diff.newText), [diff.oldText, diff.newText]);
+  const stats = useMemo(() => diffStats(lines), [lines]);
+  if (lines.length === 0) return null;
+  const shown = lines.length > MAX_RENDER_DIFF_LINES ? lines.slice(0, MAX_RENDER_DIFF_LINES) : lines;
+  const rest = lines.length - shown.length;
+  const canOpen = !!diff.path && !!onOpenDiff;
+  return (
+    <div className="mt-1 min-w-0">
+      <div className="flex min-w-0 items-center gap-1.5">
+        {canOpen ? (
+          <button
+            type="button"
+            data-testid="chat-tool-diff-title"
+            title={t('ui.chat.open_git_diff')}
+            className="min-w-0 cursor-pointer truncate text-left font-mono text-[11px] text-primary hover:underline"
+            onClick={() => onOpenDiff?.(diff.path)}
+          >
+            {diff.path}
+          </button>
+        ) : (
+          <span
+            data-testid="chat-tool-diff-title"
+            className="min-w-0 truncate text-left font-mono text-[11px]"
+          >
+            {diff.path || t('ui.chat.diff_unknown_file')}
+          </span>
+        )}
+        <span
+          data-testid="chat-tool-diff-stats"
+          className="shrink-0 font-mono text-[11px] text-muted-foreground"
+        >
+          <span className="text-emerald-500">+{stats.added}</span>{' '}
+          <span className="text-destructive">-{stats.removed}</span>
+        </span>
+      </div>
+      <div
+        data-testid="chat-tool-diff"
+        className="selectable mt-0.5 max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded border border-border/60 bg-card font-mono text-[11px] leading-5"
+      >
+        {shown.map((l, j) => (
+          <div
+            key={j}
+            className={cn(
+              'px-1',
+              l.kind === 'add' && 'bg-emerald-500/15',
+              l.kind === 'del' && 'bg-destructive/15',
+            )}
+          >
+            {l.kind === 'add' ? '+' : l.kind === 'del' ? '-' : ' '}
+            {l.text}
+          </div>
+        ))}
+        {rest > 0 && (
+          <div data-testid="chat-tool-diff-more" className="px-1 text-muted-foreground">
+            {t('ui.chat.diff_truncated', { count: rest })}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+});
 
 // 工具调用卡片（独立 memo）：
 // - 普通工具：完成后默认折叠为一行（标题 + 行内摘要 + 状态），点击展开/收起；
-// - 修改文件的工具（content 含 diff 块）：固定高度差异视图，点击文件标题打开 Git 差异预览。
+// - 修改文件的工具（content 含 diff 块）：默认展开固定高度差异视图（可点击标题行收起），
+//   点击文件标题打开 Git 差异预览。
 const ToolCallCard = memo(function ToolCallCard({
   tool,
   onOpenDiff,
@@ -148,66 +224,32 @@ const ToolCallCard = memo(function ToolCallCard({
   const { t } = useTranslation();
   const [manualOpen, setManualOpen] = useState<boolean | null>(null);
   const running = isToolRunning(tool.Status);
-  const open = manualOpen ?? running;
   const diffs = toolDiffs(tool.Content);
+  // diff 工具默认展开差异视图，普通工具按运行态决定默认展开/折叠
+  const open = manualOpen ?? (diffs.length > 0 ? true : running);
   const text = toolContentText(tool);
-  const summary = toolSummary(tool);
   const title = tool.Title || tool.Name || t('ui.chat.tool_fallback');
   const statusText = [tool.Kind, tool.Status].filter(Boolean).join(' · ');
 
   if (diffs.length > 0) {
     return (
       <div className="rounded border border-border px-2 py-1 text-xs">
-        <div className="flex min-w-0 items-center gap-1.5">
+        <button
+          type="button"
+          data-testid="chat-tool-toggle"
+          aria-expanded={open}
+          className="flex w-full min-w-0 cursor-pointer items-center gap-1.5 text-left"
+          onClick={() => setManualOpen(!open)}
+        >
           <span className="shrink-0 font-medium">{title}</span>
-          {statusText && <span className="shrink-0 text-muted-foreground">{statusText}</span>}
-        </div>
-        {diffs.map((d, i) => {
-          const lines = diffLines(d.oldText, d.newText);
-          const stats = diffStats(lines);
-          return (
-            <div key={i} className="mt-1 min-w-0">
-              <div className="flex min-w-0 items-center gap-1.5">
-                <button
-                  type="button"
-                  data-testid="chat-tool-diff-title"
-                  title={t('ui.chat.open_git_diff')}
-                  className="min-w-0 truncate text-left font-mono text-[11px] text-primary hover:underline"
-                  onClick={() => onOpenDiff?.(d.path)}
-                >
-                  {d.path}
-                </button>
-                <span
-                  data-testid="chat-tool-diff-stats"
-                  className="shrink-0 font-mono text-[11px] text-muted-foreground"
-                >
-                  <span className="text-emerald-600">+{stats.added}</span>{' '}
-                  <span className="text-destructive">-{stats.removed}</span>
-                </span>
-              </div>
-              <div
-                data-testid="chat-tool-diff"
-                className="selectable mt-0.5 max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded border border-border/60 bg-card font-mono text-[11px] leading-5"
-              >
-                {lines.map((l, j) => (
-                  <div
-                    key={j}
-                    className={cn(
-                      'px-1',
-                      l.kind === 'add' && 'bg-emerald-500/15',
-                      l.kind === 'del' && 'bg-destructive/15',
-                    )}
-                  >
-                    {l.kind === 'add' ? '+' : l.kind === 'del' ? '-' : ' '}
-                    {l.text}
-                  </div>
-                ))}
-              </div>
-            </div>
-          );
-        })}
-        {text && (
-          <pre className="selectable mt-1 max-h-48 overflow-y-auto whitespace-pre-wrap break-words text-muted-foreground">
+          {statusText && <span className="ml-auto shrink-0 text-muted-foreground">{statusText}</span>}
+        </button>
+        {open && diffs.map((d, i) => <ToolDiffBlock key={i} diff={d} onOpenDiff={onOpenDiff} />)}
+        {open && text && (
+          <pre
+            data-testid="chat-tool-body"
+            className="selectable mt-1 max-h-48 overflow-y-auto whitespace-pre-wrap break-words text-muted-foreground"
+          >
             {text}
           </pre>
         )}
@@ -215,6 +257,7 @@ const ToolCallCard = memo(function ToolCallCard({
     );
   }
 
+  const summary = toolSummary(tool);
   return (
     <div className="rounded border border-border px-2 py-1 text-xs">
       <button
@@ -352,10 +395,12 @@ const ChatTimeline = memo(function ChatTimeline({ items, workspace, onResume, on
           );
         }
         if (it.type === 'thought') {
-          const summary = thoughtSummary(it.text);
+          const decoded = decodePercentText(it.text ?? '');
+          const summary = thoughtSummary(decoded);
           return (
-            <details key={it.key} style={timelineItemStyle} className="mb-3 text-xs text-muted-foreground">
+            <details key={it.key} style={timelineItemStyle} className="group mb-3 text-xs text-muted-foreground">
               <summary className="flex cursor-pointer select-none list-none items-center gap-1.5 [&::-webkit-details-marker]:hidden">
+                <span className="shrink-0 transition-transform group-open:rotate-90">▸</span>
                 <span className="shrink-0 italic">{t('ui.chat.thought')}</span>
                 {summary && (
                   <span data-testid="chat-thought-summary" className="min-w-0 flex-1 truncate not-italic opacity-80">
@@ -367,7 +412,7 @@ const ChatTimeline = memo(function ChatTimeline({ items, workspace, onResume, on
                 data-testid="chat-thought-body"
                 className="selectable mt-1 whitespace-pre-wrap break-words rounded border border-border px-2 py-1 italic"
               >
-                {decodePercentText(it.text ?? '')}
+                {decoded}
               </div>
             </details>
           );

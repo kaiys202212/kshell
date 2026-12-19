@@ -1,6 +1,8 @@
 // 时间线折叠行的行内摘要：思考正文、工具调用的相关数据（命令/路径/输出首行）。
-// 只做单行压缩，超长省略交给 CSS truncate。
+// 数据层限制长度，超长部分交给 CSS truncate 做视口级省略。
 import type { ChatToolCall } from './api';
+
+const MAX_SUMMARY = 200;
 
 const SUMMARY_KEYS = [
   'command',
@@ -18,7 +20,8 @@ const SUMMARY_KEYS = [
 ];
 
 function squash(s: string): string {
-  return s.replace(/\s+/g, ' ').trim();
+  const one = s.replace(/\s+/g, ' ').trim();
+  return one.length > MAX_SUMMARY ? `${one.slice(0, MAX_SUMMARY)}…` : one;
 }
 
 export function thoughtSummary(text: string | undefined): string {
@@ -45,7 +48,7 @@ export function toolSummary(tool: ChatToolCall): string {
     const item = block as { type?: string; content?: { type?: string; text?: string } };
     if (item?.type === 'content' && item.content?.type === 'text' && item.content.text) {
       const line = item.content.text.split('\n').map((l) => l.trim()).find(Boolean);
-      if (line) return line;
+      if (line) return squash(line);
     }
   }
   return '';

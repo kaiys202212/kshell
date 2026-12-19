@@ -49,6 +49,9 @@ vi.mock('../components/ChatView', () => ({
       <button type="button" data-testid="chat-open-diff" onClick={() => onOpenDiff?.('src/a.ts')}>
         open-diff
       </button>
+      <button type="button" data-testid="chat-open-nested-diff" onClick={() => onOpenDiff?.('packages/app/src/a.ts')}>
+        open-nested-diff
+      </button>
     </div>
   ),
 }));
@@ -691,6 +694,25 @@ describe('WorkspaceTabView 聊天工具 diff 打开 Git 差异预览', () => {
       ),
     );
     expect(mocks.gitSCM).toHaveBeenCalledWith('D:\\proj-a', '', '');
+  });
+
+  it('嵌套仓库取最长前缀仓库并生成对应 diff 页签', async () => {
+    mocks.gitSCM.mockResolvedValue({
+      IsRepo: true,
+      RepoRel: '',
+      Repos: [
+        { Rel: '', Path: 'D:\\proj-a', Branch: 'main' },
+        { Rel: 'packages/app', Path: 'D:\\proj-a\\packages\\app', Branch: 'dev' },
+      ],
+    });
+    render(<WorkspaceTabView tab={{ id: 'D:\\proj-a', name: 'proj-a' }} visible />);
+    fireEvent.click(screen.getByTestId('chat-open-nested-diff'));
+    await waitFor(() =>
+      expect(screen.getByTestId('file-tabs-pane')).toHaveAttribute(
+        'data-active',
+        'diff:working:packages%2Fapp:src%2Fa.ts',
+      ),
+    );
   });
 
   it('文件不在任何 Git 仓库时提示错误且不打开页签', async () => {
