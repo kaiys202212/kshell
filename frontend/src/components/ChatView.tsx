@@ -210,6 +210,52 @@ const ToolDiffBlock = memo(function ToolDiffBlock({
   );
 });
 
+// 思考区块（独立 memo）：
+// - 最新一条思考在模型仍在输出（active）时默认展开，思考结束（不再是最后一条/会话停止运行）
+//   后自动折叠成一行摘要；用户手动切换优先。
+// - 展开正文限制高度并内部滚动；自动滚动由 ChatView 外层 effect 统一处理（先外后内）。
+const ThoughtBlock = memo(function ThoughtBlock({
+  text,
+  active,
+}: {
+  text: string;
+  active: boolean;
+}) {
+  const { t } = useTranslation();
+  const [manualOpen, setManualOpen] = useState<boolean | null>(null);
+  const open = manualOpen ?? active;
+  const decoded = decodePercentText(text);
+  const summary = thoughtSummary(decoded);
+  return (
+    <div className="text-xs text-muted-foreground">
+      <button
+        type="button"
+        data-testid="chat-thought-toggle"
+        aria-expanded={open}
+        className="flex w-full min-w-0 cursor-pointer select-none items-center gap-1.5 text-left"
+        onClick={() => setManualOpen(!open)}
+      >
+        <span className={cn('shrink-0 transition-transform', open && 'rotate-90')}>▸</span>
+        <span className="shrink-0 italic">{t('ui.chat.thought')}</span>
+        {summary && (
+          <span data-testid="chat-thought-summary" className="min-w-0 flex-1 truncate not-italic opacity-80">
+            {summary}
+          </span>
+        )}
+      </button>
+      {open && (
+        <div
+          data-testid="chat-thought-body"
+          data-active-thought={active ? 'true' : undefined}
+          className="selectable mt-1 max-h-64 overflow-y-auto whitespace-pre-wrap break-words rounded border border-border px-2 py-1 italic"
+        >
+          {decoded}
+        </div>
+      )}
+    </div>
+  );
+});
+
 // 工具调用卡片（独立 memo）：
 // - 普通工具：完成后默认折叠为一行（标题 + 行内摘要 + 状态），点击展开/收起；
 // - 修改文件的工具（content 含 diff 块）：默认展开固定高度差异视图（可点击标题行收起），
@@ -300,13 +346,14 @@ function attachmentLabel(att: ChatAttachmentMeta, imageLabel: string): string {
 interface ChatTimelineProps {
   items: TimelineItem[];
   workspace: string;
+  running: boolean;
   onResume: () => void;
   onPreview: (p: { name?: string; path: string }) => void;
   onRevealInTree?: (absPath: string) => void;
   onOpenDiff?: (path: string) => void;
 }
 
-const ChatTimeline = memo(function ChatTimeline({ items, workspace, onResume, onPreview, onRevealInTree, onOpenDiff }: ChatTimelineProps) {
+const ChatTimeline = memo(function ChatTimeline({ items, workspace, running, onResume, onPreview, onRevealInTree, onOpenDiff }: ChatTimelineProps) {
   const { t } = useTranslation();
   // 附件 chip 点击分派（attachmentAction 纯函数归类，副作用在此触发）：
   // preview → lightbox；default/local → 系统打开（失败 toast）；external → 外链
@@ -369,9 +416,10 @@ const ChatTimeline = memo(function ChatTimeline({ items, workspace, onResume, on
     );
   };
 
+  const lastIdx = items.length - 1;
   return (
     <>
-      {items.map((it) => {
+      {items.map((it, i) => {
         if (it.type === 'user' || it.type === 'assistant') {
           return (
             <div key={it.key} style={timelineItemStyle} className={cn('mb-3', it.type === 'user' ? 'text-right' : '')}>
@@ -395,26 +443,10 @@ const ChatTimeline = memo(function ChatTimeline({ items, workspace, onResume, on
           );
         }
         if (it.type === 'thought') {
-          const decoded = decodePercentText(it.text ?? '');
-          const summary = thoughtSummary(decoded);
           return (
-            <details key={it.key} style={timelineItemStyle} className="group mb-3 text-xs text-muted-foreground">
-              <summary className="flex cursor-pointer select-none list-none items-center gap-1.5 [&::-webkit-details-marker]:hidden">
-                <span className="shrink-0 transition-transform group-open:rotate-90">▸</span>
-                <span className="shrink-0 italic">{t('ui.chat.thought')}</span>
-                {summary && (
-                  <span data-testid="chat-thought-summary" className="min-w-0 flex-1 truncate not-italic opacity-80">
-                    {summary}
-                  </span>
-                )}
-              </summary>
-              <div
-                data-testid="chat-thought-body"
-                className="selectable mt-1 whitespace-pre-wrap break-words rounded border border-border px-2 py-1 italic"
-              >
-                {decoded}
-              </div>
-            </details>
+            <div key={it.key} style={timelineItemStyle} className="mb-3">
+              <ThoughtBlock text={it.text ?? ''} active={running && i === lastIdx} />
+            </div>
           );
         }
         if (it.type === 'tool' && it.tool) {
@@ -608,8 +640,14 @@ export default function ChatView({ chat, active, onRevealInTree, onOpenDiff }: P
     if (!active) return;
     if (!atBottom.current) return;
     const el = scrollRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [items, active]);
+    if (!el) return;
+    // 先滚外侧时间线，再处理展开思考正文的内层滚动：内层溢出时才滚到底
+    el.scrollTop = el.scrollHeight;
+    const inner = el.querySelector<HTMLElement>('[data-active-thought="true"]');
+    if (inner && inner.scrollHeight > inner.clientHeight) {
+      inner.scrollTop = inner.scrollHeight;
+    }
+  }, [items, active, running]);
 
   // ImageLightbox 走 Radix Portal 渲染到 body，不受父级 hidden 类约束：
   // ChatView 常驻挂载（切页签仅加 hidden 不卸载），失活时若不回收预览状态，
@@ -957,10 +995,16 @@ export default function ChatView({ chat, active, onRevealInTree, onOpenDiff }: P
           {t('ui.chat.status_authenticating')}
         </div>
       )}
-      <div ref={scrollRef} onScroll={handleScroll} className="flex-1 overflow-y-auto overflow-x-hidden px-3 py-2">
+      <div
+        ref={scrollRef}
+        data-testid="chat-timeline-scroll"
+        onScroll={handleScroll}
+        className="flex-1 overflow-y-auto overflow-x-hidden px-3 py-2"
+      >
         <ChatTimeline
           items={items}
           workspace={chat.Workspace}
+          running={running}
           onResume={resume}
           onPreview={handlePreview}
           onRevealInTree={onRevealInTree}

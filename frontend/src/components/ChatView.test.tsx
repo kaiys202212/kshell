@@ -262,7 +262,7 @@ describe('ChatView', () => {
     expect(onOpenDiff).toHaveBeenCalledWith('src/a.ts');
   });
 
-  it('thought 项渲染为可折叠的「思考」区块，折叠行内展示内容摘要', () => {
+  it('thought 项默认折叠成一行并展示内容摘要，点击可展开', () => {
     useAppStore.setState({
       chatItems: { c1: [{ key: 'th1', type: 'thought', text: '第一步\n思考内容', seq: 1 }] },
       chatPermissions: {},
@@ -271,7 +271,183 @@ describe('ChatView', () => {
 
     expect(screen.getByText(tt('ui.chat.thought'))).toBeInTheDocument();
     expect(screen.getByTestId('chat-thought-summary').textContent).toBe('第一步 思考内容');
+    expect(screen.getByTestId('chat-thought-toggle')).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByTestId('chat-thought-body')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('chat-thought-toggle'));
+    expect(screen.getByTestId('chat-thought-toggle')).toHaveAttribute('aria-expanded', 'true');
     expect(screen.getByTestId('chat-thought-body').textContent).toContain('第一步');
+  });
+
+  it('最新一条思考在模型输出中默认展开，思考结束后自动折叠', () => {
+    const runningChat = { ...CHAT, Status: 'running' };
+    useAppStore.setState({
+      chats: [runningChat],
+      chatItems: { c1: [{ key: 'th1', type: 'thought', text: '正在思考', seq: 1 }] },
+      chatPermissions: {},
+    });
+    render(<ChatView chat={runningChat} active />);
+
+    expect(screen.getByTestId('chat-thought-toggle')).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByTestId('chat-thought-body').textContent).toContain('正在思考');
+    expect(screen.getByTestId('chat-thought-body').className).toContain('max-h-64');
+    expect(screen.getByTestId('chat-thought-body').className).toContain('overflow-y-auto');
+
+    // 后续出现助手正文：思考完成，自动折叠
+    act(() => {
+      useAppStore.setState({
+        chatItems: {
+          c1: [
+            { key: 'th1', type: 'thought', text: '正在思考', seq: 1 },
+            { key: 'm1', type: 'assistant', text: '回答', seq: 2 },
+          ],
+        },
+      });
+    });
+    expect(screen.getByTestId('chat-thought-toggle')).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByTestId('chat-thought-body')).toBeNull();
+  });
+
+  it('会话停止运行后最新思考自动折叠', () => {
+    const runningChat = { ...CHAT, Status: 'running' };
+    useAppStore.setState({
+      chats: [runningChat],
+      chatItems: { c1: [{ key: 'th1', type: 'thought', text: '思考', seq: 1 }] },
+      chatPermissions: {},
+    });
+    const { rerender } = render(<ChatView chat={runningChat} active />);
+    expect(screen.getByTestId('chat-thought-toggle')).toHaveAttribute('aria-expanded', 'true');
+
+    rerender(<ChatView chat={{ ...CHAT, Status: 'ready' }} active />);
+    expect(screen.getByTestId('chat-thought-toggle')).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByTestId('chat-thought-body')).toBeNull();
+  });
+
+  it('只展开最新一条思考，更早的思考保持折叠', () => {
+    const runningChat = { ...CHAT, Status: 'running' };
+    useAppStore.setState({
+      chats: [runningChat],
+      chatItems: {
+        c1: [
+          { key: 'th1', type: 'thought', text: '旧思考', seq: 1 },
+          { key: 'th2', type: 'thought', text: '新思考', seq: 2 },
+        ],
+      },
+      chatPermissions: {},
+    });
+    render(<ChatView chat={runningChat} active />);
+
+    const toggles = screen.getAllByTestId('chat-thought-toggle');
+    expect(toggles).toHaveLength(2);
+    expect(toggles[0]).toHaveAttribute('aria-expanded', 'false');
+    expect(toggles[1]).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByTestId('chat-thought-body').textContent).toContain('新思考');
+  });
+
+  it('用户手动收起思考后，后续流式更新仍保持收起', () => {
+    const runningChat = { ...CHAT, Status: 'running' };
+    useAppStore.setState({
+      chats: [runningChat],
+      chatItems: { c1: [{ key: 'th1', type: 'thought', text: '第一段', seq: 1 }] },
+      chatPermissions: {},
+    });
+    render(<ChatView chat={runningChat} active />);
+    const toggle = screen.getByTestId('chat-thought-toggle');
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+
+    act(() => {
+      useAppStore.setState({
+        chatItems: { c1: [{ key: 'th1', type: 'thought', text: '第一段第二段', seq: 2 }] },
+      });
+    });
+    expect(screen.getByTestId('chat-thought-toggle')).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByTestId('chat-thought-body')).toBeNull();
+  });
+
+  it('流式思考自动滚动：先滚外侧时间线，内层正文溢出时再滚内层', () => {
+    const runningChat = { ...CHAT, Status: 'running' };
+    useAppStore.setState({
+      chats: [runningChat],
+      chatItems: { c1: [{ key: 'th1', type: 'thought', text: '第一行', seq: 1 }] },
+      chatPermissions: {},
+    });
+    render(<ChatView chat={runningChat} active />);
+    const outer = screen.getByTestId('chat-timeline-scroll');
+    const inner = screen.getByTestId('chat-thought-body');
+    const calls: string[] = [];
+    let outerTop = 0;
+    let innerTop = 0;
+    Object.defineProperty(outer, 'scrollHeight', { configurable: true, value: 1200 });
+    Object.defineProperty(outer, 'scrollTop', {
+      configurable: true,
+      get: () => outerTop,
+      set: (v: number) => {
+        outerTop = v;
+        calls.push(`outer:${v}`);
+      },
+    });
+    Object.defineProperty(inner, 'scrollHeight', { configurable: true, value: 800 });
+    Object.defineProperty(inner, 'clientHeight', { configurable: true, value: 256 });
+    Object.defineProperty(inner, 'scrollTop', {
+      configurable: true,
+      get: () => innerTop,
+      set: (v: number) => {
+        innerTop = v;
+        calls.push(`inner:${v}`);
+      },
+    });
+
+    act(() => {
+      useAppStore.setState({
+        chatItems: { c1: [{ key: 'th1', type: 'thought', text: '第一行\n第二行', seq: 2 }] },
+      });
+    });
+
+    expect(outerTop).toBe(1200);
+    expect(innerTop).toBe(800);
+    expect(calls).toEqual(['outer:1200', 'inner:800']);
+  });
+
+  it('内层思考正文未溢出时只滚动外层时间线', () => {
+    const runningChat = { ...CHAT, Status: 'running' };
+    useAppStore.setState({
+      chats: [runningChat],
+      chatItems: { c1: [{ key: 'th1', type: 'thought', text: '第一行', seq: 1 }] },
+      chatPermissions: {},
+    });
+    render(<ChatView chat={runningChat} active />);
+    const outer = screen.getByTestId('chat-timeline-scroll');
+    const inner = screen.getByTestId('chat-thought-body');
+    const calls: string[] = [];
+    let innerTop = 0;
+    Object.defineProperty(outer, 'scrollHeight', { configurable: true, value: 1200 });
+    Object.defineProperty(outer, 'scrollTop', {
+      configurable: true,
+      get: () => 0,
+      set: (v: number) => calls.push(`outer:${v}`),
+    });
+    Object.defineProperty(inner, 'scrollHeight', { configurable: true, value: 200 });
+    Object.defineProperty(inner, 'clientHeight', { configurable: true, value: 256 });
+    Object.defineProperty(inner, 'scrollTop', {
+      configurable: true,
+      get: () => innerTop,
+      set: (v: number) => {
+        innerTop = v;
+        calls.push(`inner:${v}`);
+      },
+    });
+
+    act(() => {
+      useAppStore.setState({
+        chatItems: { c1: [{ key: 'th1', type: 'thought', text: '第一行\n第二行', seq: 2 }] },
+      });
+    });
+
+    expect(calls).toEqual(['outer:1200']);
+    expect(innerTop).toBe(0);
   });
 
   it('工具调用从执行中变为完成后自动折叠成一行', () => {
@@ -1238,6 +1414,8 @@ describe('ChatView', () => {
 
     expect(screen.getByText('用户句').closest('.selectable')).not.toBeNull();
     expect(screen.getByText('助手句').closest('.selectable')).not.toBeNull();
+    // 思考默认折叠，展开正文再断言可选中
+    fireEvent.click(screen.getByTestId('chat-thought-toggle'));
     expect(screen.getByTestId('chat-thought-body').closest('.selectable')).not.toBeNull();
     // 工具完成后默认折叠，展开正文再断言可选中
     fireEvent.click(screen.getByTestId('chat-tool-toggle'));
