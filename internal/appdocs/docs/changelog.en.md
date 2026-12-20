@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.1.39 (2026-12-20)
+
+- Cleaner ACP chat timeline: tool calls now start collapsed to a single line showing the tool name (such as `bash` or `edit`) and a command/argument summary that truncates when long; click to expand live output or full content, and a manual expand is no longer collapsed by later updates.
+- The latest thought is shown while it streams: while the model is still outputting, the newest thought expands and follows along (scrolling the timeline first, then the thought body when it overflows), and collapses to a one-line summary once the thought ends; earlier thoughts start collapsed.
+- Review file edits inline: edit tools show a height-limited diff view (about 160px with internal scrolling, and a remaining-line hint beyond 300 lines), and clicking the file title opens the Git diff preview in the center pane; when the agent returns no diff block, a diff is derived from the tool arguments (old/new content).
+- Fixed timeline item state leaking across turns when the same message ID is reused.
+
 ## v0.1.38 (2026-12-15)
 
 - Smoother streaming output: token-level ACP text is now merged per session in the background (roughly one batch per 60ms) before being pushed to the UI, while tool calls, plans and turn-end events are still delivered immediately and in order; running several sessions at once no longer floods the process IPC, and Markdown re-renders drop accordingly.
