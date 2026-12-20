@@ -329,7 +329,7 @@ describe('ChatView', () => {
     expect(screen.queryByTestId('chat-tool-diff')).toBeNull();
   });
 
-  it('执行中的工具调用默认展开', () => {
+  it('执行中的工具调用默认折叠成一行，点击可展开实时输出', () => {
     useAppStore.setState({
       chatItems: { c1: [
         {
@@ -350,7 +350,13 @@ describe('ChatView', () => {
     });
     render(<ChatView chat={CHAT} active />);
 
-    expect(screen.getByTestId('chat-tool-toggle')).toHaveAttribute('aria-expanded', 'true');
+    const toggle = screen.getByTestId('chat-tool-toggle');
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.getByTestId('chat-tool-summary').textContent).toContain('npm test');
+    expect(screen.queryByText(/实时输出/)).toBeNull();
+
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
     expect(screen.getByText(/实时输出/)).toBeInTheDocument();
   });
 
@@ -683,7 +689,7 @@ describe('ChatView', () => {
     expect(calls).toEqual(['outer:1200', 'active:800']);
   });
 
-  it('工具调用从执行中变为完成后自动折叠成一行', () => {
+  it('工具调用从执行中变为完成后仍保持折叠成一行', () => {
     const tool = {
       ToolCallID: 'tc1',
       Title: '运行命令',
@@ -697,8 +703,8 @@ describe('ChatView', () => {
       chatPermissions: {},
     });
     render(<ChatView chat={CHAT} active />);
-    expect(screen.getByTestId('chat-tool-toggle')).toHaveAttribute('aria-expanded', 'true');
-    expect(screen.getByText(/实时输出/)).toBeInTheDocument();
+    expect(screen.getByTestId('chat-tool-toggle')).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.getByTestId('chat-tool-summary').textContent).toContain('npm test');
 
     act(() => {
       useAppStore.setState({
@@ -747,7 +753,7 @@ describe('ChatView', () => {
     expect(screen.getByText(/新输出/)).toBeInTheDocument();
   });
 
-  it('无 Status 的工具调用按执行中默认展开', () => {
+  it('无 Status 的工具调用按执行中默认折叠', () => {
     useAppStore.setState({
       chatItems: { c1: [
         {
@@ -766,8 +772,61 @@ describe('ChatView', () => {
       chatPermissions: {},
     });
     render(<ChatView chat={CHAT} active />);
-    expect(screen.getByTestId('chat-tool-toggle')).toHaveAttribute('aria-expanded', 'true');
-    expect(screen.getByText(/进行中输出/)).toBeInTheDocument();
+    expect(screen.getByTestId('chat-tool-toggle')).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByText(/进行中输出/)).toBeNull();
+  });
+
+  it('工具执行中标题行与思考一致：工具名 + 执行内容摘要，不渲染正文/差异', () => {
+    useAppStore.setState({
+      chatItems: { c1: [
+        {
+          key: 't1',
+          type: 'tool',
+          seq: 1,
+          tool: {
+            ToolCallID: 'tc1',
+            Name: 'bash',
+            Title: '运行命令',
+            Kind: 'execute',
+            Status: 'in_progress',
+            RawInput: { command: 'npm run build' },
+            Content: [{ type: 'content', content: { type: 'text', text: '实时输出' } }],
+          },
+        },
+        {
+          key: 't2',
+          type: 'tool',
+          seq: 2,
+          tool: {
+            ToolCallID: 'tc2',
+            Name: 'edit',
+            Kind: 'edit',
+            Status: 'in_progress',
+            RawInput: { file_path: 'src/a.ts', old_string: 'old', new_string: 'new' },
+          },
+        },
+      ] },
+      chatPermissions: {},
+    });
+    render(<ChatView chat={CHAT} active />);
+
+    const toggles = screen.getAllByTestId('chat-tool-toggle');
+    // 执行中默认折叠，标题行展示工具名与参数摘要，正文/差异不渲染
+    for (const toggle of toggles) {
+      expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    }
+    expect(toggles[0].textContent).toContain('bash');
+    expect(toggles[0].textContent).toContain('npm run build');
+    expect(screen.queryByTestId('chat-tool-body')).toBeNull();
+    expect(toggles[1].textContent).toContain('edit');
+    expect(toggles[1].textContent).toContain('src/a.ts');
+    expect(screen.queryByTestId('chat-tool-diff')).toBeNull();
+
+    // 点击展开后展示执行内容与差异视图
+    fireEvent.click(toggles[0]);
+    expect(screen.getByTestId('chat-tool-body').textContent).toContain('实时输出');
+    fireEvent.click(toggles[1]);
+    expect(screen.getByTestId('chat-tool-diff').textContent).toContain('old');
   });
 
   it('thought 摘要先做百分号解码再展示', () => {

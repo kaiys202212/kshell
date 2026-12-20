@@ -257,9 +257,10 @@ const ThoughtBlock = memo(function ThoughtBlock({
 });
 
 // 工具调用卡片（独立 memo）：
-// - 普通工具：完成后默认折叠为一行（标题 + 行内摘要 + 状态），点击展开/收起；
-// - 修改文件的工具（content 含 diff 块）：默认展开固定高度差异视图（可点击标题行收起），
-//   点击文件标题打开 Git 差异预览。
+// - 与思考区块一致：执行中默认折叠成一行（标题行 = 工具名 + 参数摘要 + 状态），
+//   点击展开实时内容；普通工具完成后保持折叠；
+// - 修改文件的工具（content 含 diff 块或 RawInput 可推导差异）：完成后默认展开固定高度
+//   差异视图（可点击标题行收起），点击文件标题打开 Git 差异预览。
 const ToolCallCard = memo(function ToolCallCard({
   tool,
   onOpenDiff,
@@ -271,8 +272,8 @@ const ToolCallCard = memo(function ToolCallCard({
   const [manualOpen, setManualOpen] = useState<boolean | null>(null);
   const running = isToolRunning(tool.Status);
   const diffs = resolveToolDiffs(tool);
-  // diff 工具默认展开差异视图，普通工具按运行态决定默认展开/折叠
-  const open = manualOpen ?? (diffs.length > 0 ? true : running);
+  // 执行中一律先折叠成一行（类似 think）；完成后 diff 工具默认展开差异视图
+  const open = manualOpen ?? (!running && diffs.length > 0);
   const text = toolContentText(tool);
   // 标题用执行的工具名（如 shell/edit），缺失时回退 agent 给的可读标题
   const title = tool.Name || tool.Title || t('ui.chat.tool_fallback');
@@ -289,6 +290,7 @@ const ToolCallCard = memo(function ToolCallCard({
           className="flex w-full min-w-0 cursor-pointer items-center gap-1.5 text-left"
           onClick={() => setManualOpen(!open)}
         >
+          <span className={cn('shrink-0 transition-transform', open && 'rotate-90')}>▸</span>
           <span className="shrink-0 font-medium">{title}</span>
           {diffSummary && (
             <span data-testid="chat-tool-summary" className="min-w-0 flex-1 truncate text-muted-foreground">
@@ -320,6 +322,7 @@ const ToolCallCard = memo(function ToolCallCard({
         className="flex w-full min-w-0 cursor-pointer items-center gap-1.5 text-left"
         onClick={() => setManualOpen(!open)}
       >
+        <span className={cn('shrink-0 transition-transform', open && 'rotate-90')}>▸</span>
         <span className="shrink-0 font-medium">{title}</span>
         {summary && (
           <span data-testid="chat-tool-summary" className="min-w-0 flex-1 truncate text-muted-foreground">
