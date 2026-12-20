@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { diffLines, diffStats, toolDiffs } from './toolDiff';
+import { diffLines, diffStats, resolveToolDiffs, toolDiffs } from './toolDiff';
 
 describe('toolDiffs', () => {
   it('提取 content 中的 diff 块，忽略文本块', () => {
@@ -22,6 +22,98 @@ describe('toolDiffs', () => {
     expect(toolDiffs([{ type: 'diff', newText: 'n' }])).toEqual([
       { path: '', oldText: '', newText: 'n' },
     ]);
+  });
+});
+
+describe('resolveToolDiffs', () => {
+  it('content 含 diff 块时优先使用 content', () => {
+    expect(
+      resolveToolDiffs({
+        ToolCallID: '1',
+        Name: 'edit',
+        Kind: 'edit',
+        RawInput: { file_path: 'b.ts', old_string: 'o', new_string: 'n' },
+        Content: [{ type: 'diff', path: 'a.ts', oldText: 'x', newText: 'y' }],
+      }),
+    ).toEqual([{ path: 'a.ts', oldText: 'x', newText: 'y' }]);
+  });
+
+  it('edit 工具无 diff 块时从 RawInput old_string/new_string 推导', () => {
+    expect(
+      resolveToolDiffs({
+        ToolCallID: '1',
+        Name: 'edit',
+        Kind: 'edit',
+        RawInput: { file_path: 'src/a.ts', old_string: 'a', new_string: 'b' },
+      }),
+    ).toEqual([{ path: 'src/a.ts', oldText: 'a', newText: 'b' }]);
+  });
+
+  it('仅 Name 为 Edit 也识别，并支持 old_text/new_text 与 before/after', () => {
+    expect(
+      resolveToolDiffs({
+        ToolCallID: '1',
+        Name: 'Edit',
+        RawInput: { path: 'a.ts', old_text: 'o', new_text: 'n' },
+      }),
+    ).toEqual([{ path: 'a.ts', oldText: 'o', newText: 'n' }]);
+    expect(
+      resolveToolDiffs({
+        ToolCallID: '1',
+        Name: 'str_replace_editor',
+        RawInput: { filePath: 'b.ts', before: 'o', after: 'n' },
+      }),
+    ).toEqual([{ path: 'b.ts', oldText: 'o', newText: 'n' }]);
+  });
+
+  it('整文件写入 content 视为全新增', () => {
+    expect(
+      resolveToolDiffs({
+        ToolCallID: '1',
+        Name: 'write',
+        Kind: 'edit',
+        RawInput: { file_path: 'new.ts', content: 'hello\nworld' },
+      }),
+    ).toEqual([{ path: 'new.ts', oldText: '', newText: 'hello\nworld' }]);
+  });
+
+  it('RawInput 为 JSON 字符串时解析后推导', () => {
+    expect(
+      resolveToolDiffs({
+        ToolCallID: '1',
+        Name: 'edit',
+        RawInput: JSON.stringify({ file_path: 'a.ts', old_string: 'o', new_string: 'n' }),
+      }),
+    ).toEqual([{ path: 'a.ts', oldText: 'o', newText: 'n' }]);
+  });
+
+  it('非编辑工具不回退，避免 shell 等误判', () => {
+    expect(
+      resolveToolDiffs({
+        ToolCallID: '1',
+        Name: 'shell',
+        Kind: 'execute',
+        RawInput: { old_string: 'o', new_string: 'n' },
+      }),
+    ).toEqual([]);
+  });
+
+  it('无可用差异内容时不生成空 diff', () => {
+    expect(
+      resolveToolDiffs({
+        ToolCallID: '1',
+        Name: 'edit',
+        Kind: 'edit',
+        RawInput: { file_path: 'a.ts' },
+      }),
+    ).toEqual([]);
+    expect(
+      resolveToolDiffs({
+        ToolCallID: '1',
+        Name: 'edit',
+        RawInput: '{not json',
+      }),
+    ).toEqual([]);
   });
 });
 

@@ -40,7 +40,7 @@ import type { ChatQueuedMessage } from '../state/store';
 import type { TimelineItem } from '../state/chatUpdate';
 import { cn } from '../lib/cn';
 import { handleAnchorClick } from '../lib/openHref';
-import { diffLines, diffStats, toolDiffs } from '../lib/toolDiff';
+import { diffLines, diffStats, resolveToolDiffs } from '../lib/toolDiff';
 import { thoughtSummary, toolSummary } from '../lib/toolSummary';
 import { Button } from './ui/button';
 import { Dialog } from './ui/dialog';
@@ -270,12 +270,14 @@ const ToolCallCard = memo(function ToolCallCard({
   const { t } = useTranslation();
   const [manualOpen, setManualOpen] = useState<boolean | null>(null);
   const running = isToolRunning(tool.Status);
-  const diffs = toolDiffs(tool.Content);
+  const diffs = resolveToolDiffs(tool);
   // diff 工具默认展开差异视图，普通工具按运行态决定默认展开/折叠
   const open = manualOpen ?? (diffs.length > 0 ? true : running);
   const text = toolContentText(tool);
-  const title = tool.Title || tool.Name || t('ui.chat.tool_fallback');
+  // 标题用执行的工具名（如 shell/edit），缺失时回退 agent 给的可读标题
+  const title = tool.Name || tool.Title || t('ui.chat.tool_fallback');
   const statusText = [tool.Kind, tool.Status].filter(Boolean).join(' · ');
+  const diffSummary = diffs.map((d) => d.path).filter(Boolean).join(', ') || toolSummary(tool);
 
   if (diffs.length > 0) {
     return (
@@ -288,6 +290,11 @@ const ToolCallCard = memo(function ToolCallCard({
           onClick={() => setManualOpen(!open)}
         >
           <span className="shrink-0 font-medium">{title}</span>
+          {diffSummary && (
+            <span data-testid="chat-tool-summary" className="min-w-0 flex-1 truncate text-muted-foreground">
+              {diffSummary}
+            </span>
+          )}
           {statusText && <span className="ml-auto shrink-0 text-muted-foreground">{statusText}</span>}
         </button>
         {open && diffs.map((d, i) => <ToolDiffBlock key={i} diff={d} onOpenDiff={onOpenDiff} />)}

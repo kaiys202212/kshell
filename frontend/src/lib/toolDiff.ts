@@ -1,5 +1,6 @@
 // ACP toolCall.content 里的 diff 块解析与行级差异计算。
 // 前端只做展示：oldText/newText 由 agent 随工具调用结果给出，不依赖 git。
+import type { ChatToolCall } from './api';
 
 export interface ToolDiff {
   path: string;
@@ -40,6 +41,76 @@ export function toolDiffs(content: unknown[] | undefined): ToolDiff[] {
     out.push({ path, oldText, newText });
   }
   return out;
+}
+
+// 编辑类工具识别：部分 agent 只在 RawInput 给 old/new 字符串而不产出 diff 块，
+// 需要据此回退构造差异视图；同时避免 shell 等工具误判。
+const EDIT_NAME_RE = /edit|write|apply_patch|str_replace/i;
+const OLD_NEW_KEYS: Array<[string, string]> = [
+  ['old_string', 'new_string'],
+  ['old_text', 'new_text'],
+  ['oldText', 'newText'],
+  ['old_str', 'new_str'],
+  ['before', 'after'],
+];
+const PATH_KEYS = ['file_path', 'filePath', 'path', 'target_file', 'file'];
+
+function isEditTool(tool: ChatToolCall): boolean {
+  const kind = (tool.Kind ?? '').toLowerCase();
+  if (kind === 'edit' || kind === 'write') return true;
+  return EDIT_NAME_RE.test(tool.Name ?? '');
+}
+
+function parseRawInput(raw: unknown): Record<string, unknown> | null {
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) return raw as Record<string, unknown>;
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+    } catch {
+      // 非 JSON 字符串（如补丁文本）无法结构化解析，忽略
+    }
+  }
+  return null;
+}
+
+function pickPath(obj: Record<string, unknown>): string {
+  for (const k of PATH_KEYS) {
+    const v = obj[k];
+    if (typeof v === 'string' && v) return v;
+  }
+  return '';
+}
+
+function rawInputDiffs(tool: ChatToolCall): ToolDiff[] {
+  if (!isEditTool(tool)) return [];
+  const obj = parseRawInput(tool.RawInput);
+  if (!obj) return [];
+  const path = pickPath(obj);
+  for (const [oldKey, newKey] of OLD_NEW_KEYS) {
+    const oldRaw = obj[oldKey];
+    const newRaw = obj[newKey];
+    if (typeof oldRaw !== 'string' && typeof newRaw !== 'string') continue;
+    const oldText = typeof oldRaw === 'string' ? oldRaw : '';
+    const newText = typeof newRaw === 'string' ? newRaw : '';
+    if (!oldText && !newText && !path) continue;
+    if (oldText === newText) continue;
+    return [{ path, oldText, newText }];
+  }
+  // 整文件写入：content 视为全新增
+  if (typeof obj.content === 'string' && obj.content) {
+    return [{ path, oldText: '', newText: obj.content }];
+  }
+  return [];
+}
+
+// 优先使用 content 里的 diff 块；编辑类工具缺失时从 RawInput 推导。
+export function resolveToolDiffs(tool: ChatToolCall): ToolDiff[] {
+  const fromContent = toolDiffs(tool.Content);
+  if (fromContent.length > 0) return fromContent;
+  return rawInputDiffs(tool);
 }
 
 function diffMiddle(a: string[], b: string[]): DiffLine[] {

@@ -205,6 +205,130 @@ describe('ChatView', () => {
     expect(screen.getByText(/结果文本/)).toBeInTheDocument();
   });
 
+  it('工具标题优先展示工具名，Name 缺失时回退 Title', () => {
+    useAppStore.setState({
+      chatItems: { c1: [
+        {
+          key: 't1',
+          type: 'tool',
+          seq: 1,
+          tool: {
+            ToolCallID: 'tc1',
+            Name: 'shell',
+            Title: '运行命令',
+            Kind: 'execute',
+            Status: 'completed',
+            RawInput: { command: 'ls' },
+          },
+        },
+        {
+          key: 't2',
+          type: 'tool',
+          seq: 2,
+          tool: {
+            ToolCallID: 'tc2',
+            Title: '编辑文件',
+            Kind: 'edit',
+            Status: 'completed',
+            Content: [{ type: 'diff', path: 'src/a.ts', oldText: 'a', newText: 'b' }],
+          },
+        },
+      ] },
+      chatPermissions: {},
+    });
+    render(<ChatView chat={CHAT} active />);
+
+    const toggles = screen.getAllByTestId('chat-tool-toggle');
+    expect(toggles[0].textContent).toContain('shell');
+    expect(toggles[0].textContent).not.toContain('运行命令');
+    expect(toggles[1].textContent).toContain('编辑文件');
+  });
+
+  it('diff 工具卡片折叠后标题行展示文件路径摘要并自动省略', () => {
+    useAppStore.setState({
+      chatItems: { c1: [
+        {
+          key: 't1',
+          type: 'tool',
+          seq: 1,
+          tool: {
+            ToolCallID: 'tc1',
+            Name: 'edit',
+            Kind: 'edit',
+            Status: 'completed',
+            Content: [
+              { type: 'diff', path: 'src/a.ts', oldText: 'a', newText: 'b' },
+              { type: 'diff', path: 'src/b.ts', oldText: 'c', newText: 'd' },
+            ],
+          },
+        },
+      ] },
+      chatPermissions: {},
+    });
+    render(<ChatView chat={CHAT} active />);
+    const summary = screen.getByTestId('chat-tool-summary');
+    expect(summary.textContent).toBe('src/a.ts, src/b.ts');
+    expect(summary.className).toContain('truncate');
+
+    fireEvent.click(screen.getByTestId('chat-tool-toggle'));
+    expect(screen.queryByTestId('chat-tool-diff')).toBeNull();
+    expect(screen.getByTestId('chat-tool-summary').textContent).toContain('src/a.ts');
+  });
+
+  it('edit 工具仅有 RawInput 时也展示限高差异视图并可点击文件标题预览', () => {
+    const onOpenDiff = vi.fn();
+    useAppStore.setState({
+      chatItems: { c1: [
+        {
+          key: 't1',
+          type: 'tool',
+          seq: 1,
+          tool: {
+            ToolCallID: 'tc1',
+            Name: 'edit',
+            Kind: 'edit',
+            Status: 'completed',
+            RawInput: { file_path: 'src/a.ts', old_string: 'old line', new_string: 'new line' },
+          },
+        },
+      ] },
+      chatPermissions: {},
+    });
+    render(<ChatView chat={CHAT} active onOpenDiff={onOpenDiff} />);
+
+    const diff = screen.getByTestId('chat-tool-diff');
+    expect(diff.className).toContain('max-h-40');
+    expect(diff.textContent).toContain('old line');
+    expect(diff.textContent).toContain('new line');
+    expect(screen.getByTestId('chat-tool-diff-title').textContent).toBe('src/a.ts');
+    expect(screen.getByTestId('chat-tool-summary').textContent).toContain('src/a.ts');
+
+    fireEvent.click(screen.getByTestId('chat-tool-diff-title'));
+    expect(onOpenDiff).toHaveBeenCalledWith('src/a.ts');
+  });
+
+  it('非编辑工具即使 RawInput 含 old/new 字段也不渲染差异视图', () => {
+    useAppStore.setState({
+      chatItems: { c1: [
+        {
+          key: 't1',
+          type: 'tool',
+          seq: 1,
+          tool: {
+            ToolCallID: 'tc1',
+            Name: 'shell',
+            Kind: 'execute',
+            Status: 'completed',
+            RawInput: { old_string: 'o', new_string: 'n' },
+          },
+        },
+      ] },
+      chatPermissions: {},
+    });
+    render(<ChatView chat={CHAT} active />);
+    expect(screen.queryByTestId('chat-tool-diff')).toBeNull();
+  });
+
   it('执行中的工具调用默认展开', () => {
     useAppStore.setState({
       chatItems: { c1: [
